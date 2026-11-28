@@ -231,15 +231,24 @@ default model is `github-copilot/microsoft-decision-1`, reached through Pi's
 plainly. A classification takes about 0.3–0.5 s, and a repeated line reuses
 the earlier answer.
 
+Each voice is offered only the styles it accepts. Azure's voice list says
+which those are, and Azure rejects any other style with HTTP 400. The list is
+kept in `extensions/lib/tts-voice-styles.json` and refreshed with
+`scripts/refresh-tts-styles.py`. The voices of the session pool differ:
+
 | Voice | Styles `auto` chooses from |
 |---|---|
-| `…:MAI-Voice-2.1` and `…:MAI-Voice-2.1-Flash` (Azure or the speech daemon) | neutral, happy, joyful, excited, hopeful, relieved, determined, confused, embarrassed, sad, angry, whispering, shouting |
-| OpenAI-compatible voices | the same names, sent as instructions |
-| Others, including MAI-Voice-2 | none unless `styleAuto.styles` lists them |
+| en-US-Harper (MAI-Voice-2.1, Flash) | 14 emotions (angry, confused, determined, embarrassed, excited, happy, hopeful, joyful, regretful, relieved, sad, shouting, softvoice, whispering) and the scenarios agent, audiobook, customer_call_center, educational and narrator |
+| de-DE-Klaus, en-US-Ethan, en-US-Olivia, en-AU-Isla … | 18 emotions, such as disgusted, fearful, jealous and surprised |
+| en-US-Grant and many non-English voices | the scenarios only |
+| en-US-Iris, en-US-Jasper | none: spoken as they are, with no classification |
+| Azure neural voices, such as en-GB-SoniaNeural | their own list (cheerful, sad) |
+| OpenAI-compatible voices | common emotions, sent as instructions |
+| Voices the list does not know | none, unless `styleAuto.styles` names them |
 
-These are the only styles Azure accepts for MAI-Voice-2.1, measured on
-28 Nov 2026. Others, such as cheerful, calm or newscast, are rejected with
-HTTP 400. MAI-Voice-2 accepts only neutral.
+A neutral pick sends no style at all. If Azure still refuses a chosen style,
+the line is spoken again plainly. That voice is not offered that style again,
+and one warning names the pair.
 
 `styleDegree` sets how strong the strongest pick is (1.5 without one). The
 classifier's intensity scales it from 40% to 100% of that value. A neutral
@@ -269,7 +278,8 @@ confidence and how long it took.
 ```
 
 `styleAuto` is optional. `styles` is optional too: a list of style names, or
-an object mapping each name to when to use it. `PI_TTS_STYLE_AUTO_MODEL` and
+an object mapping each name to when to use it. It narrows each voice's own
+list, or names the styles of a voice the list does not know. `PI_TTS_STYLE_AUTO_MODEL` and
 `PI_TTS_STYLE_AUTO_TIMEOUT_MS` override the model and the timeout. A style
 named on `/narrate` or in a line's own settings is used as given, not
 classified.

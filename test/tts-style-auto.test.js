@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  MAI_VOICE_STYLES,
+  INSTRUCTION_STYLES,
+  azureVoiceStyles,
   autoStyleCriteria,
   createStyleAutoResolver,
   degreeForIntensity,
@@ -21,6 +22,8 @@ import { daemonTtsRequest } from "../extensions/lib/speech-daemon.js";
 import { createDurableAgentAudio } from "../extensions/lib/durable-agent-audio.js";
 
 const MAI = { provider: "azure", voice: "en-US-Harper:MAI-Voice-2.1-Flash" };
+/** A pick without its reject callback. */
+const pick = ({ reject: _reject, ...rest }) => rest;
 const classifier = { provider: "github-copilot", id: "microsoft-decision-1" };
 
 /** A classifier registry answering `choice` with `confidence` and intensity `score` (0–3). */
@@ -43,18 +46,29 @@ function registry(answers = () => ({ choice: "relieved", confidence: 0.9, score:
   };
 }
 
-test("the styles a voice takes: MAI-Voice-2.1 (Flash) on Azure or the daemon, OpenAI as instructions, settings' own list", () => {
-  assert.equal(autoStyleCriteria(MAI), MAI_VOICE_STYLES);
-  assert.equal(autoStyleCriteria({ provider: "azure", voice: "en-US-Iris:MAI-Voice-2.1" }), MAI_VOICE_STYLES);
-  assert.equal(autoStyleCriteria({ provider: "daemon", voice: "en-US-Harper:MAI-Voice-2.1-Flash" }), MAI_VOICE_STYLES);
-  assert.equal(autoStyleCriteria({ provider: "openai", voice: "alloy" }), MAI_VOICE_STYLES);
-  // MAI-Voice-2 takes only neutral; other voices' styles are unknown.
-  assert.equal(autoStyleCriteria({ provider: "azure", voice: "en-US-Jasper:MAI-Voice-2" }), null);
-  assert.equal(autoStyleCriteria({ provider: "azure", voice: "en-GB-SoniaNeural" }), null);
-  assert.equal(autoStyleCriteria({ provider: "daemon" }), null);
-  const own = resolveStyleAutoSettings({ styles: ["cheerful", "sad"] }, {});
-  assert.deepEqual(Object.keys(autoStyleCriteria({ provider: "azure", voice: "en-GB-SoniaNeural" }, own)), ["neutral", "cheerful", "sad"]);
-  assert.deepEqual(Object.keys(MAI_VOICE_STYLES).sort(), ["angry", "confused", "determined", "embarrassed", "excited", "happy", "hopeful", "joyful", "neutral", "relieved", "sad", "shouting", "whispering"]);
+test("the styles a voice takes: its own from Azure's voice list; settings narrow them; OpenAI as instructions", () => {
+  const labels = (config, settings, rejected) => Object.keys(autoStyleCriteria(config, settings, rejected) ?? {});
+  const HARPER = ["agent", "angry", "audiobook", "confused", "customer_call_center", "determined", "educational", "embarrassed", "excited", "happy", "hopeful", "joyful", "narrator", "regretful", "relieved", "sad", "shouting", "softvoice", "whispering"];
+  // Measured 28 Nov 2026 against Azure: these synthesize, and any other style is HTTP 400.
+  assert.deepEqual(azureVoiceStyles()["en-US-Harper:MAI-Voice-2.1-Flash"], HARPER);
+  assert.deepEqual(labels(MAI), ["neutral", ...HARPER]);
+  assert.deepEqual(labels({ provider: "daemon", voice: MAI.voice }), ["neutral", ...HARPER]);
+  // Pool voices differ: German Klaus takes emotions only, Grant scenarios only, Iris and Jasper none.
+  assert.ok(labels({ provider: "azure", voice: "de-DE-Klaus:MAI-Voice-2.1-Flash" }).includes("excited"));
+  assert.ok(!labels({ provider: "azure", voice: "de-DE-Klaus:MAI-Voice-2.1-Flash" }).includes("agent"));
+  assert.deepEqual(labels({ provider: "azure", voice: "en-US-Grant:MAI-Voice-2.1-Flash" }), ["neutral", "agent", "audiobook", "customer_call_center", "educational", "narrator"]);
+  assert.equal(autoStyleCriteria({ provider: "azure", voice: "en-US-Iris:MAI-Voice-2.1-Flash" }), null);
+  assert.equal(autoStyleCriteria({ provider: "azure", voice: "en-US-Jasper:MAI-Voice-2.1-Flash" }), null);
+  assert.deepEqual(labels({ provider: "azure", voice: "en-GB-SoniaNeural" }), ["neutral", "cheerful", "sad"]);
+  assert.equal(autoStyleCriteria({ provider: "azure", voice: "xx-XX-Nobody:MAI-Voice-9" }), null, "a voice the list does not know: none");
+  assert.equal(autoStyleCriteria({ provider: "daemon" }), null, "the daemon's own default voice is not known here");
+  assert.deepEqual(labels({ provider: "openai", voice: "alloy" }), ["neutral", ...INSTRUCTION_STYLES]);
+  // Settings narrow a known voice's styles, or name an unknown voice's.
+  const own = resolveStyleAutoSettings({ styles: ["happy", "sad", "cheerful"] }, {});
+  assert.deepEqual(labels(MAI, own), ["neutral", "happy", "sad"]);
+  assert.deepEqual(labels({ provider: "azure", voice: "xx-XX-Nobody:MAI-Voice-9" }, own), ["neutral", "happy", "sad", "cheerful"]);
+  // A refused pair is not offered again.
+  assert.ok(!labels(MAI, {}, new Set([`${MAI.voice}\0sad`])).includes("sad"));
 });
 
 test("settings: model, timeout and confidence with environment overrides; bad values keep the defaults", () => {
@@ -76,14 +90,14 @@ test("a line gets the classifier's style and degree; neutral and unsure picks sp
   const picks = { "Phew, it works.": { choice: "relieved", confidence: 0.9, score: 3 }, "Running tests.": { choice: "neutral", confidence: 0.95, score: 1 }, "Hmm.": { choice: "confused", confidence: 0.2, score: 2 } };
   const reg = registry((text) => picks[text]);
   const auto = createStyleAutoResolver({ settings: resolveStyleAutoSettings({}, {}), getRegistry: () => reg });
-  assert.deepEqual(await auto.resolve("Phew, it works.", { ...MAI, styleDegree: 2 }), { style: "relieved", styleDegree: 2 });
+  assert.deepEqual(pick(await auto.resolve("Phew, it works.", { ...MAI, styleDegree: 2 })), { style: "relieved", styleDegree: 2 });
   assert.match(auto.describe(), /^auto \(last: relieved 2 · 90% · \d+ ms\)$/);
-  assert.deepEqual(await auto.resolve("Running tests.", MAI), {});
-  assert.deepEqual(await auto.resolve("Hmm.", MAI), {}, "below minConfidence");
+  assert.deepEqual(pick(await auto.resolve("Running tests.", MAI)), {});
+  assert.deepEqual(pick(await auto.resolve("Hmm.", MAI)), {}, "below minConfidence");
   assert.match(auto.describe(), /neutral, confused below 0.35/);
-  assert.deepEqual(await auto.resolve("Phew, it works.", { ...MAI, styleDegree: 1 }), { style: "relieved", styleDegree: 1 });
+  assert.deepEqual(pick(await auto.resolve("Phew, it works.", { ...MAI, styleDegree: 1 })), { style: "relieved", styleDegree: 1 });
   assert.equal(reg.calls.length, 3, "the repeated line was not classified again");
-  assert.deepEqual(reg.calls[0].labels, Object.keys(MAI_VOICE_STYLES));
+  assert.deepEqual(reg.calls[0].labels, Object.keys(autoStyleCriteria(MAI)));
   assert.equal(reg.calls[0].model, "microsoft-decision-1");
 });
 
@@ -91,17 +105,17 @@ test("no classifier, an unknown model, a failure or a timeout: the voice's own m
   const issues = [];
   const onIssue = (reason) => issues.push(reason);
   const none = createStyleAutoResolver({ settings: resolveStyleAutoSettings({}, {}), getRegistry: () => ({ find() {} }), onIssue });
-  assert.deepEqual(await none.resolve("Hello.", MAI), {});
-  assert.deepEqual(await none.resolve("Hello again.", MAI), {});
+  assert.deepEqual(pick(await none.resolve("Hello.", MAI)), {});
+  assert.deepEqual(pick(await none.resolve("Hello again.", MAI)), {});
   assert.equal(issues.length, 1);
   assert.match(issues[0], /no classifier models/);
 
   const unknown = createStyleAutoResolver({ settings: resolveStyleAutoSettings({ model: "nope/x" }, {}), getRegistry: () => registry(), onIssue });
-  assert.deepEqual(await unknown.resolve("Hello.", MAI), {});
+  assert.deepEqual(pick(await unknown.resolve("Hello.", MAI)), {});
   assert.match(issues.at(-1), /nope\/x is not known/);
 
   const failing = createStyleAutoResolver({ settings: resolveStyleAutoSettings({}, {}), getRegistry: () => registry(() => ({ stopReason: "error", errorMessage: "HTTP 429" })), onIssue });
-  assert.deepEqual(await failing.resolve("Hello.", MAI), {});
+  assert.deepEqual(pick(await failing.resolve("Hello.", MAI)), {});
   assert.match(issues.at(-1), /failed \(HTTP 429\)/);
 
   let aborted = false;
@@ -111,14 +125,19 @@ test("no classifier, an unknown model, a failure or a timeout: the voice's own m
     onIssue,
   });
   const started = Date.now();
-  assert.deepEqual(await slow.resolve("Hello.", MAI), {});
+  assert.deepEqual(pick(await slow.resolve("Hello.", MAI)), {});
   assert.ok(Date.now() - started < 1000, "speech waits at most the timeout");
   assert.ok(aborted, "the classification is aborted");
   assert.match(issues.at(-1), /timed out after 100 ms/);
 
-  const plain = createStyleAutoResolver({ settings: resolveStyleAutoSettings({}, {}), getRegistry: () => registry(), onIssue });
-  assert.deepEqual(await plain.resolve("Hello.", { provider: "azure", voice: "en-GB-SoniaNeural" }), {});
-  assert.match(issues.at(-1), /no styles known for voice en-GB-SoniaNeural/);
+  // A voice with no styles is not classified, and that is no fault.
+  const count = issues.length;
+  const reg = registry();
+  const plain = createStyleAutoResolver({ settings: resolveStyleAutoSettings({}, {}), getRegistry: () => reg, onIssue });
+  assert.deepEqual(pick(await plain.resolve("Hello.", { provider: "azure", voice: "en-US-Iris:MAI-Voice-2.1-Flash" })), {});
+  assert.equal(reg.calls.length, 0);
+  assert.equal(issues.length, count);
+  assert.match(plain.describe(), /en-US-Iris:MAI-Voice-2.1-Flash takes no styles/);
 });
 
 test("the speech controller resolves style=auto before synthesis, and drops it without a resolver", async () => {
@@ -139,6 +158,29 @@ test("the speech controller resolves style=auto before synthesis, and drops it w
   await plain.speak("All tests pass!");
   assert.deepEqual(synthesized, [{ style: "excited", styleDegree: 1.6 }, { style: "sad", styleDegree: 2 }, { style: "excited", styleDegree: 1.6 }, { style: undefined, styleDegree: undefined }]);
   assert.equal(speech.getConfig().style, "auto", "the setting stays auto");
+});
+
+test("a style the provider refuses (HTTP 400) is dropped: the line is spoken plainly, and the pair never offered again", async () => {
+  const synthesized = [];
+  const player = { async play() { return { interrupted: false }; }, interrupt() {}, isPlaying: () => false };
+  const synthesize = async (_body, options) => {
+    synthesized.push(options.style);
+    if (options.style === "excited") throw new Error("azure-speech HTTP 400; response body omitted");
+    return Buffer.alloc(4);
+  };
+  const issues = [];
+  const reg = registry(() => ({ choice: "excited", confidence: 0.9, score: 2 }));
+  const auto = createStyleAutoResolver({ settings: resolveStyleAutoSettings({}, {}), getRegistry: () => reg, onIssue: (reason) => issues.push(reason) });
+  const speech = createAgentSpeechController({ env: {}, initialConfig: { ...MAI, style: "auto", backend: "pulse", speed: 1 }, synthesize, player, resolveStyle: (text, c, o) => auto.resolve(text, c, o) });
+  await speech.speak("Big news!");
+  await speech.speak("More big news!");
+  assert.deepEqual(synthesized, ["excited", undefined, undefined]);
+  assert.ok(!reg.calls[1].labels.includes("excited"), "excited is no longer offered to this voice");
+  assert.equal(issues.length, 1);
+  assert.match(issues[0], /refused style excited \(HTTP 400\)/);
+  // Other errors are not retried.
+  const failing = createAgentSpeechController({ env: {}, initialConfig: { ...MAI, style: "auto", backend: "pulse", speed: 1 }, synthesize: async () => { throw new Error("azure-speech HTTP 401"); }, player, resolveStyle: (text, c, o) => auto.resolve(text, c, o) });
+  await assert.rejects(failing.speak("Hello there."), /HTTP 401/);
 });
 
 test("an unresolved auto never reaches a provider", () => {
