@@ -1,4 +1,5 @@
 // Native clients for tools/cli/{tts,stt}: remote-cli POST /command, never a CLI hop.
+import { withoutAutoStyle } from "./tts-style-auto.js";
 import { open } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
@@ -79,6 +80,8 @@ export async function daemonCommand(kind, operation, input, options = {}) {
 }
 
 export function daemonTtsRequest(text, options = {}, raw = false) {
+  // An unresolved style=auto is the voice's own manner (tts-style-auto.js).
+  options = withoutAutoStyle(options);
   if (!String(text).trim() || Buffer.byteLength(String(text)) > 1024 * 1024) throw new Error("speech daemon: text must contain 1–1048576 bytes");
   const request = { text: String(text), raw, format: "pcm", request_id: validRequestId(options.requestId ?? randomUUID()) };
   for (const [field, value] of Object.entries({

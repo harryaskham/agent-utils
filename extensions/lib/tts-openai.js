@@ -1,4 +1,5 @@
 // OpenAI-compatible audio/speech. Always PCM16/24 kHz/mono for shared players.
+import { isAutoStyle } from "./tts-style-auto.js";
 import { speechHttp, speechUrl } from "./speech-http.js";
 
 export const DEFAULT_OPENAI_TTS_MODEL = "gpt-4o-mini-tts";
@@ -20,14 +21,14 @@ export function buildOpenAiSpeechRequest(text, options = {}) {
   const parts = [];
   if (options.instructions) parts.push(String(options.instructions).trim());
   if (options.lang) parts.push(`Speak in the language ${options.lang}.`);
-  if (options.style && options.style !== "none") {
+  if (options.style && options.style !== "none" && !isAutoStyle(options.style)) {
     parts.push(`Speak in a ${options.style} style.`);
     const degree = options.styleDegree ?? options.styledegree;
     if (degree != null) {
       if (!Number.isFinite(degree) || degree < .01 || degree > 2) throw new Error("openai speech: styledegree must be between 0.01 and 2");
       parts.push(`Use style intensity ${degree} on a scale where 1 is normal and 2 is strong.`);
     }
-  } else if ((options.styleDegree ?? options.styledegree) != null) throw new Error("openai speech: styledegree requires style");
+  } else if ((options.styleDegree ?? options.styledegree) != null && !isAutoStyle(options.style)) throw new Error("openai speech: styledegree requires style");
   if (options.role) parts.push(`Speak as if you are imitating ${options.role}.`);
   if (options.pitch != null) {
     if (!Number.isFinite(options.pitch) || options.pitch < -50 || options.pitch > 50) throw new Error("openai speech: pitch must be between -50 and 50");

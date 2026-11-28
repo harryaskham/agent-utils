@@ -6,6 +6,7 @@
 // the next user turn without triggering or steering the active agent.
 
 import { expandEnvReferences, parseEnvStyleArgs } from "./lib/env-args.js";
+import { createStyleAutoResolver, isAutoStyle, resolveStyleAutoSettings } from "./lib/tts-style-auto.js";
 import { runPiTextTurn } from "./lib/pi-inference.js";
 import {
   DEFAULT_NARRATION_MODEL,
@@ -52,7 +53,7 @@ function source(value, envKey, env) {
   return env[envKey] ? "env" : "missing";
 }
 
-function ttsStatus(enabled, speech, env, enabledSource = "runtime", { prefix = "", suffix = "" } = {}) {
+function ttsStatus(enabled, speech, env, enabledSource = "runtime", { prefix = "", suffix = "", styleAuto } = {}) {
   const config = speech.getConfig();
   const optional = (value) => value == null || value === "" ? "none" : String(value);
   return [
@@ -64,8 +65,8 @@ function ttsStatus(enabled, speech, env, enabledSource = "runtime", { prefix = "
     `pan:${optional(config.pan == null ? null : Number(config.pan).toFixed(2))}`,
     `lang:${optional(config.lang)}`,
     `speed:${optional(config.speed)}`,
-    `style:${optional(config.style)}`,
-    `styledegree:${optional(config.styleDegree)}`,
+    `style:${isAutoStyle(config.style) && styleAuto ? styleAuto.describe() : optional(config.style)}`,
+    `styledegree:${optional(config.styleDegree)}${isAutoStyle(config.style) ? " (auto's strongest)" : ""}`,
     `embedding:${config.embedding ? "set" : "none"}`,
     `endpoint:${source(config.endpoint, "AZURE_SPEECH_ENDPOINT", env)}`,
     speechCredentialStatus(config, env),
@@ -97,7 +98,16 @@ export function createTtsNarrationExtension({
     const resolvedTts = resolveAgentTtsSettings({ env, persisted: persistedTts, audioProviders: audioBinding.providers });
     const resolvedNarrate = resolveNarrateSettings({ env, persisted: persistedNarrate });
     const outputBinding = bindSpeechOutputRouting(pi, { env });
-    const speechController = speech || createAgentSpeechController({ env, initialConfig: resolvedTts.config, routing: outputBinding.routing });
+    // style=auto (/tts or /narrate): a classifier picks each line's style, with the models of the
+    // latest ctx that spoke (tts-style-auto.js).
+    let styleRegistry;
+    let styleCtx;
+    const styleAuto = createStyleAutoResolver({
+      settings: resolveStyleAutoSettings(persistedTts.styleAuto, env),
+      getRegistry: () => styleRegistry,
+      onIssue: (reason) => { try { styleCtx?.ui?.notify?.(`${reason}; speaking in the voice's own manner`, "warning"); } catch {} },
+    });
+    const speechController = speech || createAgentSpeechController({ env, initialConfig: resolvedTts.config, routing: outputBinding.routing, resolveStyle: (text, config, options) => styleAuto.resolve(text, config, options) });
     const setRoutingMode = (mode, enabled, ctx) => outputBinding.routing.setMode(mode, enabled, {
       base: { ...speechController.getConfig(), env }, focus: persistedTts.focus ?? {}, identity: artifactIdentity(pi, ctx, env),
     });
@@ -236,6 +246,8 @@ export function createTtsNarrationExtension({
 
     const feedWrites = new Set();
     const speakBestEffort = (text, ctx, kind = "tts", overrides = {}) => {
+      if (ctx?.modelRegistry) styleRegistry = ctx.modelRegistry;
+      if (ctx) styleCtx = ctx;
       if (ttsFeedEnabled(env)) {
         const identity = artifactIdentity(pi, ctx, env);
         const pending = Promise.resolve().then(() => appendFeed({ ...identity, text, kind: kind === "tts" ? "tts" : "narrate" }, { env }))
@@ -380,7 +392,7 @@ export function createTtsNarrationExtension({
     });
 
     pi.registerCommand("tts", {
-      description: "Speak assistant messages. /tts [on|off|status|key=value]; /tts focus [on|off|status] toggles shared local Pulse focus routing; /tts solo [on|off|status] uses a session sink and cleans up only sinks it created. Daemon playback queues by default; focus/solo exclude daemon-owned output.",
+      description: "Speak assistant messages. /tts [on|off|status|key=value]; style=auto lets a classifier pick each line's style; /tts focus [on|off|status] toggles shared local Pulse focus routing; /tts solo [on|off|status] uses a session sink and cleans up only sinks it created. Daemon playback queues by default; focus/solo exclude daemon-owned output.",
       handler: async (args, ctx) => {
         const raw = String(args || "").trim();
         const simple = raw.toLowerCase();
@@ -398,7 +410,7 @@ export function createTtsNarrationExtension({
           ttsEnabled = true;
           ttsEnabledSource = "runtime";
           rememberTts({ enabled: true });
-          ctx.ui.notify(ttsStatus(ttsEnabled, speechController, env, ttsEnabledSource, { prefix: ttsPrefix, suffix: ttsSuffix }), "info");
+          ctx.ui.notify(ttsStatus(ttsEnabled, speechController, env, ttsEnabledSource, { prefix: ttsPrefix, suffix: ttsSuffix, styleAuto }), "info");
           return;
         }
         if (simple === "--harry" || simple === "harry") {
@@ -408,7 +420,7 @@ export function createTtsNarrationExtension({
           ttsEnabled = true;
           ttsEnabledSource = "runtime";
           rememberTts({ enabled: true });
-          ctx.ui.notify(ttsStatus(ttsEnabled, speechController, env, ttsEnabledSource, { prefix: ttsPrefix, suffix: ttsSuffix }), "info");
+          ctx.ui.notify(ttsStatus(ttsEnabled, speechController, env, ttsEnabledSource, { prefix: ttsPrefix, suffix: ttsSuffix, styleAuto }), "info");
           return;
         }
         if (simple === "off") {
@@ -420,7 +432,7 @@ export function createTtsNarrationExtension({
           return;
         }
         if (simple === "status") {
-          ctx.ui.notify(ttsStatus(ttsEnabled, speechController, env, ttsEnabledSource, { prefix: ttsPrefix, suffix: ttsSuffix }), "info");
+          ctx.ui.notify(ttsStatus(ttsEnabled, speechController, env, ttsEnabledSource, { prefix: ttsPrefix, suffix: ttsSuffix, styleAuto }), "info");
           return;
         }
         try {
@@ -446,7 +458,7 @@ export function createTtsNarrationExtension({
           ttsEnabled = true;
           ttsEnabledSource = "runtime";
           rememberTts({ enabled: true });
-          ctx.ui.notify(ttsStatus(ttsEnabled, speechController, env, ttsEnabledSource, { prefix: ttsPrefix, suffix: ttsSuffix }), "info");
+          ctx.ui.notify(ttsStatus(ttsEnabled, speechController, env, ttsEnabledSource, { prefix: ttsPrefix, suffix: ttsSuffix, styleAuto }), "info");
         } catch (error) {
           ctx.ui.notify(error?.message || String(error), "warning");
         }
@@ -454,7 +466,7 @@ export function createTtsNarrationExtension({
     });
 
     pi.registerCommand("narrate", {
-      description: "Asynchronously narrate complete tool batches before/after. Usage: /narrate [on|off|status|reasoning_summaries=true model=provider/id speed=2 style=excited styledegree=1.6 text=false prefix='...' suffix='...'].",
+      description: "Asynchronously narrate complete tool batches before/after. Usage: /narrate [on|off|status|reasoning_summaries=true model=provider/id speed=2 style=excited|auto styledegree=1.6 text=false prefix='...' suffix='...']. style=auto lets a classifier pick each line's style.",
       handler: async (args, ctx) => {
         const raw = String(args || "").trim();
         const simple = raw.toLowerCase();
@@ -562,7 +574,7 @@ export function createTtsNarrationExtension({
           stopNarrationWork();
           await speechController.interrupt({ kind: "narrate" });
         }
-        ctx.ui.notify(`narrate:${narrateEnabled ? "on" : "off"} · enabled-source:${narrateEnabledSource} · model:${narrationModel} · model-source:${narrationModelSource} · speed:${narrationSpeed ?? "tts"} · speed-source:${narrationSpeedSource} · style:${narrationStyle ?? "tts"} · style-source:${narrationStyleSource} · styledegree:${narrationStyleDegree ?? "tts"} · styledegree-source:${narrationStyleDegreeSource} · text:${narrationTextEnabled ? "on" : "off"} · text-source:${narrationTextEnabledSource} · reasoning-summaries:${narrationReasoningSummaries ? "prefer" : "off"} · reasoning-source:${narrationReasoningSummariesSource} · prefix:${narrationPrefix ? "set" : "none"} · suffix:${narrationSuffix ? "set" : "none"} · sink:${narrationSink() ?? "as /tts"}${narrationSinkSetting === undefined && narrationSink() ? " (settings)" : ""} · context:${narrationTextEnabled ? "custom nextTurn/no-trigger" : "speech-only"} · speech:/tts settings`, "info");
+        ctx.ui.notify(`narrate:${narrateEnabled ? "on" : "off"} · enabled-source:${narrateEnabledSource} · model:${narrationModel} · model-source:${narrationModelSource} · speed:${narrationSpeed ?? "tts"} · speed-source:${narrationSpeedSource} · style:${isAutoStyle(narrationStyle) ? styleAuto.describe() : narrationStyle ?? "tts"} · style-source:${narrationStyleSource} · styledegree:${narrationStyleDegree ?? "tts"} · styledegree-source:${narrationStyleDegreeSource} · text:${narrationTextEnabled ? "on" : "off"} · text-source:${narrationTextEnabledSource} · reasoning-summaries:${narrationReasoningSummaries ? "prefer" : "off"} · reasoning-source:${narrationReasoningSummariesSource} · prefix:${narrationPrefix ? "set" : "none"} · suffix:${narrationSuffix ? "set" : "none"} · sink:${narrationSink() ?? "as /tts"}${narrationSinkSetting === undefined && narrationSink() ? " (settings)" : ""} · context:${narrationTextEnabled ? "custom nextTurn/no-trigger" : "speech-only"} · speech:/tts settings`, "info");
       },
     });
 
