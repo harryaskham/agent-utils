@@ -269,8 +269,8 @@ export function createAgentSpeechController({
     const request = requests.start({ ...effective, speechKind: speechKind(effective) || "tts" });
     try {
       return await withSpeechControl({ ...effective, speechKind: speechKind(effective) || "tts", signal: request.signal, env }, async (controlled) => {
+        let chosen = {};
         if (isAutoStyle(effective.style)) {
-          let chosen = {};
           if (typeof resolveStyle === "function") {
             try { chosen = (await resolveStyle(body, effective, { signal: controlled.signal })) || {}; } catch { chosen = {}; }
           }
@@ -279,9 +279,20 @@ export function createAgentSpeechController({
           effective.styleDegree = chosen.style ? chosen.styleDegree : undefined;
         }
         if (["command", "local"].includes(effective.provider)) return withSpeechOutputRouting(route, controlled, output => playTtsCommand(body, output));
-        const options = ttsSynthesisOptions(effective, { signal: controlled.signal, env });
-        if (usesDaemonPlayback(effective)) { route?.assertPlayable(effective); return playDaemonSpeech(body, options); }
-        const pcm = await synthesize(body, options);
+        // A style auto chose that the provider refuses (HTTP 400) is dropped, and the line said plainly.
+        const withStyleFallback = async (run) => {
+          try { return await run(ttsSynthesisOptions(effective, { signal: controlled.signal, env })); }
+          catch (error) {
+            if (!chosen.style || controlled.signal.aborted || !/\b400\b/.test(String(error?.message || error))) throw error;
+            try { chosen.reject?.(); } catch {}
+            effective.style = undefined;
+            effective.styleDegree = undefined;
+            chosen = {};
+            return run(ttsSynthesisOptions(effective, { signal: controlled.signal, env }));
+          }
+        };
+        if (usesDaemonPlayback(effective)) { route?.assertPlayable(effective); return withStyleFallback((options) => playDaemonSpeech(body, options)); }
+        const pcm = await withStyleFallback((options) => synthesize(body, options));
         if (controlled.signal.aborted) return { interrupted: true };
         return withSpeechOutputRouting(route, {
           backend: effective.backend,

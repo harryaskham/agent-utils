@@ -10,6 +10,8 @@
 // own manner (no express-as). An unresolved "auto" never reaches a provider (see
 // `withoutAutoStyle`).
 
+import { readFileSync } from "node:fs";
+
 export const AUTO_STYLE = "auto";
 export const DEFAULT_STYLE_AUTO_MODEL = "github-copilot/microsoft-decision-1";
 export const DEFAULT_STYLE_AUTO_TIMEOUT_MS = 2500;
@@ -20,11 +22,10 @@ const CACHE_LIMIT = 128;
 const MAX_TEXT = 4000;
 
 /**
- * The express-as styles MAI-Voice-2.1 and MAI-Voice-2.1-Flash take, with what each is for.
- * Measured against Azure on 28 Nov 2026: any other style (cheerful, calm, empathetic, fearful,
- * surprised, newscast …) is HTTP 400, and MAI-Voice-2 takes only neutral.
+ * What each express-as style is for, as the classifier reads it. Styles a voice takes come from
+ * tts-voice-styles.json (Azure's voice list); a style missing here is described by its name.
  */
-export const MAI_VOICE_STYLES = Object.freeze({
+export const STYLE_MEANINGS = Object.freeze({
   neutral: "Plain, matter-of-fact information, a routine step or status, with no particular feeling",
   happy: "Pleased: things are going well, a small success",
   joyful: "Delighted and warm: celebrating something good",
@@ -33,12 +34,41 @@ export const MAI_VOICE_STYLES = Object.freeze({
   relieved: "A worry has passed: a fix worked at last, a scare turned out fine",
   determined: "Resolute: pressing on, committing to a plan despite difficulty",
   confused: "Puzzled: something does not add up, an unexpected result",
-  embarrassed: "Sheepish: admitting one's own mistake, apologising",
-  sad: "Disappointing or unfortunate news, regret, something lost or failed",
+  embarrassed: "Sheepish: admitting one's own mistake",
+  regretful: "Apologetic and rueful: sorry about something that went wrong",
+  sad: "Disappointing or unfortunate news, something lost or failed",
   angry: "Frustrated or indignant at something broken, blocked or repeatedly failing",
+  surprised: "Taken aback by something unexpected",
+  fearful: "Worried about a risk or danger: something may break or be lost",
+  disgusted: "Repelled by something awful, such as very bad code or a mess",
+  jealous: "Envious of someone else's result",
+  softvoice: "Gentle and soft: reassuring, calming, or delicate news",
   whispering: "A quiet aside, confidential or private",
   shouting: "Only for urgent alarm that demands immediate attention",
+  agent: "A helpful assistant's friendly, even delivery of a routine update",
+  narrator: "Telling a story or walking through what happened, step by step",
+  audiobook: "Reading longer prose aloud, expressive and measured",
+  educational: "Explaining or teaching how something works",
+  customer_call_center: "Polite, patient service to someone waiting on help",
+  cheerful: "Upbeat and bright",
+  calm: "Steady and unhurried",
+  empathetic: "Caring and understanding toward someone's trouble",
+  friendly: "Warm and approachable",
+  serious: "Grave and focused: something important or risky",
 });
+
+/** The emotions OpenAI-compatible voices are offered (they take any style as instructions). */
+export const INSTRUCTION_STYLES = Object.freeze(["happy", "joyful", "excited", "hopeful", "relieved", "determined", "confused", "embarrassed", "regretful", "sad", "angry", "surprised", "softvoice", "whispering"]);
+
+let voiceStyles;
+/** Azure's express-as styles by voice ShortName (scripts/refresh-tts-styles.py). */
+export function azureVoiceStyles() {
+  if (!voiceStyles) {
+    try { voiceStyles = JSON.parse(readFileSync(new URL("./tts-voice-styles.json", import.meta.url), "utf8")); }
+    catch { voiceStyles = {}; }
+  }
+  return voiceStyles;
+}
 
 const INTENSITY = ["barely: a faint hint", "mildly", "clearly", "strongly: as much as the voice can"];
 
@@ -62,7 +92,7 @@ export function resolveStyleAutoSettings(persisted = {}, env = process.env) {
   };
   let styles;
   if (Array.isArray(value.styles)) {
-    styles = Object.fromEntries(value.styles.map(String).map((name) => name.trim()).filter(Boolean).map((name) => [name, MAI_VOICE_STYLES[name] ?? name]));
+    styles = Object.fromEntries(value.styles.map(String).map((name) => name.trim()).filter(Boolean).map((name) => [name, STYLE_MEANINGS[name] ?? `Speak in a ${name.replace(/[-_]/g, " ")} manner`]));
   } else if (value.styles && typeof value.styles === "object") {
     styles = Object.fromEntries(Object.entries(value.styles).filter(([name, meaning]) => name.trim() && typeof meaning === "string").map(([name, meaning]) => [name.trim(), meaning]));
   }
@@ -76,15 +106,26 @@ export function resolveStyleAutoSettings(persisted = {}, env = process.env) {
 
 /**
  * The styles a speech configuration can take, by label with what each means; null when none are
- * known. Settings' `styles` win; else MAI-Voice-2.1 voices on Azure (direct or through the speech
- * daemon) take MAI_VOICE_STYLES, and OpenAI-compatible voices take them as instructions.
+ * known. Azure voices (direct, or by name through the speech daemon) take their own StyleList
+ * from Azure's voice list, which differs by voice: Harper takes emotions and scenarios, German
+ * Klaus emotions only, Grant scenarios only, Iris and Jasper none. Any other style is HTTP 400.
+ * Settings' `styles` narrows that list, or names the styles of a voice the list does not know.
+ * OpenAI-compatible voices take the styles as instructions.
  */
-export function autoStyleCriteria(config = {}, settings = {}) {
-  if (settings.styles) return { neutral: MAI_VOICE_STYLES.neutral, ...settings.styles };
+export function autoStyleCriteria(config = {}, settings = {}, rejected = new Set()) {
   const provider = String(config.provider || "").toLowerCase();
-  if (provider === "openai") return MAI_VOICE_STYLES;
-  if (["azure", "daemon"].includes(provider) && /:MAI-Voice-2\.1(?:-Flash)?$/i.test(String(config.voice || "").trim())) return MAI_VOICE_STYLES;
-  return null;
+  const voice = String(config.voice || "").trim();
+  const allowed = settings.styles ? Object.keys(settings.styles) : undefined;
+  let names;
+  if (provider === "openai") names = allowed ?? INSTRUCTION_STYLES;
+  else if (["azure", "daemon"].includes(provider) && voice) {
+    const own = azureVoiceStyles()[voice];
+    names = own ? (allowed ? own.filter((style) => allowed.includes(style)) : own) : allowed;
+  }
+  names = (names || []).filter((style) => style !== "neutral" && !rejected.has(`${voice}\0${style}`));
+  if (!names.length) return null;
+  const meaning = (style) => settings.styles?.[style] ?? STYLE_MEANINGS[style] ?? `Speak in a ${style.replace(/[-_]/g, " ")} manner`;
+  return { neutral: STYLE_MEANINGS.neutral, ...Object.fromEntries(names.map((style) => [style, meaning(style)])) };
 }
 
 /** "provider/id" (the id may hold slashes) to its parts. */
@@ -132,6 +173,8 @@ export function createStyleAutoResolver({
 } = {}) {
   const cache = new Map();
   const issued = new Set();
+  // Voice and style pairs Azure refused (HTTP 400): never offered again in this process.
+  const rejected = new Set();
   let last = null;
   const none = (reason) => {
     last = { reason, at: now() };
@@ -142,8 +185,9 @@ export function createStyleAutoResolver({
   async function resolve(text, config = {}, { signal, registry = getRegistry() } = {}) {
     const body = String(text ?? "").trim().slice(0, MAX_TEXT);
     if (!body) return {};
-    const criteria = autoStyleCriteria(config, settings);
-    if (!criteria) return none(`style=auto: no styles known for voice ${config.voice || "(provider default)"}; set agentUtils.tts.styleAuto.styles`);
+    const criteria = autoStyleCriteria(config, settings, rejected);
+    // A voice with no styles is spoken as it is, without asking: no notice, it is not a fault.
+    if (!criteria) { last = { reason: `voice ${config.voice || "(provider default)"} takes no styles`, at: now() }; return {}; }
     if (typeof registry?.classify !== "function") return none("style=auto: this host offers no classifier models (TUI Pi 1.6+, pi-daemon with modelRegistry.classify)");
     let reference;
     try { reference = parseModelReference(settings.model); } catch (error) { return none(error.message); }
@@ -189,7 +233,18 @@ export function createStyleAutoResolver({
     const styled = Object.hasOwn(criteria, pick.label) && pick.label !== "neutral" && pick.confidence >= settings.minConfidence;
     const styleDegree = styled ? degreeForIntensity(pick.intensity, maxDegree) : undefined;
     last = { ...pick, style: styled ? pick.label : undefined, styleDegree, at: now() };
-    return styled ? { style: pick.label, styleDegree } : {};
+    if (!styled) return {};
+    const voice = String(config.voice || "").trim();
+    return {
+      style: pick.label,
+      styleDegree,
+      // The provider refused it after all (the voice list moved on): speak plainly, and never
+      // offer this voice that style again.
+      reject() {
+        rejected.add(`${voice}\0${pick.label}`);
+        none(`style=auto: ${voice} refused style ${pick.label} (HTTP 400), so that line was spoken plainly; scripts/refresh-tts-styles.py refreshes the voice list`);
+      },
+    };
   }
 
   return {
