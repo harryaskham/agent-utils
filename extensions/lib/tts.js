@@ -7,6 +7,7 @@
 // owns its enable/default policy; synthesis must not veto explicit /tts or
 // /narrate activation based on the unrelated cascade auto-speech environment.
 
+import { isAutoStyle } from "./tts-style-auto.js";
 import { spawn } from "node:child_process";
 import { speechKind, withSpeechControl } from "./speech-control.js";
 import { sharedTtsQueueEnabled } from "./privacy.js";
@@ -114,7 +115,8 @@ export function buildAzureSpeechSsml({
   const selectedLang = lang == null ? undefined : String(lang).trim() || undefined;
   const outerLang = selectedLang || DEFAULT_TTS_LANG;
   const selectedEmbedding = speakerProfileId ?? embedding;
-  const selectedStyle = style == null ? undefined : String(style).trim() || undefined;
+  // An unresolved style=auto is the voice's own manner (tts-style-auto.js).
+  const selectedStyle = style == null || isAutoStyle(style) ? undefined : String(style).trim() || undefined;
   const selectedStyleDegree = selectedStyle
     ? normalizeStyleDegree(styleDegree ?? styledegree)
     : undefined;

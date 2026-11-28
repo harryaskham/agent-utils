@@ -113,7 +113,8 @@ chosen for the session (`/tts voice=…`, `/tts harry`) wins.
 
 /narrate                # on, speaking before each tool batch
 /narrate both           # before and after (also: before, after)
-/narrate phases=after speed=2 style=cheerful styledegree=1.4
+/narrate phases=after speed=2 style=excited styledegree=1.4
+/narrate style=auto      # a classifier picks each line's style (also /tts style=auto)
 /narrate reasoning_summaries=off
 /narrate sink=vsink_agent_narrate  # narration on a sink of its own ("tts": as /tts; empty: settings')
 /narrate off
@@ -131,6 +132,8 @@ over an overlay. Streams carry the session's name in the mixer: `/tts:harbour`,
 `/tts` accepts the same speech `key=value` settings as interactive Pi. Literal
 API keys are used but never stored; `api_key=$OPENAI_API_KEY` stores the
 reference.
+
+`style=auto` works as in interactive Pi ([Speaking style chosen per line](tts-narration.md#speaking-style-chosen-per-line-styleauto)) when pi-daemon's `modelRegistry` offers `classify` (pi-daemon PR #547); on older hosts lines are spoken in the voice's own manner, with one warning in `/tts status`.
 
 Narration works as in interactive Pi when the host offers the profile's models
 (pi-daemon 1.12+ passes observers `modelRegistry`).

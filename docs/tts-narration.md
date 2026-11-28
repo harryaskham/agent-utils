@@ -218,6 +218,62 @@ slice, followed by shared built-in defaults. These direct surfaces share
 interruptible `/tts` playback where applicable; credentials are still never
 read from settings.
 
+### Speaking style chosen per line: `style=auto`
+
+`/tts style=auto`, `/narrate style=auto`, or `"style": "auto"` in
+`agentUtils.tts` or `agentUtils.narrate` lets a classifier choose each line's
+speaking style. Before a line is synthesized, a classifier model reads it and
+picks one of the voice's express-as styles, and how strongly to use it. The
+default model is `github-copilot/microsoft-decision-1`, reached through Pi's
+`ctx.modelRegistry.classify`. Durable sessions do the same through pi-daemon's
+`info.modelRegistry`. So "Phew, the daemon came back" is spoken relieved,
+"Oh no, I deleted the wrong branch" embarrassed, and "Running the tests"
+plainly. A classification takes about 0.3–0.5 s, and a repeated line reuses
+the earlier answer.
+
+| Voice | Styles `auto` chooses from |
+|---|---|
+| `…:MAI-Voice-2.1` and `…:MAI-Voice-2.1-Flash` (Azure or the speech daemon) | neutral, happy, joyful, excited, hopeful, relieved, determined, confused, embarrassed, sad, angry, whispering, shouting |
+| OpenAI-compatible voices | the same names, sent as instructions |
+| Others, including MAI-Voice-2 | none unless `styleAuto.styles` lists them |
+
+These are the only styles Azure accepts for MAI-Voice-2.1, measured on
+28 Nov 2026. Others, such as cheerful, calm or newscast, are rejected with
+HTTP 400. MAI-Voice-2 accepts only neutral.
+
+`styleDegree` sets how strong the strongest pick is (1.5 without one). The
+classifier's intensity scales it from 40% to 100% of that value. A neutral
+pick, or one below `minConfidence`, is spoken with no express-as.
+
+Speech never fails or waits long because of `auto`. Without a classifier, or
+when it fails or exceeds `timeoutMs`, the line is spoken in the voice's own
+manner and one warning is shown. An unresolved `auto` is never sent to a
+provider. `/tts status` and `/narrate status` show the latest pick, its
+confidence and how long it took.
+
+```json
+{
+  "agentUtils": {
+    "tts": {
+      "style": "auto",
+      "styleDegree": 2,
+      "styleAuto": {
+        "model": "github-copilot/microsoft-decision-1",
+        "timeoutMs": 2500,
+        "minConfidence": 0.35,
+        "styles": ["happy", "relieved", "sad"]
+      }
+    }
+  }
+}
+```
+
+`styleAuto` is optional. `styles` is optional too: a list of style names, or
+an object mapping each name to when to use it. `PI_TTS_STYLE_AUTO_MODEL` and
+`PI_TTS_STYLE_AUTO_TIMEOUT_MS` override the model and the timeout. A style
+named on `/narrate` or in a line's own settings is used as given, not
+classified.
+
 ### Session-aware prefixes
 
 Set `prefixWithSessionName: true` and use punctuation such as `prefix: ": "` in
@@ -236,6 +292,7 @@ Environment overrides are `PI_TTS_PREFIX_WITH_SESSION_NAME` and
 /narrate
 /narrate model=github-copilot/gpt-6.1-terra
 /narrate style=excited styledegree=1.6
+/narrate style=auto       # a classifier picks each line's style
 /narrate prefix="$AGENT_ID: " suffix=" done"
 /narrate reasoning_summaries=true
 /narrate text=false       # keep speech; omit retained text/context summaries

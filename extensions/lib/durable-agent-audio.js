@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { parseEnvStyleArgs, expandEnvReferences } from "./env-args.js";
+import { createStyleAutoResolver, isAutoStyle, resolveStyleAutoSettings } from "./tts-style-auto.js";
 import {
   applyAgentTtsConfig,
   assistantPlainText,
@@ -286,7 +287,7 @@ export function createDurableAgentAudio({
   // Each session routes its own speech (/tts focus, /tts solo): the worker's environment
   // (PULSE_SERVER, PULSE_SINK) is every session's default, and a session's routing overlays
   // the output of each of its utterances.
-  const speechFactory = createSpeech || (({ config, routing, env: speechEnv = env }) => createAgentSpeechController({ env: speechEnv, initialConfig: config, routing, player: makePlayer() }));
+  const speechFactory = createSpeech || (({ config, routing, env: speechEnv = env, resolveStyle }) => createAgentSpeechController({ env: speechEnv, initialConfig: config, routing, player: makePlayer(), resolveStyle }));
   const choiceFactory = createChoiceSpeech || (({ routing, env: choiceEnv = env, persisted = startupPersisted }) => createChoiceSpeaker({ env: choiceEnv, persisted: plainObject(persisted.tts), routing, audioProviders, player: makePlayer() }));
 
   /** sessionId -> runtime record; bounded, least recently used first. */
@@ -379,6 +380,7 @@ export function createDurableAgentAudio({
       // The newest handle for writes without a ctx of their own; the one kept may be closed.
       if (current.durable) session.store = current.store;
       if (typeof ctx?.cwd === "string" && ctx.cwd) session.cwd = ctx.cwd;
+      if (ctx?.modelRegistry && session.styleRef) session.styleRef.registry = ctx.modelRegistry;
       refreshLabel(session, ctx);
       return session;
     }
@@ -401,6 +403,14 @@ export function createDurableAgentAudio({
       catch (error) { log(`agent-utils durable audio: saved speech settings ignored: ${error?.message || error}`); }
       config = assignSessionVoice(config, sessionId, tts.speech, resolveSessionSpeechPolicy(persisted.tts, sessionEnvValue));
       const routing = createRouting({ sessionId, env: sessionEnvValue });
+      // style=auto: a classifier picks each line's style with the models of the latest event's
+      // ctx (pi-daemon's info.modelRegistry with classify; tts-style-auto.js).
+      const styleRef = { registry: ctx?.modelRegistry, session: null };
+      const styleAuto = createStyleAutoResolver({
+        settings: resolveStyleAutoSettings(persisted.tts?.styleAuto, sessionEnvValue),
+        getRegistry: () => styleRef.registry,
+        onIssue: (reason) => { if (styleRef.session) report(styleRef.session, "style=auto", new Error(`${reason.replace(/^style=auto: /, "")}; speaking in the voice's own manner`)); },
+      });
       const session = {
         sessionId,
         cwd: typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : undefined,
@@ -412,7 +422,9 @@ export function createDurableAgentAudio({
         narrate,
         sinks: base.sinks,
         routing,
-        speech: speechFactory({ sessionId, config, env: sessionEnvValue, routing }),
+        speech: speechFactory({ sessionId, config, env: sessionEnvValue, routing, resolveStyle: (text, speechConfig, options) => styleAuto.resolve(text, speechConfig, options) }),
+        styleRef,
+        styleAuto,
         choices: null,
         ledger: new SpokenLedger(ledger.slice(-DURABLE_AUDIO_LEDGER_LIMIT)),
         batches: new Map(),
@@ -423,6 +435,7 @@ export function createDurableAgentAudio({
         lastError: null,
         reported: new Set(),
       };
+      styleRef.session = session;
       // Its name (or a short id) in the Pulse names of its speech: /tts:harbour.
       session.label = sessionLabel({ sessionId });
       try { session.label = sessionLabel({ name: await ctx?.getSessionName?.(), sessionId }); session.labelAt = now(); } catch {}
@@ -729,6 +742,7 @@ export function createDurableAgentAudio({
       `provider:${config.providerName && config.providerName !== config.provider ? `${config.providerName}(${config.provider})` : config.provider}`,
       `voice:${optional(config.voice)}`,
       `speed:${optional(config.speed)}`,
+      ...(isAutoStyle(config.style) ? [`style:${session.styleAuto?.describe() ?? "auto"}`] : config.style ? [`style:${config.style}`] : []),
       `pan:${optional(config.pan == null ? null : Number(config.pan).toFixed(2))}`,
       credentials,
       `output:${usesDaemonPlayback(config) ? `daemon/${config.daemonSink || "server-default"}` : `${config.backend}/${optional(config.device)}`}`,
@@ -749,7 +763,7 @@ export function createDurableAgentAudio({
     `phases:${session.narrate.phases}`,
     `model:${session.narrate.model || "default"}`,
     `speed:${session.narrate.speed ?? "tts"}`,
-    `style:${session.narrate.style ?? "tts"}`,
+    `style:${isAutoStyle(session.narrate.style) ? session.styleAuto?.describe() ?? "auto" : session.narrate.style ?? "tts"}`,
     `styledegree:${session.narrate.styleDegree ?? "tts"}`,
     `reasoning-summaries:${session.narrate.reasoningSummaries ? "prefer" : "off"}`,
     `prefix:${session.narrate.prefix ? "set" : "none"}`,
@@ -919,11 +933,11 @@ export function createDurableAgentAudio({
 
   const commands = {
     tts: {
-      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|harry|key=value …]; sink= plays it there; choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
+      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|harry|key=value …]; style=auto lets a classifier pick each line's style; sink= plays it there; choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
       run: runTts,
     },
     narrate: {
-      description: "Speak short lines about this session's tool work on the daemon host. /narrate [on|off|status|before|after|both|key=value …] (phases=, speed=, style=, styledegree=, reasoning_summaries=, prefix=, suffix=, sink= its own Pulse sink: \"tts\" plays where /tts plays, empty returns to settings').",
+      description: "Speak short lines about this session's tool work on the daemon host. /narrate [on|off|status|before|after|both|key=value …] (phases=, speed=, style= (auto: a classifier picks each line's), styledegree=, reasoning_summaries=, prefix=, suffix=, sink= its own Pulse sink: \"tts\" plays where /tts plays, empty returns to settings').",
       run: runNarrate,
     },
   };

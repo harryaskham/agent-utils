@@ -4,6 +4,7 @@ import { playTtsCommand } from "./tts-command.js";
 import { speechKind, withSpeechControl } from "./speech-control.js";
 import { defaultReadConfig, applyReadConfigValues } from "../read-aloud.js";
 import { createInterruptiblePcmPlayer, synthesizeSpeechDirect, usesDaemonPlayback, playDaemonSpeech } from "./tts.js";
+import { isAutoStyle } from "./tts-style-auto.js";
 import { ttsSynthesisOptions } from "./tts-provider-config.js";
 import { createSpeechRequests } from "./speech-requests.js";
 import { withSpeechOutputRouting } from "./speech-output-routing.js";
@@ -248,6 +249,9 @@ export function createAgentSpeechController({
   player = createInterruptiblePcmPlayer({ queue: true }),
   initialConfig,
   routing,
+  // style=auto: (text, config, { signal }) => { style, styleDegree } | {} (tts-style-auto.js).
+  // Without one, an "auto" style is dropped and the voice speaks in its own manner.
+  resolveStyle,
 } = {}) {
   let config = initialConfig ? { ...initialConfig, streamName: "/tts" } : defaultAgentTtsConfig(env);
   const requests = createSpeechRequests({ interruptPlayback: () => player.interrupt?.() });
@@ -265,6 +269,15 @@ export function createAgentSpeechController({
     const request = requests.start({ ...effective, speechKind: speechKind(effective) || "tts" });
     try {
       return await withSpeechControl({ ...effective, speechKind: speechKind(effective) || "tts", signal: request.signal, env }, async (controlled) => {
+        if (isAutoStyle(effective.style)) {
+          let chosen = {};
+          if (typeof resolveStyle === "function") {
+            try { chosen = (await resolveStyle(body, effective, { signal: controlled.signal })) || {}; } catch { chosen = {}; }
+          }
+          if (controlled.signal.aborted) return { interrupted: true };
+          effective.style = chosen.style || undefined;
+          effective.styleDegree = chosen.style ? chosen.styleDegree : undefined;
+        }
         if (["command", "local"].includes(effective.provider)) return withSpeechOutputRouting(route, controlled, output => playTtsCommand(body, output));
         const options = ttsSynthesisOptions(effective, { signal: controlled.signal, env });
         if (usesDaemonPlayback(effective)) { route?.assertPlayable(effective); return playDaemonSpeech(body, options); }
