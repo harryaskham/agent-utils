@@ -144,6 +144,20 @@ function fakeRes({ ok = true, status = 200, json, text, contentType = "applicati
   };
 }
 
+test("MAI-Transcribe 2.5 goes to its sandbox deployment, as 2 and 1.5 do", async () => {
+  for (const [model, deployment] of [
+    ["mai-transcribe-2.5", "harryaskham-sandbox-ais-mai-transcribe-2-5"],
+    ["mai-transcribe-2", "harryaskham-sandbox-ais-mai-transcribe-2"],
+    ["mai-transcribe-1.5", "harryaskham-sandbox-ais-mai-transcribe-1-5"],
+    ["mai-transcribe-9", "harryaskham-sandbox-ais-eus-mai-transcribe-9"],
+  ]) {
+    let sent;
+    const fetchImpl = async (_url, init) => { sent = init.body.get("model"); return fakeRes({ json: { text: "ok" } }); };
+    await transcribeMaiAudioDirect({ pcm: Buffer.from([0, 0]), model, endpoint: "https://harryaskham-sandbox-ais-eus.cognitiveservices.azure.com/stt", auth: "key", env: {}, apiKey: "secret", fetchImpl });
+    assert.equal(sent, deployment, model);
+  }
+});
+
 test("transcribeMaiAudioDirect posts multipart file + model to East US and derives the deployment (bd-34ba98)", async () => {
   let request;
   const fetchImpl = async (url, init) => { request = { url, init }; return fakeRes({ json: { text: "new model" } }); };
