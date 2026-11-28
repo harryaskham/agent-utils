@@ -25,6 +25,16 @@ async function transcriptionText(response) {
 }
 
 export const DEFAULT_STT_BATCH_MODEL = "mai-transcribe-2";
+/**
+ * The sandbox account's MAI-Transcribe deployments, whose names are not `<resource>-<model>`
+ * (the resource is harryaskham-sandbox-ais-eus; the deployments drop the region). Others are
+ * derived, or set with `deployment`.
+ */
+export const MAI_TRANSCRIBE_DEPLOYMENTS = Object.freeze({
+  "mai-transcribe-2.5": "harryaskham-sandbox-ais-mai-transcribe-2-5",
+  "mai-transcribe-2": "harryaskham-sandbox-ais-mai-transcribe-2",
+  "mai-transcribe-1.5": "harryaskham-sandbox-ais-mai-transcribe-1-5",
+});
 
 /// Default bound on how long the one-shot `stt` subprocess may run before it is
 /// killed and the transcription rejected (bd-adde03).
@@ -161,9 +171,7 @@ export async function transcribeMaiAudioDirect({
   try { parsed = new URL(root); } catch { throw new Error("transcribe: invalid Azure endpoint"); }
   if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error("transcribe: Azure endpoint must be HTTP(S) without credentials, query or fragment");
   const resource = parsed.hostname.split(".")[0];
-  const knownDeployment = model === "mai-transcribe-2"
-    ? "harryaskham-sandbox-ais-mai-transcribe-2"
-    : model === "mai-transcribe-1.5" ? "harryaskham-sandbox-ais-mai-transcribe-1-5" : undefined;
+  const knownDeployment = MAI_TRANSCRIBE_DEPLOYMENTS[model];
   const selectedDeployment = String(deployment || knownDeployment || `${resource}-${String(model).replaceAll(".", "-")}`);
   const audio = wav ?? pcmToWav(pcm);
   const timeout = timeoutMs == null ? resolveBatchSttTimeoutMs() : Number(timeoutMs);
