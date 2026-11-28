@@ -1853,7 +1853,7 @@ test("/rt stt local-vad captures, segments, batch-transcribes, and sends a commi
     );
     assert.equal(sentUserMessages[0].options?.deliverAs, "steer", "a steer by default: it reaches a busy agent at its next step");
     assert.ok(transcribeCalls.length >= 1, "batch transcribe ran over the segment audio");
-    assert.equal(transcribeCalls.at(-1).model, "mai-transcribe-2", "uses the decoupled batch model, not the realtime model");
+    assert.equal(transcribeCalls.at(-1).model, "mai-transcribe-2.5", "uses the decoupled batch model, not the realtime model");
 
     // /rt stt stop ends the capture.
     await commands.get("rt").handler("stt stop", ctx);
@@ -1890,7 +1890,7 @@ test("/rt stt=local-vad (k=v form) routes to local-vad, not regular stt-vad (bd-
   }
 });
 
-test("/stt and /rt-stt default to local VAD + mai-transcribe-2 without opening Realtime", async () => {
+test("/stt and /rt-stt default to local VAD + mai-transcribe-2.5 without opening Realtime", async () => {
   const captures = [];
   const captureFn = () => {
     const proc = new EventEmitter();
@@ -1917,7 +1917,7 @@ test("/stt and /rt-stt default to local VAD + mai-transcribe-2 without opening R
     );
     assert.equal(h.widgets.has("realtime-status"), false, "local STT draws no multi-line status widget");
     await h.commands.get("stt").handler("status", h.ctx);
-    assert.match(h.notifications.at(-1).message, /model=mai-transcribe-2/);
+    assert.match(h.notifications.at(-1).message, /model=mai-transcribe-2\.5\b/);
     await h.commands.get("stt").handler("stop", h.ctx);
     assert.equal(speechIndicator(h).phase, "disabled", "/stt stop returns the indicator to its grey dot");
     assert.ok(captures[0].killed, "/stt stop kills local capture");
