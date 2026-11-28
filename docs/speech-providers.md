@@ -37,7 +37,7 @@ az account get-access-token --resource https://cognitiveservices.azure.com/ --ou
     },
     "stt": {
       "provider": "azure",
-      "model": "mai-transcribe-2",
+      "model": "mai-transcribe-2.5",
       "providers": {
         "azure": {
           "endpoint": "https://YOUR-RESOURCE.services.ai.azure.com"

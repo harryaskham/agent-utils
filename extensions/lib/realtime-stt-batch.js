@@ -24,7 +24,7 @@ async function transcriptionText(response) {
   return value.trim();
 }
 
-export const DEFAULT_STT_BATCH_MODEL = "mai-transcribe-2";
+export const DEFAULT_STT_BATCH_MODEL = "mai-transcribe-2.5";
 /**
  * The sandbox account's MAI-Transcribe deployments, whose names are not `<resource>-<model>`
  * (the resource is harryaskham-sandbox-ais-eus; the deployments drop the region). Others are

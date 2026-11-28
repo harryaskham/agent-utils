@@ -31,7 +31,7 @@ retains its existing automatic Azure/OpenAI selection.
       }
     },
     "tts": { "provider": "azure" },
-    "stt": { "provider": "azure", "model": "mai-transcribe-2" }
+    "stt": { "provider": "azure", "model": "mai-transcribe-2.5" }
   }
 }
 ```

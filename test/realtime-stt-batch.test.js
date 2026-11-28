@@ -225,3 +225,15 @@ test("transcribeAudioDirect throws when no base URL is configured (bd-adde03)", 
     /no base URL/,
   );
 });
+
+test("the default STT model is MAI-Transcribe 2.5 for /stt, /ptt, /call and cascade input (global.models.transcription)", async () => {
+  const { resolveSttSettings } = await import("../extensions/lib/stt-provider.js");
+  const { DEFAULT_STT_BATCH_MODEL } = await import("../extensions/lib/realtime-stt-batch.js");
+  assert.equal(DEFAULT_STT_BATCH_MODEL, "mai-transcribe-2.5");
+  assert.equal(resolveSttSettings({}, {}).model, "mai-transcribe-2.5");
+  assert.equal(resolveSttSettings({}, { provider: "azure" }).model, "mai-transcribe-2.5");
+  // Settings and the environment still choose another.
+  assert.equal(resolveSttSettings({}, { model: "mai-transcribe-2" }).model, "mai-transcribe-2");
+  assert.equal(resolveSttSettings({ PI_STT_MODEL: "x" }, {}).model, "x");
+  assert.equal(resolveSttSettings({}, { provider: "openai" }).model, "gpt-4o-mini-transcribe");
+});
