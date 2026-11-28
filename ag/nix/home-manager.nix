@@ -50,7 +50,8 @@ let
   ++ lib.optional (!cfg.images) "--no-images"
   ++ lib.optional (!cfg.audio) "--no-audio"
   ++ lib.optional (!cfg.tts) "--no-tts"
-  ++ lib.optional (!cfg.canvases) "--no-canvases";
+  ++ lib.optional (!cfg.canvases) "--no-canvases"
+  ++ lib.optional (!cfg.switchboard) "--no-switchboard";
   # Use a store-owned launcher so systemd does not reinterpret %, $, quotes or
   # whitespace in user-specified arguments/environment. Never shell-eval config.
   launcher = pkgs.writeShellScript "ag-dash-start" ''
@@ -162,6 +163,11 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = "Optional canvas cache override; null uses canvases.cache_dir or ~/.cache/ag/canvases.";
+    };
+    switchboard = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Serve the speech switchboard (the Switchboard tab): which pi-daemon sessions speak through which Pulse sinks and listen on which microphones, and /tts, /narrate and /call commands to change them, sent over each node's pi-daemon /chord. The fleet is read for it only while a browser shows the tab. Pulse is read with pactl (the package's own on Linux; switchboard.pactl in the ag config). False adds --no-switchboard.";
     };
     tts = lib.mkOption {
       type = lib.types.bool;

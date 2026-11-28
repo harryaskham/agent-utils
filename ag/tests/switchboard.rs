@@ -1,0 +1,815 @@
+//! The speech switchboard at the process boundary: the `ag` binary (CLI and
+//! dash) against an in-process fake pi-daemon speaking `/chord`, and a fake
+//! `pactl`. No real daemon, Pulse server, Pi settings or operator state is
+//! touched; every test has its own HOME, state and config.
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tempfile::TempDir;
+
+#[path = "support/fake_ahp.rs"]
+mod fake_ahp;
+use fake_ahp::{Fake, TOKEN};
+
+const BIN: &str = env!("CARGO_BIN_EXE_ag");
+const SERVER: &str = "127.0.0.1:4713";
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+/// The fleet's Pulse server as `pactl -f json` shows it: the agents' sinks,
+/// two microphones, one speech stream of `alpha one` and another client's.
+fn pactl_script(log: &std::path::Path) -> String {
+    let list = json!({
+        "sinks": [
+            {"index": 1, "name": "vsink_tts", "description": "Agent TTS", "state": "RUNNING"},
+            {"index": 2, "name": "vsink_narrate", "state": "IDLE"},
+            {"index": 3, "name": "vsink_call", "state": "SUSPENDED"},
+            {"index": 4, "name": "vsink_music", "state": "RUNNING"},
+        ],
+        "sources": [
+            {"index": 10, "name": "source.bt", "state": "SUSPENDED"},
+            {"index": 11, "name": "source.phone", "state": "RUNNING"},
+            {"index": 12, "name": "vsink_music.monitor", "state": "IDLE"},
+        ],
+        "sink_inputs": [
+            {"driver": "protocol-native.c", "sink": 1, "mute": false, "corked": false,
+             "properties": {"application.name": "/tts:alpha-one", "application.process.host": "alpha"}},
+            {"driver": "protocol-native.c", "sink": 4, "properties": {"application.name": "player"}},
+        ],
+        "source_outputs": [
+            {"driver": "protocol-native.c", "source": 10,
+             "properties": {"application.name": "/call:on-a-call", "application.process.host": "alpha"}},
+        ],
+    });
+    let info = json!({"default_sink_name": "vsink_music", "default_source_name": "source.phone"});
+    format!(
+        "#!/bin/sh\necho \"$*\" >> '{log}'\n[ \"$2\" = '{SERVER}' ] || {{ echo 'Connection failure: Connection refused' >&2; exit 1; }}\ncase \"$5\" in\n  list) cat <<'JSON'\n{list}\nJSON\n  ;;\n  info) cat <<'JSON'\n{info}\nJSON\n  ;;\n  *) exit 2 ;;\nesac\n",
+        log = log.display(),
+    )
+}
+
+struct Fixture {
+    temp: TempDir,
+    config: PathBuf,
+    fake: Arc<Mutex<Fake>>,
+    pactl_log: PathBuf,
+}
+
+impl Fixture {
+    /// One node, `alpha`, whose pi-daemon is the fake; `extra` is merged over
+    /// the fake's defaults.
+    fn new(extra: Fake) -> Self {
+        let now = now_ms();
+        let hour = 3_600_000;
+        let row = |id: &str, title: &str, profile: &str, age: u64, working: bool| {
+            json!({"id": id, "name": null, "title": title, "profile": profile, "cwd": format!("/work/{title}"),
+                   "activeAt": now - age, "liveWork": working, "isArchived": false})
+        };
+        let (daemon, fake) = fake_ahp::fake_host_with(Fake {
+            pi_daemon: true,
+            bridge: Some(false),
+            chord_sessions: vec![
+                row("chord-a", "alpha one", "personal", 1_000, true),
+                row("chord-b", "beta two", "personal", 60_000, false),
+                row(
+                    "alpha-caco-dev-0",
+                    "alpha-caco-dev-0",
+                    "cacophony",
+                    120_000,
+                    false,
+                ),
+                // Idle for hours: listed only because it is on a call.
+                row("chord-c", "on a call", "personal", 3 * hour, false),
+                row("chord-d", "long idle", "personal", 3 * hour, false),
+                json!({"id": "chord-e", "title": "archived", "profile": "personal", "activeAt": now, "isArchived": true}),
+            ],
+            speech: vec![(
+                "chord-b".into(),
+                json!({"version": 1, "tts": {"enabled": false, "speech": {}, "routing": {"focus": false, "solo": false}},
+                       "narrate": {"enabled": true, "sink": "vsink_music"}}),
+            )],
+            voice: vec![(
+                "chord-c".into(),
+                json!({"settings": {}, "seq": 4, "call": {
+                    "number": 1, "kind": "call", "mode": "vad", "startedAt": now - hour, "phase": "listening",
+                    "talking": false, "muted": false, "sent": 2, "end": null, "label": "on-a-call",
+                    "input": {"device": "source.bt"},
+                    "overlay": {"alias": "bt", "voice": {"source": "source.bt"}, "output": {"sink": "vsink_call", "tts": true}}}}),
+            )],
+            ..extra
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let token = temp.path().join("token");
+        std::fs::write(&token, format!("{TOKEN}\n")).unwrap();
+        let pactl = temp.path().join("fake-pactl");
+        let pactl_log = temp.path().join("pactl.log");
+        std::fs::write(&pactl, pactl_script(&pactl_log)).unwrap();
+        std::fs::set_permissions(&pactl, PermissionsExt::from_mode(0o755)).unwrap();
+        // Pi's settings here: pi-client's hosts and the fleet's speech defaults.
+        let pi_settings = temp.path().join("pi-settings.json");
+        std::fs::write(
+            &pi_settings,
+            json!({
+                "client": {"tokenFile": token.display().to_string(), "hosts": [{"name": "alpha", "url": format!("ws://{daemon}")}]},
+                "agentUtils": {
+                    "tts": {"enabled": {"$boolCommand": "true"}, "backend": "pulse", "server": SERVER, "device": "vsink_tts"},
+                    "narrate": {"sink": "vsink_narrate"},
+                    "choice": {"sink": "vsink_tts"},
+                    "voice": {"aliases": {"bt": "source=source.bt sink=vsink_call pan=0"}},
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = temp.path().join("config.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "version: 1\nparatenic:\n  enabled: false\npi_daemon:\n  settings: {}\n  bridge: false\nswitchboard:\n  pactl: {}\nhosts:\n  - name: alpha\n    address: alpha\n",
+                pi_settings.display(),
+                pactl.display()
+            ),
+        )
+        .unwrap();
+        Self {
+            temp,
+            config,
+            fake,
+            pactl_log,
+        }
+    }
+    fn command(&self) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .env("HOME", self.temp.path())
+            .env("XDG_STATE_HOME", self.temp.path().join("state"))
+            .env("XDG_CONFIG_HOME", self.temp.path().join("xdg"))
+            .env("XDG_CACHE_HOME", self.temp.path().join("cache"))
+            .env_remove("PI_AGENT_UTILS_STATE_DIR")
+            .env_remove("AG_STATE_DIR")
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PULSE_SERVER")
+            .env_remove("AG_CONFIG")
+            .arg("--config")
+            .arg(&self.config);
+        command
+    }
+    fn json(&self, args: &[&str]) -> (i32, Value) {
+        let out = self.command().arg("--json").args(args).output().unwrap();
+        let value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
+            panic!(
+                "non-JSON stdout for {args:?}: {}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        });
+        (out.status.code().unwrap_or(-1), value)
+    }
+    fn submits(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.fake.lock().unwrap().submits)
+    }
+    fn roster(&self) -> PathBuf {
+        self.temp.path().join("state/ag/switchboard-roster.json")
+    }
+}
+
+fn agent<'a>(board: &'a Value, title: &str) -> &'a Value {
+    board["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["title"] == title)
+        .unwrap_or_else(|| panic!("no agent {title} in {board}"))
+}
+fn port<'a>(board: &'a Value, list: &str, name: &str) -> &'a Value {
+    board[list]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {list}"))
+}
+fn pair(owned: &[(String, String)]) -> Vec<(&str, &str)> {
+    owned
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect()
+}
+
+#[test]
+fn the_board_lists_sinks_microphones_and_each_live_sessions_routes() {
+    let fixture = Fixture::new(Fake::default());
+    let (code, listed) = fixture.json(&["switchboard"]);
+    assert_eq!(code, 0, "{listed}");
+    let board = &listed["data"];
+    assert_eq!(board["servers"], json!([{"server": SERVER, "state": "ok"}]));
+    assert_eq!(board["nodes"][0]["state"], "ok");
+
+    // Live: working, recently active, or on a call. In roster order: on a
+    // call first, then working, then most recently active.
+    let titles: Vec<&str> = board["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        ["on a call", "alpha one", "beta two", "alpha-caco-dev-0"],
+        "the long idle and the archived sessions are left out"
+    );
+    let slots: Vec<u64> = board["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["slot"].as_u64().unwrap())
+        .collect();
+    assert_eq!(slots, [1, 2, 3, 4]);
+
+    // Nothing saved: the fleet's defaults, marked as assumed; its speech
+    // stream is open on the server.
+    let one = agent(board, "alpha one");
+    assert_eq!(one["key"], "alpha/chord-a");
+    assert_eq!(
+        one["tts"],
+        json!({"on": true, "port": format!("{SERVER}/vsink_tts"), "basis": "assumed", "live": true, "muted": false})
+    );
+    assert_eq!(one["narrate"]["port"], format!("{SERVER}/vsink_narrate"));
+    assert_eq!(one["working"], true);
+    // Saved settings: /tts off, narration on a sink of its own.
+    let two = agent(board, "beta two");
+    assert_eq!(
+        (&two["tts"]["on"], &two["tts"]["basis"]),
+        (&json!(false), &json!("set"))
+    );
+    assert_eq!(two["narrate"]["port"], format!("{SERVER}/vsink_music"));
+    // A managed agent is taken as silent.
+    let managed = agent(board, "alpha-caco-dev-0");
+    assert_eq!(
+        (
+            &managed["tts"]["on"],
+            &managed["narrate"]["on"],
+            &managed["tts"]["basis"]
+        ),
+        (&json!(false), &json!(false), &json!("assumed"))
+    );
+    // A live call: its microphone, and its own output carries the speech.
+    let call = &agent(board, "on a call")["call"];
+    assert_eq!(call["kind"], "call");
+    assert_eq!(call["phase"], "listening");
+    assert_eq!(call["alias"], "bt");
+    assert_eq!(call["source"], format!("{SERVER}/source.bt"));
+    assert_eq!(call["sink"], format!("{SERVER}/vsink_call"));
+    assert_eq!(call["live"], true, "its capture stream is open");
+    assert_eq!(agent(board, "on a call")["tts"]["basis"], "call");
+
+    // Sinks: configured roles first, with who is routed and who speaks now.
+    let tts = port(board, "sinks", "vsink_tts");
+    assert_eq!(tts["roles"], json!(["tts", "choices"]));
+    assert_eq!(
+        (&tts["state"], &tts["routes"], &tts["live"]),
+        (&json!("running"), &json!(1), &json!(1))
+    );
+    assert_eq!(
+        port(board, "sinks", "vsink_call")["roles"],
+        json!(["call:bt"])
+    );
+    let music = port(board, "sinks", "vsink_music");
+    assert_eq!(music["others"], json!(["player"]));
+    assert_eq!(music["pinned"], true, "in use by a session");
+    let sources: Vec<&str> = board["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        sources,
+        ["source.bt", "source.phone"],
+        "monitors are not microphones"
+    );
+    assert_eq!(board["aliases"][0]["source"], format!("{SERVER}/source.bt"));
+    assert_eq!((&board["routed"], &board["calls"]), (&json!(3), &json!(1)));
+
+    // Read with the daemon's bearer over /chord, and pactl against the server.
+    {
+        let fake = fixture.fake.lock().unwrap();
+        assert!(
+            fake.auth
+                .iter()
+                .all(|a| a.as_deref() == Some(&format!("Bearer {TOKEN}")))
+        );
+        assert!(
+            fake.protocols
+                .iter()
+                .all(|p| p.as_deref() == Some("pi-daemon.chord.v1"))
+        );
+        assert!(fake.submits.is_empty(), "reading sends no command");
+    }
+    let pactl = std::fs::read_to_string(&fixture.pactl_log).unwrap();
+    assert!(
+        pactl.contains(&format!("-s {SERVER} -f json list")),
+        "{pactl}"
+    );
+
+    // The roster is kept privately, and holds its order.
+    let roster = fixture.roster();
+    assert_eq!(
+        std::fs::metadata(&roster).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let saved: Value = serde_json::from_slice(&std::fs::read(&roster).unwrap()).unwrap();
+    assert_eq!(saved["keys"][0], "alpha/chord-c");
+    assert_eq!(saved["pinned"], 4);
+
+    // The text view names each route.
+    let out = fixture
+        .command()
+        .args(["--color", "never", "switchboard"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("tts→vsink_tts?"), "{text}");
+    assert!(text.contains("call listening←source.bt"), "{text}");
+}
+
+#[test]
+fn commands_reach_the_named_agents_and_the_board_follows() {
+    let fixture = Fixture::new(Fake::default());
+    // By title, and by roster slot (2 is alpha one).
+    let (code, sent) = fixture.json(&["switchboard", "send", "-a", "alpha one", "tts", "off"]);
+    assert_eq!(code, 0, "{sent}");
+    assert_eq!(
+        (&sent["data"]["sent"], &sent["data"]["failed"]),
+        (&json!(1), &json!(0))
+    );
+    assert_eq!(
+        sent["data"]["receipts"][0]["notices"][0],
+        "tts:off · scope:session"
+    );
+    assert_eq!(pair(&fixture.submits()), [("chord-a", "/tts off")]);
+    let (_, listed) = fixture.json(&["switchboard"]);
+    let one = agent(&listed["data"], "alpha one");
+    assert_eq!(
+        (&one["tts"]["on"], &one["tts"]["basis"]),
+        (&json!(false), &json!("set"))
+    );
+
+    // Several agents, a sink: slots and HOST/TITLE.
+    let (code, sent) = fixture.json(&[
+        "switchboard",
+        "send",
+        "-a",
+        "2",
+        "-a",
+        "alpha/beta two",
+        "narrate",
+        "sink=vsink_music",
+    ]);
+    assert_eq!(code, 0, "{sent}");
+    assert_eq!(
+        pair(&fixture.submits()),
+        [
+            ("chord-a", "/narrate sink=vsink_music"),
+            ("chord-b", "/narrate sink=vsink_music")
+        ]
+    );
+    let (_, listed) = fixture.json(&["switchboard"]);
+    assert_eq!(
+        agent(&listed["data"], "alpha one")["narrate"]["port"],
+        format!("{SERVER}/vsink_music")
+    );
+    assert_eq!(port(&listed["data"], "sinks", "vsink_music")["routes"], 2);
+
+    // A microphone, one agent at a time: whoever is on it is hung up first.
+    let (code, sent) = fixture.json(&[
+        "switchboard",
+        "send",
+        "--exclusive",
+        "--source",
+        "source.bt",
+        "-a",
+        "beta two",
+        "call",
+        "bt",
+    ]);
+    assert_eq!(code, 0, "{sent}");
+    assert_eq!(
+        pair(&fixture.submits()),
+        [("chord-c", "/call hangup"), ("chord-b", "/call bt")]
+    );
+    let (_, listed) = fixture.json(&["switchboard"]);
+    assert_eq!(
+        agent(&listed["data"], "beta two")["call"]["source"],
+        format!("{SERVER}/source.bt")
+    );
+    assert!(agent(&listed["data"], "on a call").get("call").is_none());
+    assert_eq!(listed["data"]["calls"], 1);
+
+    // What a session refuses is a failed receipt, with what it said.
+    let (code, sent) = fixture.json(&["switchboard", "send", "-a", "alpha one", "tts", "bogus"]);
+    assert_eq!(code, 3, "{sent}");
+    assert_eq!(sent["data"]["receipts"][0]["ok"], false);
+    assert_eq!(
+        sent["data"]["receipts"][0]["notices"][0],
+        "/tts: unexpected argument 'bogus'"
+    );
+    fixture.submits();
+
+    // Only speech commands, one line, and agents that are on the board.
+    for (args, why) in [
+        (
+            vec!["switchboard", "send", "-a", "alpha one", "model", "x"],
+            "command must be one of",
+        ),
+        (
+            vec!["switchboard", "send", "-a", "nobody", "tts", "off"],
+            "no live agent is named",
+        ),
+        (
+            vec!["switchboard", "send", "-a", "99", "tts", "off"],
+            "no agent in slot 99",
+        ),
+    ] {
+        let out = fixture.command().args(&args).output().unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(why), "{args:?}: {stderr}");
+    }
+    assert!(fixture.submits().is_empty(), "nothing refused was sent");
+
+    // Probe: the agents whose routes are assumed are asked for their own status.
+    let (code, probed) = fixture.json(&["switchboard", "probe"]);
+    assert_eq!(code, 0, "{probed}");
+    assert_eq!(
+        pair(&fixture.submits()),
+        [
+            ("chord-c", "/tts status"),
+            ("chord-c", "/narrate status"),
+            ("alpha-caco-dev-0", "/tts status"),
+            ("alpha-caco-dev-0", "/narrate status")
+        ],
+        "the two that never set anything; hung up, the first keeps its slot"
+    );
+    assert_eq!(
+        probed["data"]["receipts"][2]["agent"],
+        "alpha/alpha-caco-dev-0"
+    );
+    assert!(
+        probed["data"]["receipts"][2]["notices"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("tts:on"),
+        "it speaks after all: {probed}"
+    );
+
+    // Repin: the live set again, busiest first.
+    let (code, pinned) = fixture.json(&["switchboard", "repin"]);
+    assert_eq!(code, 0, "{pinned}");
+    let titles: Vec<&str> = pinned["data"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        ["beta two", "alpha one", "alpha-caco-dev-0", "on a call"],
+        "the one on a call first; the idle one last, listed for its open stream"
+    );
+}
+
+#[test]
+fn a_node_without_the_commands_and_an_unreachable_server_are_reported() {
+    let fixture = Fixture::new(Fake {
+        speech_defaults: Some(json!({"commands": false})),
+        ..Fake::default()
+    });
+    // A node whose agent-utils lacks the commands takes them as a message: said so.
+    let (code, sent) = fixture.json(&["switchboard", "send", "-a", "alpha one", "tts", "off"]);
+    assert_eq!(code, 3, "{sent}");
+    let receipt = &sent["data"]["receipts"][0];
+    assert_eq!(receipt["ok"], false);
+    assert!(
+        receipt["error"]
+            .as_str()
+            .unwrap()
+            .contains("not a command there"),
+        "{receipt}"
+    );
+
+    // Another Pulse server: unreachable is reported, routes are still listed.
+    let settings = fixture.temp.path().join("pi-settings.json");
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    value["agentUtils"]["tts"]["server"] = json!("127.0.0.1:1");
+    std::fs::write(&settings, value.to_string()).unwrap();
+    let (code, listed) = fixture.json(&["switchboard"]);
+    assert_eq!(code, 0, "{listed}");
+    let board = &listed["data"];
+    assert_eq!(board["servers"][0]["state"], "unreachable");
+    assert!(
+        board["servers"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Connection refused"),
+        "{board}"
+    );
+    let tts = port(board, "sinks", "vsink_tts");
+    assert_eq!(
+        (&tts["state"], &tts["routes"]),
+        (&json!("unknown"), &json!(1))
+    );
+    assert_eq!(agent(board, "alpha one")["tts"]["live"], false);
+}
+
+// ---------------------------------------------------------------------------
+// The dash.
+
+struct Running(Child);
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn dash(fixture: &Fixture, extra: &[&str]) -> (Running, SocketAddr) {
+    let mut server = Running(
+        fixture
+            .command()
+            .args([
+                "--json",
+                "dash",
+                "--no-images",
+                "--no-audio",
+                "--no-canvases",
+                "--no-tts",
+                "--no-open",
+                "--bind",
+                "127.0.0.1:0",
+            ])
+            .args(extra)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(server.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let ready: Value = serde_json::from_str(&line).unwrap();
+    let address = ready["data"]["address"].as_str().unwrap().parse().unwrap();
+    (server, address)
+}
+
+/// One HTTP/1.1 exchange; the status line and the body.
+fn http(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[&str],
+    body: Option<&Value>,
+) -> (u16, String) {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let mut request =
+        format!("{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n");
+    for header in headers {
+        request.push_str(header);
+        request.push_str("\r\n");
+    }
+    if method == "POST" {
+        request.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
+    request.push_str("\r\n");
+    request.push_str(&body);
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut data = String::new();
+    let _ = stream.read_to_string(&mut data);
+    let status = data
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let body = data.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
+    (status, body.to_owned())
+}
+fn get_json(address: SocketAddr, path: &str) -> Value {
+    let (status, body) = http(address, "GET", path, &[], None);
+    assert_eq!(status, 200, "{path}: {body}");
+    // The body may be chunked: the JSON is its one object.
+    let start = body.find('{').unwrap();
+    let end = body.rfind('}').unwrap();
+    serde_json::from_str(&body[start..=end]).unwrap_or_else(|e| panic!("{path}: {e}: {body}"))
+}
+fn post_json(address: SocketAddr, path: &str, headers: &[&str], body: &Value) -> (u16, Value) {
+    let (status, text) = http(address, "POST", path, headers, Some(body));
+    let value = text
+        .find('{')
+        .zip(text.rfind('}'))
+        .and_then(|(a, b)| serde_json::from_str(&text[a..=b]).ok())
+        .unwrap_or(Value::Null);
+    (status, value)
+}
+
+#[test]
+fn the_dash_serves_the_board_live_and_sends_only_same_origin_commands() {
+    let fixture = Fixture::new(Fake::default());
+    let (_server, address) = dash(&fixture, &[]);
+    let mine = ["x-ag-dash: 1"];
+
+    // The page and its script.
+    let (status, page) = http(address, "GET", "/", &[], None);
+    assert_eq!(status, 200);
+    assert!(page.contains("id=\"tab-switchboard\"") && page.contains("/switchboard.js"));
+    let (status, script) = http(address, "GET", "/switchboard.js", &[], None);
+    assert_eq!(status, 200);
+    assert!(script.contains("/api/switchboard/events"));
+
+    // The board, read when first asked for.
+    let board = get_json(address, "/api/switchboard");
+    assert_eq!(agent(&board, "alpha one")["tts"]["basis"], "assumed");
+    assert_eq!(board["calls"], 1);
+    let state = get_json(address, "/api/state");
+    assert_eq!(state["switchboard"]["enabled"], true);
+    assert_eq!(
+        (
+            &state["switchboard"]["agents"],
+            &state["switchboard"]["calls"]
+        ),
+        (&json!(4), &json!(1))
+    );
+
+    // The live stream starts with the board.
+    {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /api/switchboard/events HTTP/1.1\r\nHost: {address}\r\nAccept: text/event-stream\r\n\r\n"
+        )
+        .unwrap();
+        let mut seen = String::new();
+        let mut buffer = [0u8; 4096];
+        while !seen.contains("\"window_minutes\"") {
+            let read = stream.read(&mut buffer).unwrap();
+            assert!(read > 0, "the stream ended: {seen}");
+            seen.push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+        assert!(seen.contains("event: board"), "{seen}");
+        assert!(
+            seen.to_lowercase()
+                .contains("content-type: text/event-stream")
+        );
+    }
+    // Another origin may neither watch nor send.
+    let (status, _) = http(
+        address,
+        "GET",
+        "/api/switchboard/events",
+        &["Origin: http://evil.example"],
+        None,
+    );
+    assert_eq!(status, 403);
+    let command = json!({"agents": ["alpha/chord-a"], "command": "tts", "args": "off"});
+    let (status, _) = post_json(address, "/api/switchboard/send", &[], &command);
+    assert_eq!(status, 403, "the dash's own header is required");
+    let (status, _) = post_json(
+        address,
+        "/api/switchboard/send",
+        &["x-ag-dash: 1", "Origin: http://evil.example"],
+        &command,
+    );
+    assert_eq!(status, 403);
+    assert!(fixture.submits().is_empty());
+
+    // A command: receipts, and the board read after it.
+    let (status, done) = post_json(address, "/api/switchboard/send", &mine, &command);
+    assert_eq!(status, 200, "{done}");
+    assert_eq!((&done["sent"], &done["failed"]), (&json!(1), &json!(0)));
+    assert_eq!(pair(&fixture.submits()), [("chord-a", "/tts off")]);
+    let one = agent(&done["board"], "alpha one");
+    assert_eq!(
+        (&one["tts"]["on"], &one["tts"]["basis"]),
+        (&json!(false), &json!("reported")),
+        "what the session answered"
+    );
+
+    // Reroute two agents; a refused command is a 400 and sends nothing.
+    let (status, done) = post_json(
+        address,
+        "/api/switchboard/send",
+        &mine,
+        &json!({"agents": ["alpha/chord-a", "alpha/chord-b"], "command": "tts", "args": "sink=vsink_music"}),
+    );
+    assert_eq!(status, 200, "{done}");
+    for title in ["alpha one", "beta two"] {
+        let tts = &agent(&done["board"], title)["tts"];
+        assert_eq!(
+            (&tts["on"], &tts["port"]),
+            (&json!(true), &json!(format!("{SERVER}/vsink_music"))),
+            "{title}"
+        );
+    }
+    fixture.submits();
+    for refused in [
+        json!({"agents": ["alpha/chord-a"], "command": "compact", "args": ""}),
+        json!({"agents": ["alpha/chord-a"], "command": "tts", "args": "on\n/quit"}),
+        json!({"agents": [], "command": "tts", "args": "off"}),
+        json!({"agents": ["nowhere"], "command": "tts", "args": "off"}),
+    ] {
+        let (status, body) = post_json(address, "/api/switchboard/send", &mine, &refused);
+        assert_eq!(status, 400, "{refused}: {body}");
+    }
+    assert!(fixture.submits().is_empty());
+    // A node that is not configured: a failed receipt, nothing sent.
+    let (status, done) = post_json(
+        address,
+        "/api/switchboard/send",
+        &mine,
+        &json!({"agents": ["elsewhere/chord-z"], "command": "tts", "args": "off"}),
+    );
+    assert_eq!((status, &done["failed"]), (200, &json!(1)), "{done}");
+    assert!(fixture.submits().is_empty());
+
+    // Voice: one at a time on a microphone, then hang up.
+    let (status, done) = post_json(
+        address,
+        "/api/switchboard/send",
+        &mine,
+        &json!({"agents": ["alpha/chord-a"], "command": "call", "args": "bt", "exclusive": true, "source": format!("{SERVER}/source.bt")}),
+    );
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        pair(&fixture.submits()),
+        [("chord-c", "/call hangup"), ("chord-a", "/call bt")]
+    );
+    assert_eq!(agent(&done["board"], "alpha one")["call"]["alias"], "bt");
+
+    // Probe and repin.
+    let (status, done) = post_json(
+        address,
+        "/api/switchboard/probe",
+        &mine,
+        &json!({"agents": ["alpha/alpha-caco-dev-0"]}),
+    );
+    assert_eq!(status, 200, "{done}");
+    let managed = agent(&done["board"], "alpha-caco-dev-0");
+    assert_eq!(
+        (&managed["tts"]["on"], &managed["tts"]["basis"]),
+        (&json!(true), &json!("reported")),
+        "asked, it speaks: assumed no longer"
+    );
+    let (status, _) = post_json(address, "/api/switchboard/repin", &[], &json!({}));
+    assert_eq!(status, 403);
+    let (status, done) = post_json(address, "/api/switchboard/repin", &mine, &json!({}));
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        done["board"]["agents"][0]["title"], "alpha one",
+        "on a call now: first"
+    );
+    assert!(fixture.roster().is_file());
+}
+
+#[test]
+fn the_dash_without_the_switchboard_serves_none() {
+    let fixture = Fixture::new(Fake::default());
+    let (_server, address) = dash(&fixture, &["--no-switchboard"]);
+    let (status, _) = http(address, "GET", "/api/switchboard", &[], None);
+    assert_eq!(status, 404);
+    let (status, _) = post_json(
+        address,
+        "/api/switchboard/send",
+        &["x-ag-dash: 1"],
+        &json!({"agents": ["alpha/chord-a"], "command": "tts", "args": "off"}),
+    );
+    assert_eq!(status, 404);
+    assert_eq!(
+        get_json(address, "/api/state")["switchboard"]["enabled"],
+        false
+    );
+    assert!(fixture.submits().is_empty());
+    assert!(!fixture.roster().exists());
+}

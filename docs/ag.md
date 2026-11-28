@@ -31,6 +31,14 @@ Explicit `kitty_image_preview_show` calls also preserve the shown image, includi
 
 A read-only probe of `ms-mac` found that its SSH/login PATH already included the Nix profile locations, but `ag` was not installed there. Login initialization cannot deploy a missing executable: each target needs the updated Collective package installed, or an explicit `hosts[].command` pointing to an installed binary. Running `cltv-run ag` on the collector alone does not install its peers. The transport now reports that distinction explicitly and never builds or switches a remote system automatically.
 
+## Speech switchboard (ag 0.10)
+
+`ag switchboard` and the dash's **Switchboard** tab show which agents speak through which Pulse sinks and which microphones reach which agents, across every node's pi-daemon sessions, and change it: select agents (click, cmd/ctrl-click, drag down the list) and drag on to a sink, a microphone or Off. Each change is the session's own `/tts`, `/narrate`, `/call`, `/stt` or `/ptt` command, submitted over the node's pi-daemon `/chord` (no SSH, no model turn), so it works from any node that can reach the others' daemons. A route the session never set is shown as assumed (dashed) until **Probe** asks it. Agents keep a stable numbered slot until **Repin**, which a key grid can address (`ag switchboard send -a 3 …`). See [the switchboard](../ag/README.md#speech-switchboard-ag-switchboard).
+
+![ag dash switchboard](assets/ag/switchboard/switchboard-cable.png)
+
+The screenshots are from `scripts/ag-dash-switchboard-qa.mjs`: fake pi-daemons and a fake `pactl`, never the fleet.
+
 ## Shared audio and merged sync (ag 0.6)
 
 Agents can now share audio deliberately — songs, sound candidates, samples — with `audio_share` (file path, base64 bytes or raw PCM). Clips join a terminal [audio reel](audio-reel.md) (two-line now-playing widget; `/audio-reel` overlay with keyboard and mouse transport; `/audio-*` commands) that plays through Pulse by default with per-reel or per-play routing, and are archived beside shared images. `ag audio` syncs, lists, fetches and plays them; `ag sync` runs the image and audio pathways together; the dashboard's **Audio** tab follows the same five-minute media cadence and streams clips with HTTP ranges, never reloading under a playing clip. Speech audio is never part of this pathway. See [fleet audio and merged sync](ag-audio.md) and [`audio-acceptance.json`](../ag/audio-acceptance.json).

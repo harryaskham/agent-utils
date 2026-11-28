@@ -690,6 +690,107 @@ impl Service {
         let targets = self.node_targets(&input.selection)?;
         Ok(self.runtime.block_on(crate::loops::fleet_loops(targets)))
     }
+    /// The switchboard over the selected nodes' pi-daemons, with the shared roster.
+    pub fn board(&self, selection: &Selection) -> Result<crate::switchboard::Board> {
+        if !self.config.switchboard.enabled {
+            return Err(Error::Config("switchboard.enabled is false".into()));
+        }
+        let targets = self
+            .node_targets(selection)?
+            .into_iter()
+            .map(|(host, endpoints)| (host, endpoints.daemon))
+            .collect();
+        Ok(crate::switchboard::Board::new(
+            self.config.clone(),
+            targets,
+            Some(crate::switchboard::roster_path()),
+        ))
+    }
+    pub fn switchboard(
+        &self,
+        input: crate::switchboard::SwitchboardInput,
+    ) -> Result<crate::switchboard::Switchboard> {
+        let board = self.board(&input.selection)?;
+        Ok((*self.runtime.block_on(board.refresh())).clone())
+    }
+    pub fn switchboard_send(
+        &self,
+        input: crate::switchboard::SwitchboardSendInput,
+    ) -> Result<crate::switchboard::SendReceipt> {
+        use crate::switchboard::{SendInput, resolve, resolve_source};
+        if !input.confirmed {
+            return Err(Error::Invalid(
+                "confirmed=true is required: this changes what agents say and hear".into(),
+            ));
+        }
+        let board = self.board(&input.selection)?;
+        self.runtime.block_on(async {
+            let seen = board.refresh().await;
+            let agents = input
+                .agents
+                .iter()
+                .map(|name| resolve(&seen, name))
+                .collect::<Result<Vec<_>>>()?;
+            let source = input
+                .source
+                .as_deref()
+                .map(|name| resolve_source(&seen, name))
+                .transpose()?;
+            board
+                .send(&SendInput {
+                    agents,
+                    command: input.command.clone(),
+                    args: input.args.clone(),
+                    exclusive: input.exclusive,
+                    source,
+                    confirmed: true,
+                })
+                .await
+        })
+    }
+    pub fn switchboard_probe(
+        &self,
+        input: crate::switchboard::SwitchboardProbeInput,
+    ) -> Result<crate::switchboard::SendReceipt> {
+        if !input.confirmed {
+            return Err(Error::Invalid(
+                "confirmed=true is required: a probe shows as a notice in each session".into(),
+            ));
+        }
+        let board = self.board(&input.selection)?;
+        self.runtime.block_on(async {
+            let seen = board.refresh().await;
+            let agents = if input.agents.is_empty() {
+                seen.agents
+                    .iter()
+                    .filter(|a| {
+                        !a.gone && (a.tts.basis == "assumed" || a.narrate.basis == "assumed")
+                    })
+                    .map(|a| a.key.clone())
+                    .take(crate::switchboard::MAX_TARGETS)
+                    .collect()
+            } else {
+                input
+                    .agents
+                    .iter()
+                    .map(|name| crate::switchboard::resolve(&seen, name))
+                    .collect::<Result<Vec<_>>>()?
+            };
+            if agents.is_empty() {
+                return Ok(crate::switchboard::SendReceipt::default());
+            }
+            board.probe(&agents).await
+        })
+    }
+    /// Pin the roster to the agents live now, and return the board.
+    pub fn switchboard_repin(
+        &self,
+        input: crate::switchboard::SwitchboardInput,
+    ) -> Result<crate::switchboard::Switchboard> {
+        let board = self.board(&input.selection)?;
+        board.repin();
+        Ok((*self.runtime.block_on(board.refresh())).clone())
+    }
 }
 
 pub fn router() -> ToolRouter<Service> {
@@ -710,6 +811,8 @@ pub fn router() -> ToolRouter<Service> {
     router.add_typed_tool_with_output_schema("ag_choices_list", "List pending agent elicitations (interactive_choice, async_choice and RPC dialogs) across the fleet from each node's AHP hosts' SessionState.inputNeeded: its pi-daemon (Durable sessions, ask_user), its pi-daemon bridge (TUI Pis) and Paratenic when it runs; each is independent. Read-only. all=true includes stale and non-chat entries (tool confirmations/auth) with reasons.", Service::choices);
     router.add_typed_tool_with_output_schema("ag_choices_answer", "Answer one pending elicitation through its AHP host (host = node, <node>-pi-daemon or <node>-pi-bridge) with chat/inputCompleted. Requires confirmed=true after operator approval. Pass revision from ag_choices_list to refuse a changed request. state=indeterminate means no authoritative echo arrived; re-list instead of retrying.", Service::answer);
     router.add_typed_tool_with_output_schema("ag_loops_list", "List the loops, schedules and goals (/loop, /after, /cron, /goal) live in each node's pi-daemon sessions, read from their agent-utils.loops documents over /chord. Read-only; sessions active in the last 8 days, at most 128 per node; unreachable nodes are reported quietly.", Service::loops);
+    router.add_typed_tool_with_output_schema("ag_switchboard", "The speech switchboard: every Pulse sink and microphone the fleet's settings name or agents use, and each live pi-daemon session's routes: /tts and /narrate (on or off, which sink, and whether that is reported by the session, set in its saved settings, its live call's output, or assumed from the fleet's defaults) and its live /call, /stt or /ptt (microphone, phase). Agents are listed in roster order (stable slots). Read over each node's pi-daemon /chord and, here, pactl. Read-only.", Service::switchboard);
+    router.add_typed_tool_with_output_schema("ag_switchboard_send", "Send a speech command to agents on the switchboard: command is tts, narrate, call, stt or ptt, and args what follows it (off, on, sink=NAME, an alias such as bt, hangup, mute, unmute, talk, send). agents are HOST/SESSION keys, HOST/TITLE, unique titles or roster slots. exclusive=true first ends the other agents' voice input on source, so one agent listens at a time. Requires confirmed=true after operator approval: it changes what agents on other machines say and hear. Each receipt carries what the session answered.", Service::switchboard_send);
     router.add_typed_tool_with_output_schema("ag_doctor", "Read-only fleet health: SSH/ag reachability, pi-daemon and bridge catalogues and /readyz, optional Paratenic catalogue and /status, speech feed recency and mute policy, gallery cache freshness. Bounded per node; failures are per check.", Service::doctor);
     router.add_typed_tool(
         "ag_hosts_list",

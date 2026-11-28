@@ -123,6 +123,12 @@ enum Commands {
     Doctor,
     /// List the loops, schedules and goals (/loop, /after, /cron, /goal) live in pi-daemon sessions.
     Loops,
+    /// The speech switchboard: which agents speak through which sinks and
+    /// listen on which microphones; send, probe and repin change it.
+    Switchboard {
+        #[command(subcommand)]
+        command: Option<SwitchboardCommand>,
+    },
     /// Serve a live local web dashboard of choices, health, speech, images, audio and canvases.
     Dash {
         /// Listener (default dash.bind, 127.0.0.1:7795). Loopback and Tailscale
@@ -169,6 +175,9 @@ enum Commands {
         /// Skip polling Cursive canvases (serve the existing canvas cache only).
         #[arg(long)]
         no_canvases: bool,
+        /// Do not serve the speech switchboard.
+        #[arg(long)]
+        no_switchboard: bool,
         /// Canvas poll seconds: list nodes, export changed canvases (default dash.canvas_refresh_seconds).
         #[arg(long)]
         canvas_refresh: Option<u64>,
@@ -235,6 +244,33 @@ enum ChoicesCommand {
         #[arg(long)]
         revision: Option<String>,
     },
+}
+#[derive(Subcommand)]
+enum SwitchboardCommand {
+    /// Send a speech command to agents: `ag switchboard send -a 3 -a aurora/ag tts off`.
+    Send {
+        /// An agent: a roster slot (3), HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
+        #[arg(short = 'a', long = "agent", required = true)]
+        agents: Vec<String>,
+        /// Starting voice input: end the other agents' voice input first.
+        #[arg(long)]
+        exclusive: bool,
+        /// The microphone --exclusive clears (default: any).
+        #[arg(long)]
+        source: Option<String>,
+        /// tts, narrate, call, stt or ptt.
+        command: String,
+        /// What follows it: off, sink=NAME, bt, hangup, mute, …
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Ask agents their own /tts and /narrate status (default: those whose routes are assumed).
+    Probe {
+        #[arg(short = 'a', long = "agent")]
+        agents: Vec<String>,
+    },
+    /// Pin the roster (the agents' stable slots) to the agents live now.
+    Repin,
 }
 #[derive(Subcommand)]
 enum McpCommand {
@@ -1262,6 +1298,152 @@ fn loop_schedule(item: &ag::loops::LoopItem, now: u64) -> String {
     }
 }
 
+fn print_switchboard(board: &ag::switchboard::Switchboard, color: bool) -> Result<u8> {
+    use ag::switchboard::{Channel, Port};
+    let mut out = String::new();
+    let short = |id: &Option<String>| -> String {
+        id.as_deref()
+            .and_then(|id| id.rsplit_once('/'))
+            .map(|(_, name)| name.to_owned())
+            .unwrap_or_else(|| "?".into())
+    };
+    let ports = |out: &mut String, title: &str, list: &[Port]| {
+        let shown: Vec<&Port> = list.iter().filter(|p| p.pinned).collect();
+        out.push_str(&format!(
+            "{}  {}\n",
+            paint(color, "1", title),
+            paint(color, "2", &format!("{} of {}", shown.len(), list.len()))
+        ));
+        let width = shown.iter().map(|p| p.name.len()).max().unwrap_or(0);
+        for port in shown {
+            let state = match port.state.as_str() {
+                "running" => paint(color, "32", "running"),
+                "missing" => paint(color, "31", "missing"),
+                other => paint(color, "2", other),
+            };
+            out.push_str(&format!(
+                "  {:<width$}  {}  {}  {}\n",
+                terminal_text(&port.name),
+                state,
+                paint(
+                    color,
+                    "2",
+                    &format!("{} routed · {} live", port.routes, port.live)
+                ),
+                paint(color, "36", &port.roles.join(" ")),
+            ));
+        }
+    };
+    for server in &board.servers {
+        if server.state != "ok" {
+            out.push_str(&format!(
+                "{} {}  {}\n",
+                paint(color, "31", "✗"),
+                paint(color, "1", &server.server),
+                terminal_text(server.error.as_deref().unwrap_or(&server.state))
+            ));
+        }
+    }
+    ports(&mut out, "sinks", &board.sinks);
+    ports(&mut out, "microphones", &board.sources);
+    let channel = |name: &str, c: &Channel| -> String {
+        let mark = match c.basis.as_str() {
+            "assumed" => "?",
+            _ => "",
+        };
+        if c.on {
+            paint(
+                color,
+                if c.live { "32" } else { "0" },
+                &format!("{name}→{}{mark}", short(&c.port)),
+            )
+        } else {
+            paint(color, "2", &format!("{name} off{mark}"))
+        }
+    };
+    out.push_str(&format!(
+        "{}  {}\n",
+        paint(color, "1", "agents"),
+        paint(
+            color,
+            "2",
+            &format!(
+                "{} routed · {} on a call · active in the last {}m",
+                board.routed, board.calls, board.window_minutes
+            )
+        )
+    ));
+    let host_width = board.agents.iter().map(|a| a.host.len()).max().unwrap_or(0);
+    let title_width = board
+        .agents
+        .iter()
+        .map(|a| a.title.chars().count().min(28))
+        .max()
+        .unwrap_or(0);
+    for agent in &board.agents {
+        let title: String = agent.title.chars().take(28).collect();
+        let lead = format!(
+            "  {:>3} {} {:<host_width$}  {:<title_width$}",
+            format!("#{}", agent.slot),
+            if agent.working {
+                paint(color, "33", "●")
+            } else {
+                " ".into()
+            },
+            terminal_text(&agent.host),
+            terminal_text(&title),
+        );
+        if agent.gone {
+            out.push_str(&paint(color, "2", &format!("{lead}  gone")));
+            out.push('\n');
+            continue;
+        }
+        let call = agent
+            .call
+            .as_ref()
+            .map(|c| {
+                paint(
+                    color,
+                    "35",
+                    &format!("  {} {}←{}", c.kind, c.phase, short(&c.source)),
+                )
+            })
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "{lead}  {}  {}{}{}\n",
+            channel("tts", &agent.tts),
+            channel("narrate", &agent.narrate),
+            call,
+            if agent.fresh {
+                paint(color, "36", "  new")
+            } else {
+                String::new()
+            }
+        ));
+    }
+    for node in &board.nodes {
+        if matches!(node.state.as_str(), "offline" | "error") {
+            out.push_str(&paint(
+                color,
+                "2",
+                &format!(
+                    "○ {}  {} · {}\n",
+                    node.host,
+                    node.state,
+                    node.error.as_deref().unwrap_or("")
+                ),
+            ));
+        }
+    }
+    out.push_str(&paint(
+        color,
+        "2",
+        "? assumed from the fleet's defaults: ag switchboard probe asks the sessions",
+    ));
+    text(&out)?;
+    Ok(0)
+}
+
 fn print_loops(fleet: &ag::loops::FleetLoops, color: bool) -> Result<u8> {
     let now = ag::doctor::now_ms();
     let mut out = String::new();
@@ -2025,6 +2207,79 @@ fn execute(cli: Cli) -> Result<u8> {
                 }
             };
         }
+        Commands::Switchboard { command } => {
+            use ag::switchboard::{SwitchboardInput, SwitchboardProbeInput, SwitchboardSendInput};
+            let color = color_enabled(cli.color);
+            let receipt = match command {
+                None | Some(SwitchboardCommand::Repin) => {
+                    let board = if command.is_some() {
+                        service.switchboard_repin(SwitchboardInput { selection })?
+                    } else {
+                        service.switchboard(SwitchboardInput { selection })?
+                    };
+                    return if cli.json {
+                        json(&board)?;
+                        Ok(0)
+                    } else {
+                        print_switchboard(&board, color)
+                    };
+                }
+                Some(SwitchboardCommand::Send {
+                    agents,
+                    exclusive,
+                    source,
+                    command,
+                    args,
+                }) => service.switchboard_send(SwitchboardSendInput {
+                    selection,
+                    agents,
+                    command,
+                    args: args.join(" "),
+                    exclusive,
+                    source,
+                    confirmed: true,
+                })?,
+                Some(SwitchboardCommand::Probe { agents }) => {
+                    service.switchboard_probe(SwitchboardProbeInput {
+                        selection,
+                        agents,
+                        confirmed: true,
+                    })?
+                }
+            };
+            if cli.json {
+                json(&receipt)?;
+            } else {
+                let mut out = String::new();
+                for r in &receipt.receipts {
+                    out.push_str(&format!(
+                        "{} {}  {}  {}\n",
+                        if r.ok {
+                            paint(color, "32", "✓")
+                        } else {
+                            paint(color, "31", "✗")
+                        },
+                        paint(color, "1", &r.agent),
+                        terminal_text(&r.text),
+                        paint(
+                            color,
+                            "2",
+                            r.error
+                                .as_deref()
+                                .or(r.notices.first().map(String::as_str))
+                                .unwrap_or("")
+                        )
+                    ));
+                }
+                out.push_str(&paint(
+                    color,
+                    "2",
+                    &format!("{} sent · {} failed", receipt.sent, receipt.failed),
+                ));
+                text(&out)?;
+            }
+            return Ok(if receipt.failed > 0 { 3 } else { 0 });
+        }
         Commands::Loops => {
             let fleet = service.loops(ag::loops::LoopsInput { selection })?;
             return if cli.json {
@@ -2062,6 +2317,7 @@ fn execute(cli: Cli) -> Result<u8> {
             refresh,
             image_refresh,
             no_canvases,
+            no_switchboard,
             canvas_refresh,
             canvas_cache_dir,
         } => {
@@ -2111,6 +2367,7 @@ fn execute(cli: Cli) -> Result<u8> {
                     && service.config.canvases.enabled,
                 canvas_refresh: std::time::Duration::from_secs(canvas_refresh),
                 canvas_cache_dir,
+                switchboard: !no_switchboard && service.config.switchboard.enabled,
             };
             let as_json = cli.json;
             service.runtime.block_on(ag::dash::run(service.config.clone(), targets, options, |started| {

@@ -3,6 +3,7 @@
 pub mod audio_play;
 pub mod canvas;
 pub mod choices_tui;
+pub mod chord;
 pub mod config;
 pub mod dash;
 pub mod dash_tts;
@@ -16,6 +17,7 @@ pub mod paratenic;
 pub mod service;
 pub mod speech;
 pub mod store;
+pub mod switchboard;
 pub mod transport;
 pub use error::{Error, Result};
 

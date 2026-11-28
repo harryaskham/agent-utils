@@ -44,6 +44,158 @@ pub struct Fake {
     pub loops_docs: Vec<(String, Value)>,
     /// The `/chord` subprotocol each connection asked for.
     pub protocols: Vec<Option<String>>,
+    /// Each session's saved `/tts` and `/narrate` settings (the `settings` of
+    /// agent-utils' `tts` module state) and its `agent-utils.voice` document;
+    /// `conversation.submit` of a speech command changes them as agent-utils does.
+    pub speech: Vec<(String, Value)>,
+    pub voice: Vec<(String, Value)>,
+    /// Every `conversation.submit`: `(session id, content)`.
+    pub submits: Vec<(String, String)>,
+    /// What a session without saved settings does and where (the node's own settings).
+    pub speech_defaults: Option<Value>,
+}
+
+fn entry<'a>(list: &'a mut Vec<(String, Value)>, session: &str) -> &'a mut Value {
+    if !list.iter().any(|(id, _)| id == session) {
+        list.push((session.to_owned(), Value::Null));
+    }
+    &mut list.iter_mut().find(|(id, _)| id == session).unwrap().1
+}
+
+/// agent-utils' `/tts`, `/narrate`, `/call`, `/stt` and `/ptt` in a pi-daemon
+/// session, as far as the switchboard uses them: the saved settings and the
+/// voice document change, and the reply is the command's notice.
+fn speech_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value> {
+    let (name, args) = content
+        .strip_prefix('/')?
+        .split_once(' ')
+        .unwrap_or((&content[1..], ""));
+    let args = args.trim();
+    let defaults = fake.speech_defaults.clone().unwrap_or_else(
+        || json!({"tts": true, "narrate": true, "sink": "vsink_tts", "narrate_sink": "vsink_narrate"}),
+    );
+    let notice = match name {
+        "tts" | "narrate" => {
+            let own = if name == "tts" { "tts" } else { "narrate" };
+            let saved = entry(&mut fake.speech, session);
+            let default_on = defaults[own].as_bool().unwrap_or(true);
+            let default_sink = defaults[if name == "tts" {
+                "sink"
+            } else {
+                "narrate_sink"
+            }]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+            let mut on = saved[own]["enabled"].as_bool().unwrap_or(default_on);
+            let mut sink = if name == "tts" {
+                saved["tts"]["speech"]["sink"].as_str().map(str::to_owned)
+            } else {
+                saved["narrate"]["sink"].as_str().map(str::to_owned)
+            };
+            let mut changed = true;
+            match args {
+                "status" => changed = false,
+                "off" => on = false,
+                "" | "on" => on = true,
+                other => match other.strip_prefix("sink=") {
+                    Some(name) if !name.contains(' ') => {
+                        on = true;
+                        sink = (!name.is_empty()).then(|| name.to_owned());
+                    }
+                    _ => {
+                        return Some(
+                            json!({"command": name, "status": "done", "notices": [format!("/{name}: unexpected argument '{other}'")]}),
+                        );
+                    }
+                },
+            }
+            if changed {
+                if saved.is_null() {
+                    *saved = json!({"version": 1, "tts": {"speech": {}}, "narrate": {}});
+                }
+                saved[own]["enabled"] = json!(on);
+                if name == "tts" {
+                    saved["tts"]["speech"] = match &sink {
+                        Some(sink) => json!({"sink": sink}),
+                        None => json!({}),
+                    };
+                } else if let Some(map) = saved["narrate"].as_object_mut() {
+                    match &sink {
+                        Some(sink) => map.insert("sink".into(), json!(sink)),
+                        None => map.remove("sink"),
+                    };
+                }
+            }
+            if name == "tts" {
+                if on {
+                    format!(
+                        "tts:on · provider:azure · voice:test · output:pulse/{} · choices:on · scope:session",
+                        sink.unwrap_or(default_sink)
+                    )
+                } else {
+                    "tts:off · scope:session".to_owned()
+                }
+            } else {
+                format!(
+                    "narrate:{} · phases:before · sink:{} · scope:session",
+                    if on { "on" } else { "off" },
+                    match sink.as_deref() {
+                        Some("tts") => "as /tts".to_owned(),
+                        Some(sink) => sink.to_owned(),
+                        None => format!("{default_sink} (settings)"),
+                    }
+                )
+            }
+        }
+        "call" | "stt" | "ptt" => {
+            let doc = entry(&mut fake.voice, session);
+            if doc.is_null() {
+                *doc = json!({"settings": {}, "call": null, "seq": 0});
+            }
+            let live = doc["call"].is_object();
+            match args {
+                "hangup" | "off" => {
+                    doc["call"] = Value::Null;
+                    if live {
+                        format!("{} ended", if name == "call" { "call" } else { name })
+                    } else {
+                        format!("/{name}: nothing live")
+                    }
+                }
+                "mute" | "unmute" if live => {
+                    doc["call"]["muted"] = json!(args == "mute");
+                    doc["call"]["phase"] =
+                        json!(if args == "mute" { "muted" } else { "listening" });
+                    format!("{args}d")
+                }
+                "mute" | "unmute" | "talk" | "send" => format!("/{name}: nothing live"),
+                start => {
+                    // An alias, or source=NAME.
+                    let (alias, source) = match start.strip_prefix("source=") {
+                        Some(source) => (None, source.to_owned()),
+                        None if start.is_empty() => (None, "default.mic".to_owned()),
+                        None if start.contains(['=', ' ']) => {
+                            return Some(
+                                json!({"command": name, "status": "done", "notices": [format!("/{name}: unknown '{start}'")]}),
+                            );
+                        }
+                        None => (Some(start.to_owned()), format!("source.{start}")),
+                    };
+                    doc["call"] = json!({
+                        "number": 1, "kind": name, "mode": if name == "ptt" { "ptt" } else { "vad" },
+                        "startedAt": 1_700_000_000_000u64, "phase": "listening", "talking": false, "muted": false,
+                        "sent": 0, "end": null, "label": session,
+                        "input": {"device": source},
+                        "overlay": alias.as_ref().map(|alias| json!({"alias": alias, "voice": {}, "output": {"sink": "vsink_call", "tts": true}})),
+                    });
+                    format!("started · {name} listening")
+                }
+            }
+        }
+        _ => return None,
+    };
+    Some(json!({"command": name, "status": "done", "notices": [notice]}))
 }
 
 pub fn select_request(id: &str, message: &str, freeform: bool) -> Value {
@@ -309,14 +461,46 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
             "sessions.list" => Some(json!({"items": state.lock().unwrap().chord_sessions.clone()})),
             "session.document" => {
                 let s = state.lock().unwrap();
-                let value = s
-                    .loops_docs
-                    .iter()
-                    .find(|(id, _)| params["sessionId"] == id.as_str())
-                    .filter(|_| params["kind"] == "agent-utils.loops")
-                    .map(|(_, doc)| doc.clone())
-                    .unwrap_or(Value::Null);
+                let of = |list: &[(String, Value)]| {
+                    list.iter()
+                        .find(|(id, _)| params["sessionId"] == id.as_str())
+                        .map(|(_, doc)| doc.clone())
+                        .unwrap_or(Value::Null)
+                };
+                let value = match params["kind"].as_str().unwrap_or_default() {
+                    "agent-utils.loops" => of(&s.loops_docs),
+                    "agent-utils.voice" => of(&s.voice),
+                    // The module state: the saved settings beside the spoken ledger.
+                    "pi-daemon.module-state" if params["key"] == "tts" => {
+                        let settings = of(&s.speech);
+                        if settings.is_null() {
+                            json!({"values": {"spoken": ["a"]}})
+                        } else {
+                            json!({"values": {"spoken": ["a"], "settings": settings}})
+                        }
+                    }
+                    _ => Value::Null,
+                };
                 Some(json!({"value": value}))
+            }
+            // A slash command of a module runs without a model turn; anything
+            // else is taken as a prompt.
+            "conversation.submit" => {
+                let mut fake = state.lock().unwrap();
+                let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                let content = params["content"].as_str().unwrap_or_default().to_owned();
+                fake.submits.push((session.clone(), content.clone()));
+                // A node whose agent-utils lacks the commands takes them as prompts.
+                let commands = fake
+                    .speech_defaults
+                    .as_ref()
+                    .is_none_or(|d| d["commands"] != false);
+                Some(
+                    commands
+                        .then(|| speech_command(&mut fake, &session, &content))
+                        .flatten()
+                        .unwrap_or_else(|| json!({"status": "queued", "turnId": "t1"})),
+                )
             }
             "dispatchAction" => {
                 seq += 1;

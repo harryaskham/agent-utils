@@ -1,0 +1,461 @@
+/* The speech switchboard: microphones on the left, agents in roster order in
+ * the middle, sinks on the right, a wire per route. One EventSource while the
+ * pane is visible; the dash reads the fleet only while someone watches.
+ *
+ * Gestures: click, cmd/ctrl-click, shift-click or drag down the agents to
+ * select; drag on (or from a T, N or mic jack) to a sink, a microphone or an
+ * Off target to route, reroute or cancel; click a jack to switch it. Every
+ * change is the session's own command (/tts, /narrate, /call, /stt, /ptt). */
+(()=>{
+'use strict';
+const $=id=>document.getElementById(id);
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+const SVG='http://www.w3.org/2000/svg';
+const board=$('sb-board'),grid=$('sb-grid'),wires=$('sb-wires'),agentsEl=$('sb-agents'),sinksEl=$('sb-sinks'),sourcesEl=$('sb-sources');
+const SAFE=/^[\w.:@+-]+$/;
+const CHANNELS={mic:'M',tts:'T',narrate:'N'};
+/** A gesture that addresses more agents than this is held until Send is pressed. */
+const CONFIRM_OVER=8;
+let data=null,source=null,visible=false,closed=false,busy=false,pendingData=null;
+let selected=new Set(),anchor=null,filter='',more={sink:false,source:false},exclusive=true;
+let hover=null,drag=null,frame=0,agentPoints=new Map(),noteTimer=0,undo=null,held=null;
+
+// ---- data ----------------------------------------------------------------
+const live=()=>data?data.agents.filter(a=>!a.gone):[];
+const byKey=key=>data?.agents.find(a=>a.key===key);
+const shownAgents=()=>{const q=filter.trim().toLowerCase();return(data?.agents||[]).filter(a=>!q||(a.title+' '+a.host+' #'+a.slot).toLowerCase().includes(q))};
+const portName=id=>id?id.slice(id.lastIndexOf('/')+1):'';
+const aliasOf=port=>(port.roles.find(r=>r.startsWith('call:'))||'').slice(5);
+function apply(next){
+  if(drag){pendingData=next;return}
+  data=next;pendingData=null;
+  for(const key of [...selected])if(!byKey(key)||byKey(key).gone)selected.delete(key);
+  render();
+}
+function open(){
+  if(source||closed||!visible||document.hidden)return;
+  source=new EventSource('/api/switchboard/events');
+  source.addEventListener('board',e=>{try{apply(JSON.parse(e.data))}catch{}status()});
+  source.onopen=status;source.onerror=status;
+}
+function shut(){source?.close();source=null}
+async function post(path,body){
+  const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-ag-dash':'1'},body:JSON.stringify(body)});
+  const value=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(value.error||('HTTP '+r.status));
+  return value;
+}
+function note(text,cls=''){
+  const n=$('sb-note');n.textContent=text;n.className=cls;n.title=text;clearTimeout(noteTimer);
+  $('sb-undo').hidden=!undo||cls===''||cls==='ask';$('sb-confirm').hidden=!held;
+  if(cls==='ok')noteTimer=setTimeout(()=>{if(n.textContent===text){n.textContent='';n.title='';undo=null;$('sb-undo').hidden=true}},20000);
+}
+function report(text,result){
+  const failed=(result.receipts||[]).filter(r=>!r.ok);
+  if(!failed.length){note(`✓ ${text} · ${result.sent} sent`,'ok');return}
+  const first=failed[0],why=first.error||first.notices?.[0]||'refused';
+  note(`✗ ${text} · ${failed.length} of ${result.receipts.length} failed · ${byKey(first.agent)?.title||first.agent}: ${why}`,'bad');
+}
+/** What puts these agents' speech back as the board shows it now: their sinks, then off for the silent. */
+function inverse(commands){
+  const back=[],group=(command,args,key)=>{let g=back.find(b=>b.command===command&&b.args===args);if(!g)back.push(g={agents:[],command,args});if(!g.agents.includes(key))g.agents.push(key)};
+  for(const c of commands){
+    for(const key of c.agents){
+      const agent=byKey(key);if(!agent)continue;
+      if(c.command==='tts'||c.command==='narrate'){
+        const was=agent[c.command];
+        if(c.args.startsWith('sink=')&&was.port&&SAFE.test(portName(was.port)))group(c.command,'sink='+portName(was.port),key);
+        else if(c.args==='off'&&was.on)group(c.command,'on',key);
+        if((c.args==='on'||c.args.startsWith('sink='))&&!was.on)group(c.command,'~off',key);
+        if(/^(focus|solo) (on|off)$/.test(c.args)){const[mode,to]=c.args.split(' ');if(agent[mode]!==(to==='on'))group(c.command,mode+' '+(agent[mode]?'on':'off'),key)}
+      }else if(!agent.call&&!/^(hangup|off|mute|unmute|talk|send|cancel)$/.test(c.args))group(c.command,c.command==='call'?'hangup':'off',key);
+      else if(c.args==='mute'||c.args==='unmute'){if(agent.call&&agent.call.muted!==(c.args==='mute'))group(c.command,agent.call.muted?'mute':'unmute',key)}
+    }
+  }
+  // Sinks first, then off.
+  return[...back.filter(b=>b.args!=='~off'),...back.filter(b=>b.args==='~off').map(b=>({...b,args:'off'}))];
+}
+/** Run commands in order; each is {agents, command, args, exclusive?, source?}. */
+async function run(commands,undoing=false,confirmed=false){
+  commands=commands.filter(c=>c.agents.length);
+  if(!commands.length||busy)return;
+  const most=Math.max(...commands.map(c=>c.agents.length));
+  held=null;
+  if(most>CONFIRM_OVER&&!confirmed){
+    held={commands,undoing};
+    note(`${commands.map(c=>`/${c.command}${c.args?' '+c.args:''}`).join(', ')} → ${most} agents?`,'ask');
+    return;
+  }
+  const back=undoing?[]:inverse(commands);undo=null;
+  busy=true;board.setAttribute('aria-busy','true');
+  try{
+    for(const c of commands){
+      const text=`/${c.command}${c.args?' '+c.args:''}`;
+      note(`${text} → ${c.agents.length===1?(byKey(c.agents[0])?.title||c.agents[0]):c.agents.length+' agents'}…`);
+      const result=await post('/api/switchboard/send',c);
+      if(result.board)apply(result.board);
+      if(back.length)undo=back;
+      report(text,result);
+      if(result.failed)break;
+    }
+  }catch(e){note('✗ '+e.message,'bad')}
+  finally{busy=false;board.removeAttribute('aria-busy');if(pendingData&&!drag)apply(pendingData)}
+}
+async function act(path,body,label){
+  if(busy)return;busy=true;board.setAttribute('aria-busy','true');note(label+'…');
+  try{const result=await post(path,body);if(result.board)apply(result.board);if(result.receipts)report(label,result);else note('✓ '+label,'ok')}
+  catch(e){note('✗ '+e.message,'bad')}
+  finally{busy=false;board.removeAttribute('aria-busy');if(pendingData&&!drag)apply(pendingData)}
+}
+
+// ---- commands a gesture comes to ------------------------------------------
+const liveKeys=keys=>keys.filter(k=>{const a=byKey(k);return a&&!a.gone});
+function routeTo(keys,channels,port){
+  if(!SAFE.test(port.name)){note(`✗ ${port.name}: not a name a command can carry`,'bad');return}
+  run(channels.map(ch=>({agents:liveKeys(keys),command:ch,args:'sink='+port.name})));
+}
+const switchTo=(keys,channels,on)=>run(channels.map(ch=>({agents:liveKeys(keys),command:ch,args:on?'on':'off'})));
+function hangUp(keys){
+  const kinds={call:[],stt:[],ptt:[]};
+  for(const k of liveKeys(keys)){const c=byKey(k).call;if(c)(kinds[c.kind]||kinds.call).push(k)}
+  run([{agents:kinds.call,command:'call',args:'hangup'},{agents:kinds.stt,command:'stt',args:'off'},{agents:kinds.ptt,command:'ptt',args:'off'}]);
+}
+function plugIn(keys,port){
+  const alias=aliasOf(port);
+  if(!alias&&!SAFE.test(port.name)){note(`✗ ${port.name}: not a name a command can carry`,'bad');return}
+  keys=liveKeys(keys);if(exclusive)keys=keys.slice(0,1);
+  run([{agents:keys,command:$('sb-mode').value,args:alias||('source='+port.name),exclusive,source:port.id}]);
+}
+const micPort=()=>data?.sources.find(p=>p.id===$('sb-mic').value)||data?.sources.find(p=>p.pinned)||data?.sources[0];
+const voiceVerb=(keys,verb)=>{
+  const kinds={call:[],stt:[],ptt:[]};
+  for(const k of liveKeys(keys)){const c=byKey(k).call;if(c)(kinds[c.kind]||kinds.call).push(k)}
+  run(Object.entries(kinds).map(([command,agents])=>({agents,command,args:verb})));
+};
+
+// ---- rendering -----------------------------------------------------------
+function status(){
+  const s=$('sb-status');
+  if(!data){s.textContent=source?.readyState===1?'Reading the fleet…':'Connecting…';s.className='';return}
+  const bits=[`${live().length} agents`,`${data.routed} routed`,data.calls?`${data.calls} on a call`:null];
+  const down=data.servers.filter(x=>x.state!=='ok');
+  for(const x of down)bits.push(`${x.server} ${x.state==='unread'?'not read':'unreachable'}`);
+  const off=data.nodes.filter(n=>n.state==='offline').length,bad=data.nodes.filter(n=>n.state==='error');
+  if(off)bits.push(`${off} offline`);
+  for(const n of bad)bits.push(`${n.host}: ${n.error}`);
+  if(source&&source.readyState!==1)bits.push('reconnecting…');
+  s.textContent=bits.filter(Boolean).join(' · ');
+  s.className=down.length||bad.length?'bad':'';
+  s.title=data.nodes.filter(n=>n.state!=='none').map(n=>`${n.host}: ${n.state}${n.error?' · '+n.error:''} · ${n.sessions} live`).join('\n');
+}
+function portRow(port,kind){
+  const row=el('div','sbp'+(port.pinned?'':' unused'));
+  row.dataset.port=port.id;row.dataset.kind=kind;row.dataset.state=port.state;
+  row.append(el('span','pn',port.name));
+  const count=el('span','pc');
+  if(port.routes)count.append(String(port.routes));
+  if(port.live){if(port.routes)count.append(' · ');count.append(el('b','',port.live+' live'))}
+  row.append(count);
+  const roles=port.roles.map(r=>r.startsWith('call:')?r.slice(5):r).join(' ');
+  const sub=[roles,port.state==='running'||port.state==='idle'?'':port.state,port.others.length?'+ '+port.others.join(', '):''].filter(Boolean).join(' · ');
+  if(sub)row.append(el('span','pr',sub));
+  row.title=[port.id,port.description,port.state,port.others.length?'also: '+port.others.join(', '):''].filter(Boolean).join('\n');
+  return row;
+}
+function column(root,title,ports,kind,offLabel){
+  const pinned=ports.filter(p=>p.pinned),rest=ports.filter(p=>!p.pinned);
+  const head=el('h5','',title);head.append(el('span','',data.servers.length===1?data.servers[0].server:''));
+  const off=el('div','sbp off',offLabel);off.dataset.off=kind;
+  root.replaceChildren(head,...pinned.map(p=>portRow(p,kind)),off);
+  if(rest.length){
+    const toggle=el('button','sbmore',more[kind]?`Hide ${rest.length} unused`:`${rest.length} more`);
+    toggle.dataset.more=kind;toggle.onclick=()=>{more[kind]=!more[kind];render()};
+    root.append(toggle);
+    if(more[kind])root.append(...rest.map(p=>portRow(p,kind)));
+  }
+}
+function jack(agent,ch){
+  const b=el('button','jack',CHANNELS[ch]);b.type='button';b.dataset.jack=ch;
+  if(agent.gone){b.disabled=true;return b}
+  if(ch==='mic'){
+    const c=agent.call;
+    if(c){b.classList.add('on');if(c.live||c.talking||c.phase==='on-air')b.classList.add('live');if(c.muted)b.classList.add('muted')}
+    b.title=c?`${c.kind} · ${c.phase}${c.muted?' · muted':''} · ${portName(c.source)||'default microphone'}${c.error?' · '+c.error:''}\nClick to hang up`:'Click to plug the microphone in; drag to a microphone';
+    b.setAttribute('aria-label',c?`${agent.title}: hang up`:`${agent.title}: start voice input`);
+    return b;
+  }
+  const c=agent[ch],name=ch==='tts'?'/tts':'/narrate';
+  if(c.on)b.classList.add('on');if(c.basis==='assumed')b.classList.add('assumed');if(c.live)b.classList.add('live');if(c.muted)b.classList.add('muted');
+  b.title=`${name} ${c.on?'on → '+(portName(c.port)||'?'):'off'} · ${c.basis}${c.live?' · speaking':''}${c.muted?' · muted in the mixer':''}\nClick to switch ${c.on?'off':'on'}; drag to a sink`;
+  b.setAttribute('aria-label',`${agent.title}: ${name} ${c.on?'on':'off'}`);b.setAttribute('aria-pressed',String(c.on));
+  return b;
+}
+function agentRow(agent){
+  const row=el('div','sba'+(agent.gone?' gone':'')+(agent.fresh?' fresh':'')+(agent.working?' working':''));
+  row.dataset.key=agent.key;row.setAttribute('role','option');row.setAttribute('aria-selected',String(selected.has(agent.key)));
+  const name=el('span','nm');name.append(el('b','',agent.title),el('small','',agent.host+(agent.gone?' · gone':'')));
+  name.title=[agent.key,agent.cwd,agent.profile].filter(Boolean).join('\n');
+  const phase=el('span','ph');
+  if(agent.call){
+    const c=agent.call;phase.append(c.kind+' '+c.phase);
+    if(c.mode==='ptt'){const t=el('button','','talk');t.dataset.verb='talk';t.setAttribute('aria-pressed',String(c.talking));t.title=c.talking?'Send':'Start recording';phase.append(t)}
+    const m=el('button','',c.muted?'unmute':'mute');m.dataset.verb=c.muted?'unmute':'mute';m.setAttribute('aria-pressed',String(c.muted));phase.append(m);
+  }
+  row.append(jack(agent,'mic'),el('span','slot',String(agent.slot)),name,phase,jack(agent,'tts'),jack(agent,'narrate'));
+  return row;
+}
+function options(select,label,entries){
+  select.replaceChildren(new Option(label,''),...entries.map(([text,value])=>new Option(text,value)));select.value='';
+}
+function render(){
+  if(!data)return;
+  column(sinksEl,'Sinks',data.sinks,'sink','Off');
+  column(sourcesEl,'Microphones',data.sources,'source','Hang up');
+  const shown=shownAgents();
+  const head=el('h5','','Agents');head.append(el('span','',shown.length===data.agents.length?`active in the last ${data.window_minutes} min`:`${shown.length} of ${data.agents.length}`));
+  agentsEl.replaceChildren(head,...shown.map(agentRow));
+  if(!shown.length)agentsEl.append(el('div','empty',data.agents.length?'No agent matches':'No live agents'));
+  // The microphone a mic button plugs in: aliases first.
+  const mic=$('sb-mic'),was=mic.value;
+  if(document.activeElement!==mic){
+    mic.replaceChildren(...data.sources.filter(p=>p.pinned||more.source).map(p=>new Option(aliasOf(p)||p.name,p.id)));
+    if([...mic.options].some(o=>o.value===was))mic.value=was;
+  }
+  const assumed=live().filter(a=>a.tts.basis==='assumed'||a.narrate.basis==='assumed').length;
+  $('sb-probe').textContent=assumed?`Probe ${assumed}`:'Probe';$('sb-probe').disabled=!assumed;
+  selection();status();measure();draw();
+}
+function selection(){
+  const n=selected.size,bar=$('sb-selection');
+  bar.classList.toggle('idle',!n);
+  for(const row of agentsEl.querySelectorAll('.sba'))row.setAttribute('aria-selected',String(selected.has(row.dataset.key)));
+  if(!n||!data)return;
+  $('sb-count').textContent=`${n} selected`;
+  // An open menu keeps its entries.
+  if(document.activeElement?.tagName==='SELECT'&&bar.contains(document.activeElement))return;
+  const sinks=data.sinks.filter(p=>p.pinned||more.sink).map(p=>['→ '+p.name,'sink:'+p.id]);
+  options($('sb-do-tts'),'TTS…',[['on','on'],['off','off'],...sinks,['focus on','focus on'],['focus off','focus off'],['solo on','solo on'],['solo off','solo off']]);
+  options($('sb-do-narrate'),'Narrate…',[['on','on'],['off','off'],...sinks]);
+  options($('sb-do-mic'),'Voice…',[...data.sources.filter(p=>p.pinned||more.source).map(p=>[`${$('sb-mode').value} ← ${aliasOf(p)||p.name}`,'source:'+p.id]),['hang up','hangup'],['mute','mute'],['unmute','unmute']]);
+}
+
+// ---- wires ---------------------------------------------------------------
+/** Where each agent's jacks are, in the grid's own coordinates (they do not move on scroll). */
+function measure(){
+  const box=grid.getBoundingClientRect();agentPoints=new Map();
+  for(const row of agentsEl.querySelectorAll('.sba')){
+    const points={};
+    for(const j of row.querySelectorAll('.jack')){const r=j.getBoundingClientRect();points[j.dataset.jack]={x:(j.dataset.jack==='mic'?r.left:r.right)-box.left,y:r.top+r.height/2-box.top}}
+    agentPoints.set(row.dataset.key,points);
+  }
+}
+function portPoints(){
+  const box=grid.getBoundingClientRect(),points=new Map(),fall={};
+  for(const row of grid.querySelectorAll('.sbp[data-port]')){const r=row.getBoundingClientRect();points.set(row.dataset.port,{x:(row.dataset.kind==='sink'?r.left-1:r.right+1)-box.left,y:r.top+r.height/2-box.top})}
+  for(const b of grid.querySelectorAll('[data-more]')){const r=b.getBoundingClientRect();fall[b.dataset.more]={x:(b.dataset.more==='sink'?r.left:r.right)-box.left,y:r.top+r.height/2-box.top}}
+  return{points,fall};
+}
+const curve=(a,b)=>{const dx=Math.max(30,Math.abs(b.x-a.x)*.5);return`M${a.x.toFixed(1)} ${a.y.toFixed(1)}C${(a.x+dx).toFixed(1)} ${a.y.toFixed(1)} ${(b.x-dx).toFixed(1)} ${b.y.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`};
+function draw(){
+  frame=0;if(!data||!visible)return;
+  const{points,fall}=portPoints(),paths=[];
+  const hotAgents=new Set(selected);if(hover?.agent)hotAgents.add(hover.agent);
+  const focus=hotAgents.size>0||!!hover?.port;
+  for(const agent of data.agents){
+    const at=agentPoints.get(agent.key);if(!at||agent.gone)continue;
+    const wire=(cls,from,to,port)=>{
+      const hot=hotAgents.has(agent.key)||hover?.port===port;
+      const p=document.createElementNS(SVG,'path');p.setAttribute('d',curve(from,to));p.setAttribute('class',cls+(hot?' hot':''));paths.push(p);
+    };
+    for(const ch of ['tts','narrate']){
+      const c=agent[ch];if(!c.on||!c.port||!at[ch])continue;
+      const to=points.get(c.port)||fall.sink;if(!to)continue;
+      wire(ch+(c.basis==='assumed'?' assumed':'')+(c.live?' live':''),at[ch],to,c.port);
+    }
+    const c=agent.call;
+    if(c?.source&&at.mic){const from=points.get(c.source)||fall.source;if(from)wire('mic'+(c.live||c.talking?' live':''),from,at.mic,c.source)}
+  }
+  if(drag?.cable){
+    const box=grid.getBoundingClientRect(),to={x:drag.x-box.left,y:drag.y-box.top};
+    for(const from of drag.cable.from.slice(0,40)){
+      const p=document.createElementNS(SVG,'path');
+      p.setAttribute('d',from.x<=to.x?curve(from,to):curve(to,from));p.setAttribute('class','temp');paths.push(p);
+    }
+  }
+  wires.classList.toggle('focus',focus);
+  wires.replaceChildren(...paths);
+  for(const row of grid.querySelectorAll('.sbp[data-port]'))row.classList.toggle('hot',hover?.port===row.dataset.port);
+}
+const redraw=()=>{if(!frame)frame=requestAnimationFrame(draw)};
+
+// ---- selection and drags ---------------------------------------------------
+const rowsNow=()=>[...agentsEl.querySelectorAll('.sba:not(.gone)')];
+function selectRange(fromKey,toKey,base){
+  const rows=rowsNow().map(r=>r.dataset.key),a=rows.indexOf(fromKey),b=rows.indexOf(toKey);
+  selected=new Set(base);
+  if(a<0||b<0){if(b>=0)selected.add(toKey);return}
+  for(let i=Math.min(a,b);i<=Math.max(a,b);i++)selected.add(rows[i]);
+}
+const under=(x,y)=>document.elementFromPoint(x,y);
+function cableFrom(keys,channels){
+  const from=[];
+  for(const k of keys){const at=agentPoints.get(k);if(at)for(const ch of channels)if(at[ch])from.push(at[ch])}
+  return{from,keys,channels};
+}
+function dropTarget(x,y){
+  const hit=under(x,y);
+  if(!hit||!drag?.cable)return null;
+  const cable=drag.cable;
+  if(cable.port){const row=hit.closest('.sba:not(.gone)');return row?{row,el:row}:null}
+  const want=cable.channels[0]==='mic'?'source':'sink';
+  const port=hit.closest(`.sbp[data-port][data-kind=${want}]`);if(port)return{port:port.dataset.port,el:port};
+  const off=hit.closest(`[data-off=${want}]`);return off?{off:true,el:off}:null;
+}
+function begin(e){
+  if(e.button!==0||busy||!data)return;
+  unhold();
+  const t=e.target;
+  if(t.closest('[data-verb],[data-more],h5'))return;
+  const jackEl=t.closest('.jack'),row=t.closest('.sba'),port=t.closest('.sbp[data-port]');
+  if(jackEl?.disabled)return;
+  drag={x0:e.clientX,y0:e.clientY,x:e.clientX,y:e.clientY,moved:false,id:e.pointerId,
+    kind:jackEl?'jack':row?'row':port?'port':'bg',jack:jackEl?.dataset.jack,key:row?.dataset.key,gone:row?.classList.contains('gone'),
+    port:port?.dataset.port,portKind:port?.dataset.kind,add:e.metaKey||e.ctrlKey,shift:e.shiftKey,base:new Set(e.metaKey||e.ctrlKey?selected:[])};
+  board.setPointerCapture(e.pointerId);
+  if(e.pointerType==='mouse')e.preventDefault();
+}
+function move(e){
+  if(!drag||e.pointerId!==drag.id)return;
+  drag.x=e.clientX;drag.y=e.clientY;
+  if(!drag.moved){if(Math.hypot(drag.x-drag.x0,drag.y-drag.y0)<6)return;drag.moved=true;board.classList.add('dragging')}
+  const edge=board.getBoundingClientRect();
+  if(drag.y<edge.top+36)board.scrollTop-=14;else if(drag.y>edge.bottom-36)board.scrollTop+=14;
+  if(drag.kind==='jack'&&!drag.cable&&!drag.gone){
+    const keys=selected.has(drag.key)?[...selected]:[drag.key];
+    drag.cable=cableFrom(liveKeys(keys),[drag.jack]);
+  }else if(drag.kind==='port'&&!drag.cable){
+    const at=portPoints().points.get(drag.port);
+    drag.cable={from:at?[at]:[],port:drag.port,portKind:drag.portKind};
+  }else if(drag.kind==='row'&&!drag.gone){
+    const col=agentsEl.getBoundingClientRect();
+    if(drag.x>col.right+8||drag.x<col.left-8){
+      // Off the agents: the selection goes on a cable, speech to the right, microphone to the left.
+      if(!selected.size)selected.add(drag.key);
+      const channels=drag.x>col.right?['tts','narrate']:['mic'];
+      if(!drag.cable||drag.cable.channels[0]!==channels[0])drag.cable=cableFrom([...selected],channels);
+    }else{
+      drag.cable=null;
+      const over=under(drag.x,drag.y)?.closest('.sba:not(.gone)');
+      if(over){selectRange(drag.key,over.dataset.key,drag.base);selection()}
+    }
+  }
+  for(const node of grid.querySelectorAll('.drop'))node.classList.remove('drop');
+  dropTarget(drag.x,drag.y)?.el.classList.add('drop');
+  redraw();
+}
+function end(e){
+  if(!drag||e.pointerId!==drag.id)return;
+  const d=drag,target=d.moved?dropTarget(e.clientX,e.clientY):null;
+  drag=null;board.classList.remove('dragging');
+  try{board.releasePointerCapture(e.pointerId)}catch{}
+  for(const node of grid.querySelectorAll('.drop'))node.classList.remove('drop');
+  if(e.type==='pointercancel'){finish();return}
+  if(!d.moved)click(d,e);
+  else if(d.cable&&target){
+    const c=d.cable;
+    if(c.port){
+      // A port dragged onto an agent: that agent (or the selection it is in).
+      const key=target.row.dataset.key,keys=selected.has(key)?[...selected]:[key];
+      const port=(c.portKind==='sink'?data.sinks:data.sources).find(p=>p.id===c.port);
+      if(port)c.portKind==='sink'?routeTo(keys,['tts','narrate'],port):plugIn(selected.has(key)?[key,...keys.filter(k=>k!==key)]:keys,port);
+    }else if(c.channels[0]==='mic'){
+      if(target.off)hangUp(c.keys);
+      else{const port=data.sources.find(p=>p.id===target.port);if(port)plugIn(c.keys,port)}
+    }else if(target.off)switchTo(c.keys,c.channels,false);
+    else{const port=data.sinks.find(p=>p.id===target.port);if(port)routeTo(c.keys,c.channels,port)}
+  }
+  finish();
+}
+function finish(){if(pendingData&&!busy)apply(pendingData);else{selection();redraw()}}
+function click(d,e){
+  if(d.kind==='bg'){if(selected.size){selected.clear();anchor=null}return}
+  if(d.kind==='port'){
+    const keys=live().filter(a=>d.portKind==='sink'?(a.tts.on&&a.tts.port===d.port)||(a.narrate.on&&a.narrate.port===d.port):a.call?.source===d.port).map(a=>a.key);
+    selected=new Set(d.add?[...selected,...keys]:keys);return;
+  }
+  if(d.gone)return;
+  if(d.kind==='jack'){
+    const agent=byKey(d.key),keys=selected.has(d.key)?[...selected]:[d.key];if(!agent)return;
+    if(d.jack==='mic'){
+      if(agent.call)hangUp(keys);
+      else{const port=micPort();if(port)plugIn([d.key],port);else note('✗ no microphone is listed','bad')}
+    }else switchTo(keys,[d.jack],!agent[d.jack].on);
+    return;
+  }
+  if(d.shift&&anchor){selectRange(anchor,d.key,e.metaKey||e.ctrlKey?selected:[]);return}
+  if(d.add){selected.has(d.key)?selected.delete(d.key):selected.add(d.key)}
+  else if(selected.size===1&&selected.has(d.key))selected.clear();
+  else selected=new Set([d.key]);
+  anchor=d.key;
+}
+
+// ---- wiring ----------------------------------------------------------------
+board.addEventListener('pointerdown',begin);
+board.addEventListener('pointermove',move);
+board.addEventListener('pointerup',end);
+board.addEventListener('pointercancel',end);
+board.addEventListener('scroll',redraw,{passive:true});
+board.addEventListener('click',e=>{
+  const verb=e.target.closest('[data-verb]');if(!verb)return;
+  const key=verb.closest('.sba')?.dataset.key;if(key)voiceVerb([key],verb.dataset.verb);
+});
+board.addEventListener('pointerover',e=>{
+  if(drag)return;
+  const row=e.target.closest('.sba'),port=e.target.closest('.sbp[data-port]');
+  const next=row?{agent:row.dataset.key}:port?{port:port.dataset.port}:null;
+  if(next?.agent!==hover?.agent||next?.port!==hover?.port){hover=next;redraw()}
+});
+board.addEventListener('pointerleave',()=>{if(hover){hover=null;redraw()}});
+// A selection is only ever what is listed: narrowing the list narrows it.
+$('sb-filter').oninput=e=>{filter=e.target.value;const shown=new Set(shownAgents().map(a=>a.key));for(const key of [...selected])if(!shown.has(key))selected.delete(key);render()};
+$('sb-undo').onclick=()=>{const back=undo;undo=null;$('sb-undo').hidden=true;if(back)run(back,true)};
+$('sb-confirm').onclick=()=>{const h=held;held=null;$('sb-confirm').hidden=true;if(h)run(h.commands,h.undoing,true)};
+const unhold=()=>{if(held){held=null;note('')}};
+$('sb-mode').onchange=selection;
+$('sb-exclusive').onclick=e=>{exclusive=!exclusive;e.currentTarget.setAttribute('aria-pressed',String(exclusive))};
+$('sb-repin').onclick=()=>act('/api/switchboard/repin',{},'Slots renumbered');
+const probe=keys=>act('/api/switchboard/probe',{agents:keys},`Asked ${keys.length} for their status`);
+$('sb-probe').onclick=()=>{const keys=live().filter(a=>a.tts.basis==='assumed'||a.narrate.basis==='assumed').map(a=>a.key).slice(0,128);if(keys.length)probe(keys)};
+$('sb-do-probe').onclick=()=>{if(selected.size)probe(liveKeys([...selected]))};
+$('sb-clear').onclick=()=>{selected.clear();anchor=null;selection();redraw()};
+function chosen(select,channel){
+  const value=select.value;select.value='';if(!value||!selected.size)return;
+  const keys=[...selected];
+  if(value.startsWith('sink:')){const port=data.sinks.find(p=>p.id===value.slice(5));if(port)routeTo(keys,[channel],port)}
+  else if(value.startsWith('source:')){const port=data.sources.find(p=>p.id===value.slice(7));if(port)plugIn(keys,port)}
+  else if(value==='hangup')hangUp(keys);
+  else if(value==='mute'||value==='unmute')voiceVerb(keys,value);
+  else run([{agents:liveKeys(keys),command:channel,args:value}]);
+}
+$('sb-do-tts').onchange=e=>chosen(e.target,'tts');
+$('sb-do-narrate').onchange=e=>chosen(e.target,'narrate');
+$('sb-do-mic').onchange=e=>chosen(e.target,'call');
+document.addEventListener('keydown',e=>{
+  if(!visible||e.target.matches('input,textarea,select'))return;
+  if(e.key==='Escape'){
+    if(held){unhold();return}
+    if(drag){const d=drag;drag=null;board.classList.remove('dragging');try{board.releasePointerCapture(d.id)}catch{}for(const node of grid.querySelectorAll('.drop'))node.classList.remove('drop');finish()}
+    else if(selected.size){selected.clear();anchor=null;selection();redraw()}
+  }else if(e.key==='a'&&(e.metaKey||e.ctrlKey)){e.preventDefault();selected=new Set(rowsNow().map(r=>r.dataset.key));selection();redraw()}
+});
+new ResizeObserver(()=>{if(visible&&data){measure();redraw()}}).observe(grid);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)shut();else open()});
+window.agSwitchboard={
+  visibility(on){visible=on;if(on){open();if(data){measure();redraw()}}else shut();status()},
+  async refresh(){try{const r=await fetch('/api/switchboard?fresh=1',{credentials:'same-origin',cache:'no-store'});if(r.ok)apply(await r.json())}catch{}},
+  close(){closed=true;shut()},
+};
+window.addEventListener('pagehide',shut);
+window.addEventListener('pageshow',open);
+visible=!$('switchboard').hidden;if(visible)open();
+})();

@@ -9,21 +9,16 @@
 //! per node, most recent first); a schedule rarer than that window is missed
 //! until it fires.
 use crate::{
-    Error, Result,
+    Result,
+    chord::Chord,
     config::Host,
     paratenic::{self, Endpoint, NodeEndpoints},
 };
-use futures_util::{SinkExt, StreamExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
-use tokio_tungstenite::tungstenite::{
-    Message, client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig,
-};
 
-/// The `/chord` WebSocket subprotocol.
-const CHORD_PROTOCOL: &str = "pi-daemon.chord.v1";
 /// Sessions active within this window are read.
 pub const ACTIVE_WINDOW_MS: u64 = 8 * 24 * 3600 * 1000;
 /// Sessions read per node at most, most recently active first.
@@ -32,9 +27,6 @@ pub const MAX_SESSIONS_READ: usize = 128;
 const MAX_PAGES: usize = 20;
 /// Characters of a prompt or goal kept.
 const MAX_PROMPT: usize = 240;
-const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// One node's whole read, at most.
 const NODE_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -200,104 +192,6 @@ pub fn loops_from_document(doc: &Value, now: u64) -> Vec<LoopItem> {
         .collect();
     items.sort_by_key(|item| item.number);
     items
-}
-
-/// `ws://node:7463/chord` from the node's pi-daemon `/ahp` endpoint.
-fn chord_url(endpoint: &Endpoint) -> Result<String> {
-    let mut url =
-        url::Url::parse(&endpoint.url).map_err(|e| Error::Config(format!("pi-daemon url: {e}")))?;
-    url.set_path("/chord");
-    url.set_query(None);
-    url.set_fragment(None);
-    Ok(url.to_string())
-}
-
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-/// A minimal `/chord` client: one call at a time, subscriptions never opened.
-struct Chord {
-    socket: Socket,
-    next: u64,
-}
-
-impl Chord {
-    async fn connect(endpoint: &Endpoint) -> Result<Self> {
-        let mut request = chord_url(endpoint)?
-            .as_str()
-            .into_client_request()
-            .map_err(|e| Error::Config(format!("chord url: {e}")))?;
-        let headers = request.headers_mut();
-        headers.insert(
-            "sec-websocket-protocol",
-            HeaderValue::from_static(CHORD_PROTOCOL),
-        );
-        if let Some(path) = &endpoint.token_file {
-            let token = paratenic::read_token(path)?;
-            let value = HeaderValue::from_str(&format!("Bearer {token}"))
-                .map_err(|_| Error::Config("token contains invalid header characters".into()))?;
-            headers.insert("authorization", value);
-        }
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE_BYTES))
-            .max_frame_size(Some(MAX_MESSAGE_BYTES));
-        let (socket, _) = tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            tokio_tungstenite::connect_async_with_config(request, Some(config), true),
-        )
-        .await
-        .map_err(|_| Error::Transport("chord connect timed out".into()))?
-        .map_err(|e| {
-            Error::Transport(format!(
-                "chord connect: {}",
-                paratenic::redact(&e.to_string())
-            ))
-        })?;
-        Ok(Self { socket, next: 1 })
-    }
-
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
-        let id = self.next;
-        self.next += 1;
-        let request = json!({ "id": id, "method": method, "params": params });
-        self.socket
-            .send(Message::text(request.to_string()))
-            .await
-            .map_err(|e| Error::Transport(format!("chord send: {e}")))?;
-        let wait = async {
-            while let Some(message) = self.socket.next().await {
-                let message = message.map_err(|e| Error::Transport(format!("chord: {e}")))?;
-                let text = match message {
-                    Message::Text(text) => text.to_string(),
-                    Message::Close(_) => break,
-                    _ => continue,
-                };
-                let Ok(reply) = serde_json::from_str::<Value>(&text) else {
-                    continue;
-                };
-                if reply.get("id").and_then(Value::as_u64) != Some(id) {
-                    continue;
-                }
-                if let Some(error) = reply.get("error") {
-                    let code = error.get("code").and_then(Value::as_str).unwrap_or("error");
-                    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
-                    return Err(Error::Transport(format!(
-                        "{method}: {code}: {}",
-                        crate::terminal_text(message)
-                    )));
-                }
-                return Ok(reply.get("result").cloned().unwrap_or(Value::Null));
-            }
-            Err(Error::Transport("chord connection closed".into()))
-        };
-        tokio::time::timeout(CALL_TIMEOUT, wait)
-            .await
-            .map_err(|_| Error::Transport(format!("{method} timed out")))?
-    }
-
-    async fn close(mut self) {
-        let _ = self.socket.close(None).await;
-    }
 }
 
 async fn read_node(
@@ -510,7 +404,10 @@ mod tests {
             allow_plaintext_non_loopback: true,
             source: "pi-client".into(),
         };
-        assert_eq!(chord_url(&endpoint).unwrap(), "ws://ms-mac:7463/chord");
+        assert_eq!(
+            crate::chord::chord_url(&endpoint).unwrap(),
+            "ws://ms-mac:7463/chord"
+        );
         assert_eq!(next_fire_at(1000, 100, 1350), 1400);
         assert_eq!(next_fire_at(1000, 100, 1050), 1100);
     }

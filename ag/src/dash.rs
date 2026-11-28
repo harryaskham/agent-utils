@@ -1,5 +1,5 @@
 //! `ag dash`: one live local web view of speech, choices, health, loops, images,
-//! shared audio and the fleet's Cursive canvases.
+//! shared audio, the fleet's Cursive canvases and the speech switchboard.
 //!
 //! A real server, not a static generator: choices are re-read from Paratenic
 //! while the page is open (stale-while-revalidate), doctor and the merged media
@@ -24,6 +24,7 @@ use crate::{
     model::MediaKind,
     paratenic::{self, AnswerInput, AnswerReceipt, Endpoint, FleetChoices, NodeEndpoints},
     service::Service,
+    switchboard::{self, Board, Switchboard},
 };
 use axum::{
     Json, Router,
@@ -44,7 +45,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -53,6 +54,11 @@ const PAGE: &str = include_str!("../dash.html");
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// While someone is looking, choices older than this are refreshed in the background.
 const CHOICES_STALE_MS: u64 = 20_000;
+/// The switchboard is read this often while a browser watches it, and not otherwise.
+const SWITCHBOARD_EVERY: Duration = Duration::from_secs(3);
+/// A browser that asked for the board counts as watching for this long.
+const SWITCHBOARD_WATCH_MS: u64 = 20_000;
+const MAX_SWITCHBOARD_WATCHERS: usize = 16;
 /// Loops are a rough overview: read at most this often unless asked.
 const LOOPS_EVERY_MS: u64 = 120_000;
 
@@ -75,6 +81,18 @@ pub struct DashOptions {
     pub canvases: bool,
     pub canvas_refresh: Duration,
     pub canvas_cache_dir: Option<String>,
+    /// Serve the speech switchboard (read only while a browser watches it).
+    pub switchboard: bool,
+}
+
+/// The switchboard as last read, for the tab's count.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct SwitchboardStatus {
+    pub enabled: bool,
+    pub agents: usize,
+    pub routed: usize,
+    pub calls: usize,
+    pub observed_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -146,6 +164,21 @@ pub struct Snapshot {
     pub image_refresh_seconds: u64,
     pub canvas_refresh_seconds: u64,
     pub tts: Option<dash_tts::Summary>,
+    pub switchboard: SwitchboardStatus,
+}
+
+/// The process's one switchboard, shared by every browser.
+struct BoardState {
+    board: Board,
+    /// The board as last published: what it says (without its read time), and
+    /// the whole of it as JSON.
+    published: Mutex<(String, Option<Arc<str>>)>,
+    rev: tokio::sync::watch::Sender<u64>,
+    watchers: AtomicUsize,
+    asked_ms: AtomicU64,
+    wake: tokio::sync::Notify,
+    /// One read at a time: a command's read waits for the one in flight.
+    reading: tokio::sync::Mutex<()>,
 }
 
 struct Dash {
@@ -172,6 +205,7 @@ struct Dash {
     canvases_pending: AtomicBool,
     inflight: Mutex<HashSet<String>>,
     tts: Arc<Feed>,
+    board: Option<BoardState>,
     shutdown: tokio_util::sync::CancellationToken,
 }
 type Shared = Arc<Dash>;
@@ -636,6 +670,306 @@ async fn follow_canvases(dash: Shared) {
         backoff = (backoff * 2).min(Duration::from_secs(30));
     }
     coalesce.abort();
+}
+
+/// Read the switchboard now; publish it to watchers when what it says changed.
+async fn read_switchboard(dash: &Dash, state: &BoardState) -> Arc<Switchboard> {
+    let _reading = state.reading.lock().await;
+    let board = state.board.refresh().await;
+    let mut value = serde_json::to_value(&*board).unwrap_or_default();
+    let full: Arc<str> = value.to_string().into();
+    if let Some(map) = value.as_object_mut() {
+        map.remove("observed_at");
+        map.remove("observed_ms");
+    }
+    let said = value.to_string();
+    {
+        let mut snapshot = lock(dash);
+        snapshot.switchboard = SwitchboardStatus {
+            enabled: true,
+            agents: board.agents.iter().filter(|a| !a.gone).count(),
+            routed: board.routed,
+            calls: board.calls,
+            observed_ms: Some(board.observed_ms),
+        };
+    }
+    let mut published = state.published.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = published.0 != said;
+    published.1 = Some(full);
+    if changed {
+        published.0 = said;
+        drop(published);
+        state.rev.send_modify(|rev| *rev += 1);
+    }
+    board
+}
+
+/// Keep the switchboard current while a browser watches it; idle otherwise.
+async fn follow_switchboard(dash: Shared) {
+    let Some(state) = &dash.board else { return };
+    loop {
+        let watched = state.watchers.load(Ordering::Acquire) > 0
+            || now_ms().saturating_sub(state.asked_ms.load(Ordering::Acquire))
+                < SWITCHBOARD_WATCH_MS;
+        if watched {
+            read_switchboard(&dash, state).await;
+        }
+        tokio::select! {
+            _ = dash.shutdown.cancelled() => return,
+            _ = state.wake.notified() => {}
+            _ = tokio::time::sleep(SWITCHBOARD_EVERY), if watched => {}
+        }
+    }
+}
+
+fn no_store(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn board_json(json: Arc<str>) -> Response {
+    no_store(
+        (
+            [(header::CONTENT_TYPE, "application/json")],
+            json.to_string(),
+        )
+            .into_response(),
+    )
+}
+
+fn no_switchboard() -> Response {
+    (StatusCode::NOT_FOUND, "the switchboard is off").into_response()
+}
+
+async fn switchboard_script(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        include_str!("../dash-switchboard.js"),
+    )
+        .into_response()
+}
+
+/// The board as last read; read now when there is none (or `?fresh=1`).
+async fn switchboard_get(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.board else {
+        return no_switchboard();
+    };
+    state.asked_ms.store(now_ms(), Ordering::Release);
+    let latest = state
+        .published
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .1
+        .clone();
+    match latest.filter(|_| !query.contains_key("fresh")) {
+        Some(json) => {
+            state.wake.notify_one();
+            board_json(json)
+        }
+        None => no_store(Json(&*read_switchboard(&dash, state).await).into_response()),
+    }
+}
+
+struct Watching(Shared);
+impl Drop for Watching {
+    fn drop(&mut self) {
+        if let Some(state) = &self.0.board {
+            state.watchers.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// The board, again whenever what it says changes. While this stream is open
+/// the board is read every few seconds.
+async fn switchboard_events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    if headers.get(header::ORIGIN).is_some_and(|origin| {
+        origin
+            .to_str()
+            .ok()
+            .and_then(|o| o.split_once("://").map(|(_, h)| h))
+            .zip(headers.get(header::HOST).and_then(|h| h.to_str().ok()))
+            .is_none_or(|(o, h)| !o.eq_ignore_ascii_case(h))
+    }) {
+        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
+    }
+    let Some(state) = &dash.board else {
+        return no_switchboard();
+    };
+    if state.watchers.fetch_add(1, Ordering::AcqRel) >= MAX_SWITCHBOARD_WATCHERS {
+        state.watchers.fetch_sub(1, Ordering::AcqRel);
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "5")],
+            "too many switchboard viewers",
+        )
+            .into_response();
+    }
+    let watching = Watching(dash.clone());
+    state.wake.notify_one();
+    let rev = state.rev.subscribe();
+    let stream = futures_util::stream::unfold(
+        (dash.clone(), rev, watching, None::<u64>),
+        |(dash, mut rev, watching, sent)| async move {
+            loop {
+                if dash.shutdown.is_cancelled() {
+                    return None;
+                }
+                let state = dash.board.as_ref()?;
+                let now = *rev.borrow_and_update();
+                let json = state
+                    .published
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .1
+                    .clone();
+                if let Some(json) = json.filter(|_| sent != Some(now)) {
+                    let event = Event::default()
+                        .event("board")
+                        .id(now.to_string())
+                        .retry(Duration::from_secs(2))
+                        .data(json.as_ref());
+                    return Some((
+                        Ok::<_, std::convert::Infallible>(event),
+                        (dash.clone(), rev, watching, Some(now)),
+                    ));
+                }
+                tokio::select! {
+                    _ = dash.shutdown.cancelled() => return None,
+                    result = rev.changed() => if result.is_err() { return None; },
+                }
+            }
+        },
+    );
+    let mut response = no_store(
+        Sse::new(stream)
+            .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+            .into_response(),
+    );
+    response
+        .headers_mut()
+        .insert("x-accel-buffering", HeaderValue::from_static("no"));
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+/// What a switchboard action did, with the board read after it.
+fn switchboard_done(receipt: Option<&switchboard::SendReceipt>, board: &Switchboard) -> Response {
+    no_store(
+        Json(serde_json::json!({
+            "receipts": receipt.map(|r| &r.receipts),
+            "sent": receipt.map(|r| r.sent),
+            "failed": receipt.map(|r| r.failed),
+            "board": board,
+        }))
+        .into_response(),
+    )
+}
+
+fn switchboard_refused(error: &Error) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({"error": error.to_string()})),
+    )
+        .into_response()
+}
+
+async fn switchboard_send(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(mut input): Json<switchboard::SendInput>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.board else {
+        return no_switchboard();
+    };
+    // The gesture is the operator's explicit confirmation.
+    input.confirmed = true;
+    let receipt = match state.board.send(&input).await {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    // Commands are logged for the service journal: who was told what.
+    for r in &receipt.receipts {
+        eprintln!(
+            "ag dash: switchboard {} {}: {}",
+            r.agent,
+            r.text,
+            if r.ok {
+                "ok"
+            } else {
+                r.error.as_deref().unwrap_or("refused")
+            }
+        );
+    }
+    let board = read_switchboard(&dash, state).await;
+    switchboard_done(Some(&receipt), &board)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProbeRequest {
+    #[serde(default)]
+    agents: Vec<String>,
+}
+
+async fn switchboard_probe(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<ProbeRequest>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.board else {
+        return no_switchboard();
+    };
+    let receipt = match state.board.probe(&request.agents).await {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    eprintln!(
+        "ag dash: switchboard probe: {} asked, {} failed",
+        receipt.sent + receipt.failed,
+        receipt.failed
+    );
+    let board = read_switchboard(&dash, state).await;
+    switchboard_done(Some(&receipt), &board)
+}
+
+/// Pin the roster to the agents live now.
+async fn switchboard_repin(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.board else {
+        return no_switchboard();
+    };
+    state.board.repin();
+    let board = read_switchboard(&dash, state).await;
+    switchboard_done(None, &board)
 }
 
 async fn index(
@@ -1399,8 +1733,28 @@ pub async fn run(
             ..CanvasStatus::default()
         },
         canvas_refresh_seconds: options.canvas_refresh.as_secs(),
+        switchboard: SwitchboardStatus {
+            enabled: options.switchboard,
+            ..SwitchboardStatus::default()
+        },
         ..Snapshot::default()
     };
+    let board = options.switchboard.then(|| BoardState {
+        board: Board::new(
+            config.clone(),
+            targets
+                .iter()
+                .map(|(host, endpoints)| (host.clone(), endpoints.daemon.clone()))
+                .collect(),
+            Some(switchboard::roster_path()),
+        ),
+        published: Mutex::new((String::new(), None)),
+        rev: tokio::sync::watch::channel(0).0,
+        watchers: AtomicUsize::new(0),
+        asked_ms: AtomicU64::new(0),
+        wake: tokio::sync::Notify::new(),
+        reading: tokio::sync::Mutex::new(()),
+    });
     crate::store::check_limit(options.tts_lines)?;
     let speech_hosts: Vec<_> = targets.iter().map(|(h, _)| h.clone()).collect();
     let tts = Feed::new(options.tts, &speech_hosts);
@@ -1431,6 +1785,7 @@ pub async fn run(
         canvases_pending: AtomicBool::new(false),
         inflight: Mutex::new(HashSet::new()),
         tts,
+        board,
         shutdown: shutdown.clone(),
     });
     let router = Router::new()
@@ -1439,6 +1794,12 @@ pub async fn run(
         .route("/tts.js", get(tts_script))
         .route("/api/tts", get(tts_snapshot))
         .route("/api/tts/events", get(tts_events))
+        .route("/switchboard.js", get(switchboard_script))
+        .route("/api/switchboard", get(switchboard_get))
+        .route("/api/switchboard/events", get(switchboard_events))
+        .route("/api/switchboard/send", post(switchboard_send))
+        .route("/api/switchboard/probe", post(switchboard_probe))
+        .route("/api/switchboard/repin", post(switchboard_repin))
         .route("/api/refresh", post(refresh))
         .route("/api/answer", post(answer))
         .route("/gallery/{*path}", get(gallery_file))
@@ -1475,6 +1836,10 @@ pub async fn run(
     };
     let follower = (dash.options.canvases && !dash.config.canvases.gateway.is_empty())
         .then(|| tokio::spawn(follow_canvases(dash.clone())));
+    let operator = dash
+        .board
+        .is_some()
+        .then(|| tokio::spawn(follow_switchboard(dash.clone())));
     let stopping = shutdown.clone();
     let serving = axum::serve(listener, router).with_graceful_shutdown(async move {
         tokio::select! {
@@ -1494,6 +1859,9 @@ pub async fn run(
     background.abort();
     if let Some(follower) = follower {
         follower.abort();
+    }
+    if let Some(operator) = operator {
+        operator.abort();
     }
     shutdown.cancel();
     if tokio::time::timeout(Duration::from_secs(4), &mut collector)
