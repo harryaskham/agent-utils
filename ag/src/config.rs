@@ -388,6 +388,65 @@ impl Default for GalleryConfig {
     }
 }
 
+/// What a session that never set `/tts` or `/narrate` is taken to do, until
+/// its own status is asked (the switchboard's Probe).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwitchboardAssume {
+    pub tts: Option<bool>,
+    pub narrate: Option<bool>,
+}
+
+/// The speech switchboard (`ag switchboard`, the dash's Switchboard tab):
+/// which pi-daemon sessions speak through which Pulse sinks (`/tts`,
+/// `/narrate`), which microphones reach which sessions (`/call`, `/stt`,
+/// `/ptt`), and commands to change them, over each node's pi-daemon `/chord`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwitchboardConfig {
+    pub enabled: bool,
+    /// `pactl` (name or path, not a shell snippet), run here against each
+    /// Pulse server for its sinks, sources and live streams. Empty: skip.
+    pub pactl: String,
+    /// Sessions active within this many minutes are listed (also: working
+    /// now, or on a call).
+    pub window_minutes: u64,
+    /// The Pulse server sessions speak through, when Pi's settings
+    /// (`agentUtils.tts.server`) name none.
+    pub server: Option<String>,
+    /// Sinks, when Pi's settings name none (`agentUtils.tts.device`,
+    /// `agentUtils.narrate.sink`).
+    pub tts_sink: Option<String>,
+    pub narrate_sink: Option<String>,
+    /// A session that never set /tts or /narrate: on or off. Unset: Pi's
+    /// settings when they say so plainly, else on.
+    pub assume: SwitchboardAssume,
+    /// The same per pi-daemon profile, over `assume`. Sessions of the
+    /// `cacophony` profile are taken as silent unless set here.
+    pub profiles: std::collections::BTreeMap<String, SwitchboardAssume>,
+}
+impl Default for SwitchboardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            pactl: "pactl".into(),
+            window_minutes: 60,
+            server: None,
+            tts_sink: None,
+            narrate_sink: None,
+            assume: SwitchboardAssume::default(),
+            profiles: [(
+                "cacophony".to_owned(),
+                SwitchboardAssume {
+                    tts: Some(false),
+                    narrate: Some(false),
+                },
+            )]
+            .into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -398,6 +457,7 @@ pub struct Config {
     pub pi_daemon: PiDaemonConfig,
     pub dash: DashConfig,
     pub canvases: CanvasConfig,
+    pub switchboard: SwitchboardConfig,
     pub hosts: Vec<Host>,
     /// SSH executable (primarily useful for an isolated transport fixture).
     pub ssh_command: String,
@@ -417,6 +477,7 @@ impl Default for Config {
             pi_daemon: PiDaemonConfig::default(),
             dash: DashConfig::default(),
             canvases: CanvasConfig::default(),
+            switchboard: SwitchboardConfig::default(),
             ssh_command: "ssh".into(),
             connect_timeout_seconds: 10,
             command_timeout_seconds: 20,
@@ -511,6 +572,20 @@ impl AppConfig for Config {
         {
             return Err(invalid(
                 "canvases: program is an executable, theme nord|charcoal|paper|terminal, timeout 1–600s, parallelism 1–32, max_per_host 1–2000",
+            ));
+        }
+        let sb = &self.switchboard;
+        if (!sb.pactl.is_empty() && (!safe(&sb.pactl, 4096) || sb.pactl.starts_with('-')))
+            || !(1..=10_080).contains(&sb.window_minutes)
+            || [&sb.server, &sb.tts_sink, &sb.narrate_sink]
+                .into_iter()
+                .flatten()
+                .any(|v| !safe(v, 255) || v.starts_with('-'))
+            || sb.profiles.len() > 32
+            || sb.profiles.keys().any(|name| !safe(name, 128))
+        {
+            return Err(invalid(
+                "switchboard: pactl is an executable (or empty), window_minutes 1–10080, server and sinks are Pulse names, at most 32 profiles",
             ));
         }
         if let Some(origin) = &self.dash.public_origin {

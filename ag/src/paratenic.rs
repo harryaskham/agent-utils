@@ -133,7 +133,7 @@ struct PiClientHost {
     token_file: Option<String>,
 }
 
-fn pi_settings_path(config: &Config) -> Result<PathBuf> {
+pub(crate) fn pi_settings_path(config: &Config) -> Result<PathBuf> {
     if let Some(path) = config
         .pi_daemon
         .settings
@@ -480,7 +480,9 @@ struct IdentityLease {
 }
 const IDENTITY_SLOTS: usize = 16;
 
-fn identity_root() -> PathBuf {
+/// ag's own private state: `$AG_STATE_DIR`, else `$XDG_STATE_HOME/ag`
+/// (`~/.local/state/ag`).
+pub(crate) fn state_root() -> PathBuf {
     std::env::var_os("AG_STATE_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -493,7 +495,10 @@ fn identity_root() -> PathBuf {
                 })
                 .join("ag")
         })
-        .join("paratenic")
+}
+
+fn identity_root() -> PathBuf {
+    state_root().join("paratenic")
 }
 
 impl IdentityLease {

@@ -1,0 +1,2748 @@
+//! The speech switchboard: which pi-daemon sessions speak through which Pulse
+//! sinks (`/tts`, `/narrate`), which microphones reach which sessions (`/call`,
+//! `/stt`, `/ptt`), and the commands that change them.
+//!
+//! Read, per node, over pi-daemon's `/chord` (as `ag loops`): the catalogue
+//! (`sessions.list`), each live session's saved `/tts` and `/narrate` settings
+//! (agent-utils' `tts` module state) and its voice document
+//! (`agent-utils.voice`: the live call, its microphone and its speech output).
+//! Read here with `pactl`: each Pulse server's sinks, sources and live streams
+//! (`/tts:NAME`, `/narrate:NAME`, `/call:NAME`, …), which say who is speaking
+//! or listening right now.
+//!
+//! A session that never set `/tts` or `/narrate` has no saved settings: it
+//! follows its node's defaults, which this machine cannot read. Such a route
+//! is `assumed` (Pi's settings here, `switchboard.assume`) until the session's
+//! own `/tts status` and `/narrate status` are asked (a probe), which makes it
+//! `reported`.
+//!
+//! Written with the sessions' own commands (`/tts off`, `/narrate sink=…`,
+//! `/call bt`, `/call hangup`), submitted over `/chord` as any client does.
+use crate::{
+    Error, Result,
+    chord::Chord,
+    config::{Config, Host, SwitchboardConfig},
+    paratenic::{self, Endpoint},
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+/// Sessions read per node at most, most recently active first.
+pub const MAX_SESSIONS: usize = 128;
+/// A session idle longer than this is not asked for its voice document: a
+/// call older than that is found by its capture stream.
+const VOICE_WINDOW_MS: u64 = 24 * 3600 * 1000;
+/// Catalogue rows asked of a node (most recently active first).
+const LIST_LIMIT: usize = 200;
+/// Agents one command may address.
+pub const MAX_TARGETS: usize = 128;
+/// Characters of a command's arguments.
+pub const MAX_ARGS: usize = 400;
+/// Roster entries kept (live and gone).
+pub const MAX_ROSTER: usize = 512;
+/// Saved speech settings are re-read every this many reads (the voice
+/// document and the catalogue every read): the module state carries the
+/// session's spoken ledger, some 16 KiB.
+const SPEECH_EVERY: u64 = 5;
+const NODE_TIMEOUT: Duration = Duration::from_secs(20);
+const PACTL_TIMEOUT: Duration = Duration::from_secs(6);
+const MAX_PACTL_BYTES: usize = 8 * 1024 * 1024;
+/// A node that could not be reached is tried again after this long.
+const RETRY_MS: u64 = 60_000;
+/// A node that was unreachable gets this long when it is tried again, so the
+/// rest of the board does not wait on it.
+const RETRY_TIMEOUT: Duration = Duration::from_secs(3);
+const PULSE_PORT: u16 = 4713;
+/// Pulse servers read at most.
+const MAX_SERVERS: usize = 8;
+const VOICE_KIND: &str = "agent-utils.voice";
+const STATE_KIND: &str = "pi-daemon.module-state";
+/// Commands the switchboard may send.
+pub const COMMANDS: [&str; 5] = ["tts", "narrate", "call", "stt", "ptt"];
+
+// ---------------------------------------------------------------------------
+// The model.
+
+/// A Pulse sink (speech out) or source (microphone in).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Port {
+    /// `SERVER/NAME`.
+    pub id: String,
+    pub name: String,
+    /// The Pulse server (`host:port`), as first named.
+    pub server: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `running`, `idle`, `suspended`; `missing` (named by settings or a
+    /// session, not on the server); `unknown` (server not read).
+    pub state: String,
+    /// What settings use it for: `tts`, `narrate`, `choices`, `focus`,
+    /// `call:ALIAS`, `default`.
+    pub roles: Vec<String>,
+    /// Configured or in use: shown first. The server's other ports follow.
+    pub pinned: bool,
+    /// Agents routed here, and those with a live stream on it now.
+    pub routes: usize,
+    pub live: usize,
+    /// Other clients' streams on it (not agents').
+    pub others: Vec<String>,
+}
+
+/// One kind of an agent's speech and where it plays.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Channel {
+    pub on: bool,
+    /// The sink's [`Port::id`]; none when it cannot be told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// `reported` (the session's own status), `set` (its saved settings),
+    /// `call` (its live call's output) or `assumed` (the fleet's defaults).
+    pub basis: String,
+    /// A Pulse stream of this kind is open now.
+    pub live: bool,
+    /// That stream is muted in the mixer.
+    pub muted: bool,
+}
+
+/// A session's live voice input.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Call {
+    /// `call`, `stt` or `ptt`.
+    pub kind: String,
+    /// `vad` or `ptt`.
+    pub mode: String,
+    /// `listening`, `on-air`, `transcribing`, `armed`, `muted`, `ending`.
+    pub phase: String,
+    pub muted: bool,
+    pub talking: bool,
+    pub started_at_ms: u64,
+    pub sent: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    /// The microphone's [`Port::id`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Where the session's speech plays while the call lasts, when the call
+    /// has an output of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sink: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Its capture stream is open on the Pulse server now.
+    pub live: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Agent {
+    /// `HOST/SESSION`: what commands address.
+    pub key: String,
+    pub host: String,
+    pub session_id: String,
+    pub title: String,
+    pub profile: String,
+    pub cwd: String,
+    pub working: bool,
+    pub active_at_ms: u64,
+    /// Its place on the roster (1-based), stable until the roster is re-pinned.
+    pub slot: usize,
+    /// Joined since the roster was pinned.
+    pub fresh: bool,
+    /// On the roster, but its session is no longer listed by its node (ended,
+    /// archived, or the node cannot be reached).
+    pub gone: bool,
+    pub tts: Channel,
+    pub narrate: Channel,
+    /// `/tts focus` and `/tts solo`.
+    pub focus: bool,
+    pub solo: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call: Option<Call>,
+}
+
+/// A voice alias from Pi's settings (`agentUtils.voice.aliases`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Alias {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sink: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ServerStatus {
+    pub server: String,
+    /// `ok`, `unreachable`, or `unread` (no pactl here).
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeStatus {
+    pub host: String,
+    /// `ok`, `offline` (quiet), `error`, or `none` (no pi-daemon configured).
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Live sessions listed.
+    pub sessions: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Switchboard {
+    pub observed_at: String,
+    pub observed_ms: u64,
+    pub window_minutes: u64,
+    pub servers: Vec<ServerStatus>,
+    pub sinks: Vec<Port>,
+    pub sources: Vec<Port>,
+    /// In roster order.
+    pub agents: Vec<Agent>,
+    pub aliases: Vec<Alias>,
+    pub nodes: Vec<NodeStatus>,
+    /// When the roster was last pinned.
+    pub roster_pinned_ms: u64,
+    /// Agents with a route on, and live calls.
+    pub routed: usize,
+    pub calls: usize,
+}
+
+// ---------------------------------------------------------------------------
+// Defaults: Pi's settings here, with `switchboard` over them.
+
+/// The fleet's speech defaults, as this machine's Pi settings state them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Defaults {
+    pub server: Option<String>,
+    pub tts_sink: Option<String>,
+    pub narrate_sink: Option<String>,
+    pub choices_sink: Option<String>,
+    pub focus_sink: String,
+    /// Voice input's Pulse source and server (`agentUtils.stt`), when named.
+    pub source: Option<String>,
+    pub source_server: Option<String>,
+    /// Alias → its `key=value` settings.
+    pub aliases: BTreeMap<String, BTreeMap<String, String>>,
+    /// Plain `enabled` values; none when unset or computed (`$boolCommand`).
+    pub tts_on: Option<bool>,
+    pub narrate_on: Option<bool>,
+}
+
+fn text_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
+    let mut at = value;
+    for key in path {
+        at = at.get(key)?;
+    }
+    at.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// A sink of narration's or choices' own: `tts` and `default` mean "as /tts".
+fn own_sink(value: Option<&str>) -> Option<String> {
+    value
+        .filter(|s| !matches!(s.to_ascii_lowercase().as_str(), "tts" | "default"))
+        .map(str::to_owned)
+}
+
+/// `key=value …` (values may be quoted), as agent-utils' aliases are written.
+pub fn parse_values(text: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut token = String::new();
+    let mut quote: Option<char> = None;
+    let mut tokens = vec![];
+    for c in text.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => token.push(c),
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c.is_whitespace() => {
+                if !token.is_empty() {
+                    tokens.push(std::mem::take(&mut token));
+                }
+            }
+            None => token.push(c),
+        }
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    for token in tokens {
+        if let Some((key, value)) = token.split_once('=') {
+            if !key.is_empty() {
+                out.insert(key.to_ascii_lowercase(), value.to_owned());
+            }
+        }
+    }
+    out
+}
+
+impl Defaults {
+    /// From a Pi settings document (`agentUtils.tts`, `.narrate`, `.choice`,
+    /// `.stt`, `.voice.aliases` and the older `.call.aliases`).
+    pub fn from_settings(settings: &Value) -> Self {
+        let au = settings.get("agentUtils").unwrap_or(&Value::Null);
+        let mut aliases = BTreeMap::new();
+        for section in ["call", "voice"] {
+            let Some(map) = au
+                .get(section)
+                .and_then(|s| s.get("aliases"))
+                .and_then(Value::as_object)
+            else {
+                continue;
+            };
+            for (name, value) in map {
+                let name = name.trim().to_ascii_lowercase();
+                let values = match value {
+                    Value::String(text) => parse_values(text),
+                    Value::Object(map) => map
+                        .iter()
+                        .filter_map(|(k, v)| match v {
+                            Value::String(s) => Some((k.to_ascii_lowercase(), s.clone())),
+                            Value::Number(n) => Some((k.to_ascii_lowercase(), n.to_string())),
+                            Value::Bool(b) => Some((k.to_ascii_lowercase(), b.to_string())),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => continue,
+                };
+                if !name.is_empty() && name.len() <= 32 {
+                    aliases.insert(name, values);
+                }
+            }
+        }
+        Self {
+            server: text_at(au, &["tts", "server"]).map(str::to_owned),
+            tts_sink: text_at(au, &["tts", "device"])
+                .or_else(|| text_at(au, &["tts", "sink"]))
+                .map(str::to_owned),
+            narrate_sink: own_sink(text_at(au, &["narrate", "sink"])),
+            choices_sink: own_sink(text_at(au, &["choice", "sink"])),
+            focus_sink: text_at(au, &["tts", "focus", "device"])
+                .or_else(|| text_at(au, &["tts", "focus", "sink"]))
+                .unwrap_or("vsink_focus")
+                .to_owned(),
+            source: text_at(au, &["stt", "device"])
+                .or_else(|| text_at(au, &["stt", "source"]))
+                .map(str::to_owned),
+            source_server: text_at(au, &["stt", "server"]).map(str::to_owned),
+            aliases,
+            tts_on: au
+                .get("tts")
+                .and_then(|t| t.get("enabled"))
+                .and_then(Value::as_bool),
+            narrate_on: au
+                .get("narrate")
+                .and_then(|t| t.get("enabled"))
+                .and_then(Value::as_bool),
+        }
+    }
+
+    /// This machine's Pi settings (missing or unreadable: nothing), with the
+    /// `switchboard` section where Pi's settings name nothing.
+    pub fn load(config: &Config) -> Self {
+        let settings = paratenic::pi_settings_path(config)
+            .ok()
+            .and_then(|path| {
+                let meta = std::fs::metadata(&path).ok()?;
+                (meta.len() <= 4 * 1024 * 1024).then_some(path)
+            })
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or(Value::Null);
+        let mut defaults = Self::from_settings(&settings);
+        let sb = &config.switchboard;
+        defaults.server = defaults.server.or_else(|| sb.server.clone()).or_else(|| {
+            std::env::var("PULSE_SERVER")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+        defaults.tts_sink = defaults.tts_sink.or_else(|| sb.tts_sink.clone());
+        defaults.narrate_sink = defaults.narrate_sink.or_else(|| sb.narrate_sink.clone());
+        defaults
+    }
+
+    /// What a session of `profile` that never set them is taken to do.
+    fn assumed(&self, sb: &SwitchboardConfig, profile: &str) -> (bool, bool) {
+        let own = sb.profiles.get(profile);
+        let pick = |profile: Option<bool>, fleet: Option<bool>, settings: Option<bool>| {
+            profile.or(fleet).or(settings).unwrap_or(true)
+        };
+        (
+            pick(own.and_then(|p| p.tts), sb.assume.tts, self.tts_on),
+            pick(
+                own.and_then(|p| p.narrate),
+                sb.assume.narrate,
+                self.narrate_on,
+            ),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What a session's documents say.
+
+/// A session's saved `/tts` and `/narrate` settings (the `tts` module's
+/// `settings`): only what it set, or what was written with it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Saved {
+    pub tts_on: Option<bool>,
+    pub tts_sink: Option<String>,
+    pub server: Option<String>,
+    pub focus: bool,
+    pub solo: bool,
+    pub narrate_on: Option<bool>,
+    /// `Some(None)`: "as /tts" (`sink=tts`).
+    pub narrate_sink: Option<Option<String>>,
+}
+
+/// `values.settings` of the `tts` module state; none when the session saved nothing.
+pub fn saved_speech(module_state: &Value) -> Option<Saved> {
+    let settings = module_state.get("values")?.get("settings")?;
+    if !settings.is_object() {
+        return None;
+    }
+    let tts = settings.get("tts").unwrap_or(&Value::Null);
+    let narrate = settings.get("narrate").unwrap_or(&Value::Null);
+    let speech = tts.get("speech").unwrap_or(&Value::Null);
+    let name = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 255 && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+    };
+    let flag = |v: &Value, key: &str| v.get(key).and_then(Value::as_bool);
+    Some(Saved {
+        tts_on: flag(tts, "enabled"),
+        tts_sink: name(speech.get("sink")).or_else(|| name(speech.get("device"))),
+        server: name(speech.get("server")),
+        focus: tts
+            .get("routing")
+            .and_then(|r| flag(r, "focus"))
+            .unwrap_or(false),
+        solo: tts
+            .get("routing")
+            .and_then(|r| flag(r, "solo"))
+            .unwrap_or(false),
+        narrate_on: flag(narrate, "enabled"),
+        narrate_sink: name(narrate.get("sink")).map(|s| own_sink(Some(&s))),
+    })
+}
+
+/// A session's live call, from its voice document.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VoiceCall {
+    pub kind: String,
+    pub mode: String,
+    pub phase: String,
+    pub muted: bool,
+    pub talking: bool,
+    pub started_at_ms: u64,
+    pub sent: u64,
+    pub alias: Option<String>,
+    pub label: Option<String>,
+    /// The microphone: its Pulse source (none: the server's default) and server.
+    pub source: Option<String>,
+    pub server: Option<String>,
+    /// The call's own speech output.
+    pub sink: Option<String>,
+    /// `tts=` of the call: speak while it lasts, even with /tts off.
+    pub speaks: Option<bool>,
+    pub error: Option<String>,
+}
+
+fn number(value: Option<&Value>) -> u64 {
+    match value {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// The live call of an `agent-utils.voice` document; none when nothing is live.
+pub fn voice_call(doc: &Value) -> Option<VoiceCall> {
+    let call = doc.get("call").filter(|c| c.is_object())?;
+    let settings = doc.get("settings").unwrap_or(&Value::Null);
+    let overlay = call.get("overlay").unwrap_or(&Value::Null);
+    let own = overlay.get("voice").unwrap_or(&Value::Null);
+    let output = overlay.get("output").unwrap_or(&Value::Null);
+    let text = |v: &Value, key: &str| {
+        v.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 255)
+            .map(crate::terminal_text)
+    };
+    // The daemon writes where it records from (`input`); before it has, the
+    // call's own settings over the session's say.
+    let input = call.get("input").filter(|i| i.is_object());
+    let named = |key: &str| text(own, key).or_else(|| text(settings, key));
+    let (source, server) = match input {
+        Some(input) => (text(input, "device"), text(input, "server")),
+        None => (named("source").or_else(|| named("device")), named("server")),
+    };
+    let ending = call.get("end").is_some_and(|e| !e.is_null());
+    let kind = text(call, "kind").unwrap_or_else(|| "call".into());
+    let mode = text(call, "mode").unwrap_or_else(|| "vad".into());
+    Some(VoiceCall {
+        phase: if ending {
+            "ending".into()
+        } else {
+            text(call, "phase").unwrap_or_else(|| "listening".into())
+        },
+        muted: call.get("muted").and_then(Value::as_bool) == Some(true),
+        talking: call.get("talking").and_then(Value::as_bool) == Some(true),
+        started_at_ms: number(call.get("startedAt")),
+        sent: number(call.get("sent")),
+        alias: text(overlay, "alias"),
+        label: text(call, "label"),
+        source,
+        server,
+        sink: text(output, "sink"),
+        speaks: output.get("tts").and_then(Value::as_bool),
+        error: text(call, "error"),
+        kind,
+        mode,
+    })
+}
+
+/// What a session's own `/tts status` and `/narrate status` said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Reported {
+    pub tts: Option<(bool, Option<String>)>,
+    pub narrate: Option<(bool, Option<Option<String>>)>,
+    /// The saved settings' fingerprint this report stands with: adopted at
+    /// the first read after it, and the report is dropped when they change.
+    fingerprint: Option<String>,
+}
+
+fn fields(notice: &str) -> impl Iterator<Item = (&str, &str)> {
+    notice
+        .split(" · ")
+        .filter_map(|field| field.split_once(':'))
+        .map(|(k, v)| (k.trim(), v.trim()))
+}
+
+/// `tts:on · … · output:pulse/vsink_agent_tts · …` (agent-utils' /tts status,
+/// also the reply to a /tts change): on or off, and the sink when it names one.
+pub fn tts_status(notice: &str) -> Option<(bool, Option<String>)> {
+    let mut on = None;
+    let mut sink = None;
+    for (key, value) in fields(notice) {
+        match key {
+            "tts" if on.is_none() => on = Some(value == "on"),
+            "output" if sink.is_none() => {
+                sink = value
+                    .split_once('/')
+                    .map(|(_, device)| device.trim())
+                    .filter(|d| !d.is_empty() && !matches!(*d, "none" | "server-default"))
+                    .map(str::to_owned);
+            }
+            _ => {}
+        }
+    }
+    // An error (`/tts: …`) has no `tts:` field first.
+    notice.starts_with("tts:").then_some((on?, sink))
+}
+
+/// `narrate:on · … · sink:vsink_agent_narrate (settings) · …`: on or off, and
+/// its sink (`Some(None)`: as /tts).
+pub fn narrate_status(notice: &str) -> Option<(bool, Option<Option<String>>)> {
+    let mut on = None;
+    let mut sink = None;
+    for (key, value) in fields(notice) {
+        match key {
+            "narrate" if on.is_none() => on = Some(value == "on"),
+            "sink" if sink.is_none() => {
+                let name = value.strip_suffix(" (settings)").unwrap_or(value).trim();
+                sink = Some(if name == "as /tts" || name.is_empty() {
+                    None
+                } else {
+                    Some(name.to_owned())
+                });
+            }
+            _ => {}
+        }
+    }
+    notice.starts_with("narrate:").then_some((on?, sink))
+}
+
+// ---------------------------------------------------------------------------
+// Pulse.
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PulsePort {
+    pub index: u64,
+    pub name: String,
+    pub description: Option<String>,
+    pub state: String,
+}
+
+/// A client's stream on a sink (playing) or a source (recording).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PulseStream {
+    /// Its sink's or source's index.
+    pub port: u64,
+    /// `application.name`: `/tts:NAME` for agents' speech.
+    pub name: String,
+    pub host: Option<String>,
+    pub muted: bool,
+    pub corked: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PulseView {
+    pub sinks: Vec<PulsePort>,
+    pub sources: Vec<PulsePort>,
+    pub playing: Vec<PulseStream>,
+    pub recording: Vec<PulseStream>,
+    pub default_sink: Option<String>,
+    pub default_source: Option<String>,
+}
+
+fn pulse_ports(list: Option<&Value>) -> Vec<PulsePort> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|port| {
+            let name = port.get("name")?.as_str()?;
+            (!name.is_empty() && name.len() <= 255 && !name.chars().any(char::is_control)).then(
+                || PulsePort {
+                    index: number(port.get("index")),
+                    name: name.to_owned(),
+                    description: port
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .filter(|d| !d.is_empty() && *d != name)
+                        .map(|d| crate::terminal_text(d).chars().take(120).collect()),
+                    state: port
+                        .get("state")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown")
+                        .to_ascii_lowercase(),
+                },
+            )
+        })
+        .collect()
+}
+
+fn pulse_streams(list: Option<&Value>, port_key: &str) -> Vec<PulseStream> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|stream| {
+            // Only clients' streams: loopbacks and remaps are the server's own wiring.
+            if stream.get("driver").and_then(Value::as_str) != Some("protocol-native.c") {
+                return None;
+            }
+            let props = stream.get("properties")?;
+            let name = props
+                .get("application.name")
+                .or_else(|| props.get("media.name"))
+                .and_then(Value::as_str)?;
+            Some(PulseStream {
+                port: number(stream.get(port_key)),
+                name: crate::terminal_text(name).chars().take(120).collect(),
+                host: props
+                    .get("application.process.host")
+                    .and_then(Value::as_str)
+                    .map(|h| crate::terminal_text(h).chars().take(120).collect()),
+                muted: stream.get("mute").and_then(Value::as_bool) == Some(true),
+                corked: stream.get("corked").and_then(Value::as_bool) == Some(true),
+            })
+        })
+        .collect()
+}
+
+/// `pactl -f json list` and `pactl -f json info` of one server.
+pub fn pulse_view(list: &Value, info: &Value) -> PulseView {
+    let name = |key: &str| {
+        info.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    PulseView {
+        sinks: pulse_ports(list.get("sinks")),
+        sources: pulse_ports(list.get("sources")),
+        playing: pulse_streams(list.get("sink_inputs"), "sink"),
+        recording: pulse_streams(list.get("source_outputs"), "source"),
+        default_sink: name("default_sink_name"),
+        default_source: name("default_source_name"),
+    }
+}
+
+async fn pactl(program: &str, server: &str, what: &str) -> Result<Value> {
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(["-s", server, "-f", "json", what])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let child = command
+        .spawn()
+        .map_err(|e| Error::Transport(format!("{program}: {e}")))?;
+    let output = tokio::time::timeout(PACTL_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| Error::Transport("pactl timed out".into()))?
+        .map_err(|e| Error::Transport(format!("{program}: {e}")))?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::Transport(
+            crate::terminal_text(message.trim())
+                .chars()
+                .take(200)
+                .collect(),
+        ));
+    }
+    if output.stdout.len() > MAX_PACTL_BYTES {
+        return Err(Error::Limit("pactl output exceeds 8 MiB".into()));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|e| Error::Transport(format!("pactl output is not JSON: {e}")))
+}
+
+/// One Pulse server's sinks, sources and client streams.
+pub async fn read_pulse(program: &str, server: &str) -> Result<PulseView> {
+    let (list, info) = tokio::join!(
+        pactl(program, server, "list"),
+        pactl(program, server, "info")
+    );
+    Ok(pulse_view(&list?, &info.unwrap_or(Value::Null)))
+}
+
+/// A Pulse server's identity: `host:port` with the default port, so that
+/// `sgu24:4713` and `sgu24` are one; resolved names map onto it in the board.
+fn server_form(server: &str) -> String {
+    let server = server.trim().trim_start_matches("tcp:");
+    if server.is_empty() || server.starts_with('/') || server.starts_with("unix:") {
+        return server.to_owned();
+    }
+    match server.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() && !host.is_empty() => {
+            format!("{host}:{port}")
+        }
+        _ => format!("{server}:{PULSE_PORT}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Assembly: pure, from what was read.
+
+/// A catalogue row with the session's documents.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionRead {
+    pub id: String,
+    pub title: String,
+    pub name: Option<String>,
+    pub profile: String,
+    pub cwd: String,
+    pub working: bool,
+    pub active_at_ms: u64,
+    pub saved: Option<Saved>,
+    pub call: Option<VoiceCall>,
+    /// The saved settings as read, to tell when they change.
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct NodeRead {
+    pub host: String,
+    pub state: String,
+    pub error: Option<String>,
+    pub sessions: Vec<SessionRead>,
+}
+
+/// The agents' stable order: the live set when it was pinned, then everyone
+/// who joined since. Nobody leaves it, and a session on it stays listed
+/// however long it idles, until it is pinned again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Roster {
+    pub pinned_ms: u64,
+    /// How many of `keys` were there when it was pinned.
+    pub pinned: usize,
+    pub keys: Vec<String>,
+    /// Titles as last seen, for the ones that are gone.
+    pub titles: BTreeMap<String, String>,
+}
+
+/// The label agent-utils names a session's Pulse streams with: its name, with
+/// whitespace as `-`, at most 48 characters; else the first 8 of its id.
+fn stream_label(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .chars()
+        .take(48)
+        .collect()
+}
+fn id_label(session_id: &str) -> String {
+    session_id
+        .strip_prefix("chord-")
+        .unwrap_or(session_id)
+        .chars()
+        .take(8)
+        .collect()
+}
+
+/// `/KIND:LABEL` → `(KIND, LABEL)` for the kinds agents' streams have.
+fn stream_kind(name: &str) -> Option<(&str, &str)> {
+    let (kind, label) = name.strip_prefix('/')?.split_once(':')?;
+    matches!(kind, "tts" | "narrate" | "choices" | "call" | "stt" | "ptt").then_some((kind, label))
+}
+
+/// The labels a session's Pulse streams may carry.
+fn session_labels(id: &str, names: &[Option<&str>]) -> Vec<String> {
+    let mut out = vec![id_label(id)];
+    for name in names.iter().flatten() {
+        let label = stream_label(name);
+        if !label.is_empty() && !out.contains(&label) {
+            out.push(label);
+        }
+    }
+    out
+}
+
+/// A stream's client host is this node (`node`, or `node.domain`).
+fn on_node(stream_host: &str, node: &str) -> bool {
+    let (host, node) = (stream_host.to_ascii_lowercase(), node.to_ascii_lowercase());
+    host == node || host.starts_with(&format!("{node}."))
+}
+
+/// Every agent stream open on these servers: its label, and its client's host.
+#[derive(Clone, Debug, Default)]
+pub struct OpenStreams(Vec<(String, Option<String>)>);
+impl OpenStreams {
+    fn of<'a>(views: impl Iterator<Item = &'a PulseView>) -> Self {
+        Self(
+            views
+                .flat_map(|view| view.playing.iter().chain(&view.recording))
+                .filter_map(|stream| {
+                    stream_kind(&stream.name)
+                        .map(|(_, label)| (label.to_owned(), stream.host.clone()))
+                })
+                .collect(),
+        )
+    }
+    /// One of them is a session's: its label, from that session's node.
+    fn has(&self, labels: &[String], node: &str) -> bool {
+        self.0.iter().any(|(label, host)| {
+            labels.contains(label) && host.as_deref().is_none_or(|host| on_node(host, node))
+        })
+    }
+}
+
+struct Ports {
+    /// (server form, name) → port.
+    map: BTreeMap<(String, String), Port>,
+    /// Server form → its canonical form (resolved addresses).
+    canon: HashMap<String, String>,
+    /// Canonical form → the spelling shown.
+    shown: HashMap<String, String>,
+}
+impl Ports {
+    fn server(&self, server: &str) -> String {
+        let form = server_form(server);
+        self.canon.get(&form).cloned().unwrap_or(form)
+    }
+    fn touch(&mut self, server: &str, name: &str) -> &mut Port {
+        let server = self.server(server);
+        let shown = self.shown.get(&server).cloned().unwrap_or(server.clone());
+        self.map
+            .entry((server, name.to_owned()))
+            .or_insert_with(|| Port {
+                id: format!("{shown}/{name}"),
+                name: name.to_owned(),
+                server: shown,
+                state: "unknown".into(),
+                ..Port::default()
+            })
+    }
+    /// Name a port for a role or a route: it is shown first.
+    fn pin(&mut self, server: &str, name: &str, role: Option<&str>) -> String {
+        let port = self.touch(server, name);
+        port.pinned = true;
+        if let Some(role) = role {
+            if !port.roles.iter().any(|r| r == role) {
+                port.roles.push(role.to_owned());
+            }
+        }
+        port.id.clone()
+    }
+    fn finish(self) -> Vec<Port> {
+        let mut ports: Vec<Port> = self.map.into_values().collect();
+        ports.sort_by(|a, b| {
+            (!a.pinned, &a.server, !a.roles.is_empty(), &a.name).cmp(&(
+                !b.pinned,
+                &b.server,
+                !b.roles.is_empty(),
+                &b.name,
+            ))
+        });
+        // Pinned: configured roles first, in the order they are spoken through.
+        let rank = |p: &Port| {
+            ["tts", "narrate", "choices", "focus"]
+                .iter()
+                .position(|r| p.roles.iter().any(|x| x == r))
+                .unwrap_or(9)
+        };
+        ports.sort_by_key(|p| (!p.pinned, rank(p)));
+        ports
+    }
+}
+
+pub struct Inputs<'a> {
+    pub config: &'a SwitchboardConfig,
+    pub defaults: &'a Defaults,
+    pub nodes: &'a [NodeRead],
+    /// Server (any spelling read) → its view, or why it could not be read.
+    pub pulse: &'a [(String, std::result::Result<PulseView, String>)],
+    /// Server forms that are one server (resolved addresses).
+    pub canon: &'a HashMap<String, String>,
+    pub reports: &'a HashMap<String, Reported>,
+    pub now_ms: u64,
+}
+
+/// The board from what was read, and the roster brought up to date: live
+/// agents not on it are appended (most recently active first), nothing leaves.
+pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
+    let Inputs {
+        config,
+        defaults,
+        nodes,
+        pulse,
+        canon,
+        reports,
+        now_ms,
+    } = *inputs;
+    let default_server = defaults.server.clone().unwrap_or_default();
+    let mut shown = HashMap::new();
+    for server in std::iter::once(default_server.as_str())
+        .chain(pulse.iter().map(|(server, _)| server.as_str()))
+        .filter(|s| !s.is_empty())
+    {
+        let form = server_form(server);
+        let key = canon.get(&form).cloned().unwrap_or(form.clone());
+        shown.entry(key).or_insert(form);
+    }
+    let new_ports = || Ports {
+        map: BTreeMap::new(),
+        canon: canon.clone(),
+        shown: shown.clone(),
+    };
+    let (mut sinks, mut sources) = (new_ports(), new_ports());
+
+    // The servers' own ports, and their client streams by port name.
+    let mut servers = vec![];
+    let mut playing: Vec<(String, String, &PulseStream)> = vec![];
+    let mut recording: Vec<(String, String, &PulseStream)> = vec![];
+    let mut default_source: HashMap<String, String> = HashMap::new();
+    for (server, view) in pulse {
+        let key = sinks.server(server);
+        let label = shown.get(&key).cloned().unwrap_or(key.clone());
+        match view {
+            Ok(view) => {
+                servers.push(ServerStatus {
+                    server: label,
+                    state: "ok".into(),
+                    error: None,
+                });
+                for (ports, list, default) in [
+                    (&mut sinks, &view.sinks, &view.default_sink),
+                    (&mut sources, &view.sources, &view.default_source),
+                ] {
+                    for found in list {
+                        let port = ports.touch(server, &found.name);
+                        port.state = found.state.clone();
+                        port.description = found.description.clone();
+                        if default.as_deref() == Some(&found.name) {
+                            port.roles.push("default".into());
+                        }
+                    }
+                }
+                if let Some(name) = &view.default_source {
+                    default_source.insert(key.clone(), name.clone());
+                }
+                let named = |list: &[PulsePort], index: u64| {
+                    list.iter()
+                        .find(|p| p.index == index)
+                        .map(|p| p.name.clone())
+                };
+                for stream in &view.playing {
+                    if let Some(name) = named(&view.sinks, stream.port) {
+                        playing.push((key.clone(), name, stream));
+                    }
+                }
+                for stream in &view.recording {
+                    if let Some(name) = named(&view.sources, stream.port) {
+                        recording.push((key.clone(), name, stream));
+                    }
+                }
+            }
+            Err(error) => servers.push(ServerStatus {
+                server: label,
+                state: if error.is_empty() {
+                    "unread"
+                } else {
+                    "unreachable"
+                }
+                .into(),
+                error: (!error.is_empty()).then(|| error.clone()),
+            }),
+        }
+    }
+    let read_ok: HashSet<String> = pulse
+        .iter()
+        .filter(|(_, view)| view.is_ok())
+        .map(|(server, _)| sinks.server(server))
+        .collect();
+
+    // Configured roles.
+    if !default_server.is_empty() {
+        for (name, role) in [
+            (defaults.tts_sink.as_deref(), "tts"),
+            (defaults.narrate_sink.as_deref(), "narrate"),
+            (defaults.choices_sink.as_deref(), "choices"),
+            (Some(defaults.focus_sink.as_str()), "focus"),
+        ] {
+            if let Some(name) = name {
+                let id = sinks.pin(&default_server, name, Some(role));
+                // The focus sink exists only while a session uses it: listed, not pinned, until then.
+                if role == "focus" {
+                    if let Some(port) = sinks.map.values_mut().find(|p| p.id == id) {
+                        port.pinned = port.roles.len() > 1;
+                    }
+                }
+            }
+        }
+    }
+    let voice_server = defaults
+        .source_server
+        .clone()
+        .unwrap_or_else(|| default_server.clone());
+    let mut aliases = vec![];
+    for (name, values) in &defaults.aliases {
+        let server = values
+            .get("server")
+            .cloned()
+            .unwrap_or(voice_server.clone());
+        let role = format!("call:{name}");
+        let source = values
+            .get("source")
+            .or_else(|| values.get("device"))
+            .filter(|_| !server.is_empty())
+            .map(|source| sources.pin(&server, source, Some(&role)));
+        let sink = values
+            .get("sink")
+            .filter(|_| !default_server.is_empty())
+            .map(|sink| sinks.pin(&default_server, sink, Some(&role)));
+        aliases.push(Alias {
+            name: name.clone(),
+            source,
+            sink,
+        });
+    }
+    if let Some(source) = &defaults.source {
+        if !voice_server.is_empty() {
+            sources.pin(&voice_server, source, Some("stt"));
+        }
+    }
+    // The microphone a call without a source of its own records from.
+    for (server, name) in &default_source {
+        if let Some(port) = sources.map.get_mut(&(server.clone(), name.clone())) {
+            port.pinned = true;
+        }
+    }
+
+    // Agents: working, recently active, on a call, or with a stream open.
+    let window_ms = config.window_minutes.saturating_mul(60_000);
+    let open = OpenStreams::of(pulse.iter().filter_map(|(_, view)| view.as_ref().ok()));
+    let mut agents: Vec<Agent> = vec![];
+    let mut labels: Vec<(usize, Vec<String>)> = vec![];
+    for node in nodes {
+        for session in &node.sessions {
+            let names = session_labels(
+                &session.id,
+                &[
+                    session.call.as_ref().and_then(|c| c.label.as_deref()),
+                    session.name.as_deref(),
+                    Some(session.title.as_str()),
+                ],
+            );
+            let key = format!("{}/{}", node.host, session.id);
+            let live = session.working
+                || session.call.is_some()
+                || now_ms.saturating_sub(session.active_at_ms) <= window_ms
+                || open.has(&names, &node.host)
+                || roster.keys.contains(&key);
+            if !live {
+                continue;
+            }
+            let saved = session.saved.clone().unwrap_or_default();
+            let report = reports.get(&key).filter(|r| {
+                r.fingerprint
+                    .as_deref()
+                    .is_none_or(|f| f == session.fingerprint)
+            });
+            let (assume_tts, assume_narrate) = defaults.assumed(config, &session.profile);
+            let server = saved.server.clone().unwrap_or(default_server.clone());
+            let call = session.call.as_ref();
+            // A live call's own output carries all the session's speech, and
+            // `tts=on` (the default with a sink) speaks even with /tts off.
+            let call_sink = call
+                .and_then(|c| c.sink.as_deref())
+                .filter(|_| !server.is_empty())
+                .map(|sink| sinks.pin(&server, sink, None));
+            let call_speaks = call.is_some_and(|c| c.speaks.unwrap_or(c.sink.is_some()));
+            let mut channel = |on: Option<bool>,
+                               sink: Option<String>,
+                               reported: Option<(bool, Option<String>)>,
+                               assumed: bool,
+                               fallback: Option<&String>,
+                               forced: bool| {
+                let (on, sink, basis) = match reported {
+                    Some((on, reported_sink)) => (on, reported_sink.or(sink), "reported"),
+                    None => match on {
+                        Some(on) => (on, sink, "set"),
+                        None => (assumed, sink, "assumed"),
+                    },
+                };
+                let sink = if saved.focus && basis != "reported" {
+                    Some(defaults.focus_sink.clone())
+                } else {
+                    sink.or_else(|| fallback.cloned())
+                };
+                let port = match &call_sink {
+                    Some(port) => Some(port.clone()),
+                    None => sink
+                        .filter(|_| !server.is_empty())
+                        .map(|sink| sinks.pin(&server, &sink, None)),
+                };
+                Channel {
+                    on: on || forced,
+                    port,
+                    basis: if call_sink.is_some() || (forced && !on) {
+                        "call"
+                    } else {
+                        basis
+                    }
+                    .into(),
+                    live: false,
+                    muted: false,
+                }
+            };
+            let tts = channel(
+                saved.tts_on,
+                saved.tts_sink.clone(),
+                report.and_then(|r| r.tts.clone()),
+                assume_tts,
+                defaults.tts_sink.as_ref(),
+                call_speaks,
+            );
+            // Narration's own sink, else where /tts plays.
+            let tts_sink = saved.tts_sink.clone().or(defaults.tts_sink.clone());
+            let narrate_fallback = defaults.narrate_sink.clone().or(tts_sink.clone());
+            let narrate = channel(
+                saved.narrate_on,
+                match &saved.narrate_sink {
+                    Some(Some(sink)) => Some(sink.clone()),
+                    Some(None) => tts_sink.clone(),
+                    None => None,
+                },
+                report.and_then(|r| r.narrate.clone()).map(|(on, sink)| {
+                    (
+                        on,
+                        match sink {
+                            Some(Some(sink)) => Some(sink),
+                            Some(None) => tts_sink.clone(),
+                            None => None,
+                        },
+                    )
+                }),
+                assume_narrate,
+                narrate_fallback.as_ref(),
+                false,
+            );
+            let call = call.map(|c| {
+                let server = c.server.clone().unwrap_or(voice_server.clone());
+                let source = c
+                    .source
+                    .clone()
+                    .or_else(|| default_source.get(&sources.server(&server)).cloned())
+                    .filter(|_| !server.is_empty())
+                    .map(|source| sources.pin(&server, &source, None));
+                Call {
+                    kind: c.kind.clone(),
+                    mode: c.mode.clone(),
+                    phase: c.phase.clone(),
+                    muted: c.muted,
+                    talking: c.talking,
+                    started_at_ms: c.started_at_ms,
+                    sent: c.sent,
+                    alias: c.alias.clone(),
+                    source,
+                    sink: call_sink.clone(),
+                    error: c.error.clone(),
+                    live: false,
+                }
+            });
+            labels.push((agents.len(), names));
+            agents.push(Agent {
+                key,
+                host: node.host.clone(),
+                session_id: session.id.clone(),
+                title: if session.title.is_empty() {
+                    id_label(&session.id)
+                } else {
+                    session.title.clone()
+                },
+                profile: session.profile.clone(),
+                cwd: session.cwd.clone(),
+                working: session.working,
+                active_at_ms: session.active_at_ms,
+                tts,
+                narrate,
+                focus: saved.focus,
+                solo: saved.solo,
+                call,
+                ..Agent::default()
+            });
+        }
+    }
+
+    // Live streams: whose they are, by label. When several sessions share one
+    // (a title, or the short id of a node's managed agents): the stream's own
+    // node, then the one that has this kind on.
+    let owner = |agents: &[Agent], kind: &str, label: &str, host: Option<&str>| -> Option<usize> {
+        let mut found: Vec<usize> = labels
+            .iter()
+            .filter(|(_, names)| names.iter().any(|n| n == label))
+            .map(|(index, _)| *index)
+            .collect();
+        if let Some(host) = host {
+            let here = |index: &usize| on_node(host, &agents[*index].host);
+            if found.iter().any(here) {
+                found.retain(here);
+            }
+        }
+        let on = |index: &&usize| match kind {
+            "tts" | "choices" => agents[**index].tts.on,
+            "narrate" => agents[**index].narrate.on,
+            _ => agents[**index].call.is_some(),
+        };
+        found.iter().find(on).or(found.first()).copied()
+    };
+    for (server, port_name, stream) in &playing {
+        let agent = stream_kind(&stream.name).and_then(|(kind, label)| {
+            Some((kind, owner(&agents, kind, label, stream.host.as_deref())?))
+        });
+        let port = sinks.touch(server, port_name);
+        match agent {
+            Some((kind, index)) => {
+                port.live += 1;
+                port.pinned = true;
+                let id = port.id.clone();
+                let agent = &mut agents[index];
+                let channel = match kind {
+                    "tts" => Some(&mut agent.tts),
+                    "narrate" => Some(&mut agent.narrate),
+                    _ => None,
+                };
+                if let Some(channel) = channel {
+                    channel.live = true;
+                    channel.muted = stream.muted;
+                    // Nothing says where it is set to play: where it plays now does.
+                    if channel.basis == "assumed" {
+                        channel.port = Some(id);
+                    }
+                }
+            }
+            None => {
+                if port.others.len() < 12 && !port.others.contains(&stream.name) {
+                    port.others.push(stream.name.clone());
+                }
+            }
+        }
+    }
+    for (server, port_name, stream) in &recording {
+        let agent = stream_kind(&stream.name)
+            .filter(|(kind, _)| matches!(*kind, "call" | "stt" | "ptt"))
+            .and_then(|(kind, label)| owner(&agents, kind, label, stream.host.as_deref()));
+        let port = sources.touch(server, port_name);
+        match agent {
+            Some(index) => {
+                port.live += 1;
+                port.pinned = true;
+                let id = port.id.clone();
+                if let Some(call) = &mut agents[index].call {
+                    call.live = true;
+                    call.source = Some(id);
+                }
+            }
+            None => {
+                if port.others.len() < 12 && !port.others.contains(&stream.name) {
+                    port.others.push(stream.name.clone());
+                }
+            }
+        }
+    }
+
+    // Routes per port; ports of servers that were read and lack them are missing.
+    let count = |ports: &mut Ports, id: &Option<String>| {
+        if let Some(port) = id
+            .as_ref()
+            .and_then(|id| ports.map.values_mut().find(|p| &p.id == id))
+        {
+            port.routes += 1;
+        }
+    };
+    for agent in &agents {
+        if agent.tts.on {
+            count(&mut sinks, &agent.tts.port);
+        }
+        if agent.narrate.on {
+            count(&mut sinks, &agent.narrate.port);
+        }
+        if let Some(call) = &agent.call {
+            count(&mut sources, &call.source);
+        }
+    }
+    for ports in [&mut sinks, &mut sources] {
+        for ((server, _), port) in ports.map.iter_mut() {
+            if port.state == "unknown" && read_ok.contains(server) {
+                port.state = "missing".into();
+            }
+        }
+    }
+    // Monitors are every sink's tap, not microphones: listed only when used.
+    sources
+        .map
+        .retain(|(_, name), port| port.pinned || !name.ends_with(".monitor"));
+
+    // The roster: its order, then the newcomers.
+    let pinned_now = roster.keys.is_empty();
+    let on_roster: HashSet<&String> = roster.keys.iter().collect();
+    let mut newcomers: Vec<&Agent> = agents
+        .iter()
+        .filter(|a| !on_roster.contains(&a.key))
+        .collect();
+    newcomers.sort_by(|a, b| {
+        (b.call.is_some(), b.working, b.active_at_ms, &a.key).cmp(&(
+            a.call.is_some(),
+            a.working,
+            a.active_at_ms,
+            &b.key,
+        ))
+    });
+    roster.keys.extend(newcomers.iter().map(|a| a.key.clone()));
+    if pinned_now {
+        roster.pinned_ms = now_ms;
+        roster.pinned = roster.keys.len();
+    }
+    if roster.keys.len() > MAX_ROSTER {
+        // Full: the gone make room first, from the front.
+        let live: HashSet<&String> = agents.iter().map(|a| &a.key).collect();
+        let mut excess = roster.keys.len() - MAX_ROSTER;
+        let mut dropped_pinned = 0;
+        let pinned = roster.pinned;
+        let mut index = 0;
+        roster.keys.retain(|key| {
+            let drop = excess > 0 && !live.contains(key);
+            if drop {
+                excess -= 1;
+                if index < pinned {
+                    dropped_pinned += 1;
+                }
+            }
+            index += 1;
+            !drop
+        });
+        roster.pinned -= dropped_pinned;
+        roster.keys.truncate(MAX_ROSTER);
+    }
+    for agent in &agents {
+        if roster.titles.get(&agent.key) != Some(&agent.title) {
+            roster.titles.insert(agent.key.clone(), agent.title.clone());
+        }
+    }
+    let kept: HashSet<&String> = roster.keys.iter().collect();
+    roster.titles.retain(|key, _| kept.contains(key));
+    let mut by_key: HashMap<String, Agent> =
+        agents.into_iter().map(|a| (a.key.clone(), a)).collect();
+    let mut ordered = vec![];
+    for (index, key) in roster.keys.iter().enumerate() {
+        let mut agent = by_key.remove(key).unwrap_or_else(|| {
+            let (host, session_id) = key.split_once('/').unwrap_or((key, ""));
+            Agent {
+                key: key.clone(),
+                host: host.to_owned(),
+                session_id: session_id.to_owned(),
+                title: roster
+                    .titles
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| id_label(session_id)),
+                gone: true,
+                ..Agent::default()
+            }
+        });
+        agent.slot = index + 1;
+        agent.fresh = index >= roster.pinned;
+        ordered.push(agent);
+    }
+
+    let routed = ordered
+        .iter()
+        .filter(|a| !a.gone && (a.tts.on || a.narrate.on || a.call.is_some()))
+        .count();
+    let calls = ordered.iter().filter(|a| a.call.is_some()).count();
+    Switchboard {
+        observed_at: paratenic::now_rfc3339(),
+        observed_ms: now_ms,
+        window_minutes: config.window_minutes,
+        servers,
+        sinks: sinks.finish(),
+        sources: sources.finish(),
+        agents: ordered,
+        aliases,
+        nodes: nodes
+            .iter()
+            .map(|n| NodeStatus {
+                host: n.host.clone(),
+                state: n.state.clone(),
+                error: n.error.clone(),
+                sessions: n.sessions.len(),
+            })
+            .collect(),
+        roster_pinned_ms: roster.pinned_ms,
+        routed,
+        calls,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Commands.
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SendInput {
+    /// Agents to address: `HOST/SESSION` keys (as the board lists them).
+    pub agents: Vec<String>,
+    /// `tts`, `narrate`, `call`, `stt` or `ptt`.
+    pub command: String,
+    /// The command's arguments as typed after it: `off`, `sink=vsink_focus`,
+    /// `bt`, `hangup`, `mute`.
+    pub args: String,
+    /// Starting voice input: first end every other listed agent's voice input
+    /// on `source` (any microphone when unset), so one agent listens at a time.
+    pub exclusive: bool,
+    /// The microphone ([`Port::id`]) `exclusive` clears.
+    pub source: Option<String>,
+    /// Required: this changes what agents on other machines say and hear.
+    pub confirmed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Receipt {
+    pub agent: String,
+    /// The command as sent: `/tts off`.
+    pub text: String,
+    pub ok: bool,
+    /// What the session answered.
+    pub notices: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct SendReceipt {
+    pub receipts: Vec<Receipt>,
+    pub sent: usize,
+    pub failed: usize,
+}
+
+/// `/COMMAND ARGS`, when the command is one the switchboard sends and its
+/// arguments are one printable line.
+pub fn command_text(command: &str, args: &str) -> Result<String> {
+    if !COMMANDS.contains(&command) {
+        return Err(Error::Invalid(format!(
+            "command must be one of {}",
+            COMMANDS.join(", ")
+        )));
+    }
+    let args = args.trim();
+    if args.chars().count() > MAX_ARGS || args.chars().any(char::is_control) {
+        return Err(Error::Invalid(format!(
+            "arguments must be one line of at most {MAX_ARGS} characters"
+        )));
+    }
+    Ok(if args.is_empty() {
+        format!("/{command}")
+    } else {
+        format!("/{command} {args}")
+    })
+}
+
+/// `HOST/SESSION` → its parts.
+pub fn agent_key(key: &str) -> Result<(&str, &str)> {
+    key.split_once('/')
+        .filter(|(host, session)| {
+            !host.is_empty()
+                && !session.is_empty()
+                && key.len() <= 512
+                && !key.chars().any(char::is_control)
+        })
+        .ok_or_else(|| Error::Invalid(format!("agent must be HOST/SESSION: {key:?}")))
+}
+
+/// What ends a call's kind of voice input.
+fn hangup(kind: &str) -> &'static str {
+    match kind {
+        "stt" => "/stt off",
+        "ptt" => "/ptt off",
+        _ => "/call hangup",
+    }
+}
+
+/// The commands a send comes to, in order: for an exclusive start, the other
+/// agents' voice input on that microphone ends first.
+pub fn plan(input: &SendInput, board: Option<&Switchboard>) -> Result<Vec<(String, String)>> {
+    if input.agents.is_empty() || input.agents.len() > MAX_TARGETS {
+        return Err(Error::Invalid(format!("address 1–{MAX_TARGETS} agents")));
+    }
+    let text = command_text(&input.command, &input.args)?;
+    for key in &input.agents {
+        agent_key(key)?;
+    }
+    let mut out = vec![];
+    if input.exclusive && matches!(input.command.as_str(), "call" | "stt" | "ptt") {
+        let targets: HashSet<&String> = input.agents.iter().collect();
+        for agent in board.into_iter().flat_map(|b| &b.agents) {
+            let Some(call) = &agent.call else { continue };
+            if targets.contains(&agent.key)
+                || input
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| call.source.as_ref() != Some(source))
+            {
+                continue;
+            }
+            out.push((agent.key.clone(), hangup(&call.kind).to_owned()));
+        }
+    }
+    out.extend(input.agents.iter().map(|key| (key.clone(), text.clone())));
+    Ok(out)
+}
+
+fn failed(command: &str, notices: &[String]) -> bool {
+    notices.iter().any(|notice| {
+        COMMANDS
+            .iter()
+            .any(|name| notice.starts_with(&format!("/{name}:")))
+            || notice.starts_with(&format!("/{command} failed"))
+    })
+}
+
+fn request_id() -> String {
+    format!("ag-switchboard-{}", uuid::Uuid::new_v4().simple())
+}
+
+/// One command for one session: the agent's key, its session id, the text.
+struct Order {
+    agent: String,
+    session: String,
+    text: String,
+}
+impl Order {
+    fn failed(&self, error: String) -> Receipt {
+        Receipt {
+            agent: self.agent.clone(),
+            text: self.text.clone(),
+            ok: false,
+            notices: vec![],
+            error: Some(error),
+        }
+    }
+}
+
+/// Submit commands to one node's sessions, in order, on one connection.
+async fn send_node(endpoint: &Endpoint, commands: &[Order]) -> Vec<Receipt> {
+    let mut receipts = vec![];
+    let mut chord = match Chord::connect(endpoint).await {
+        Ok(chord) => chord,
+        Err(error) => {
+            return commands
+                .iter()
+                .map(|order| order.failed(error.to_string()))
+                .collect();
+        }
+    };
+    for order in commands {
+        let Order {
+            agent,
+            session,
+            text,
+        } = order;
+        let params = json!({ "sessionId": session, "requestId": request_id(), "content": text });
+        let receipt = match chord.call("conversation.submit", params).await {
+            Ok(result) => {
+                let notices: Vec<String> = result
+                    .get("notices")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(|n| crate::terminal_text(n).chars().take(2000).collect())
+                    .collect();
+                // A module command answers `{command, status, notices}`; anything
+                // else was taken as a prompt: the node's agent-utils lacks it.
+                let ran = result.get("command").and_then(Value::as_str).is_some();
+                let command = text.trim_start_matches('/').split(' ').next().unwrap_or("");
+                Receipt {
+                    agent: agent.clone(),
+                    text: text.clone(),
+                    ok: ran && !failed(command, &notices),
+                    error: (!ran).then(|| {
+                        format!("{} is not a command there: it was sent as a message", text)
+                    }),
+                    notices,
+                }
+            }
+            Err(error) => order.failed(error.to_string()),
+        };
+        receipts.push(receipt);
+    }
+    chord.close().await;
+    receipts
+}
+
+// ---------------------------------------------------------------------------
+// The board: connections, what was last read, reports and the roster.
+
+struct NodeLink {
+    chord: Option<Chord>,
+    /// Not tried again before this (after a failure).
+    retry_ms: u64,
+    reads: u64,
+    /// Re-read saved speech settings at the next read (a command was sent).
+    dirty: bool,
+    /// Session id → its saved settings and their fingerprint, as last read.
+    speech: HashMap<String, (Option<Saved>, String)>,
+    last: NodeRead,
+}
+
+pub struct Board {
+    config: Config,
+    targets: Vec<(Host, Option<Endpoint>)>,
+    defaults: Defaults,
+    links: tokio::sync::Mutex<HashMap<String, NodeLink>>,
+    canon: tokio::sync::Mutex<HashMap<String, String>>,
+    reports: Mutex<HashMap<String, Reported>>,
+    roster: Mutex<Roster>,
+    latest: Mutex<Option<Arc<Switchboard>>>,
+    roster_path: Option<PathBuf>,
+}
+
+fn guard<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Where the roster is kept between runs, shared by the CLI and the dash:
+/// ag's state (`$AG_STATE_DIR`, else `~/.local/state/ag`).
+pub fn roster_path() -> PathBuf {
+    paratenic::state_root().join("switchboard-roster.json")
+}
+
+fn load_roster(path: &std::path::Path) -> Roster {
+    std::fs::metadata(path)
+        .ok()
+        .filter(|meta| meta.len() <= 1024 * 1024)
+        .and_then(|_| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice::<Roster>(&bytes).ok())
+        .map(|mut roster| {
+            roster.keys.retain(|key| agent_key(key).is_ok());
+            roster.keys.truncate(MAX_ROSTER);
+            roster.pinned = roster.pinned.min(roster.keys.len());
+            let kept: HashSet<&String> = roster.keys.iter().collect();
+            roster
+                .titles
+                .retain(|key, title| kept.contains(key) && title.len() <= 512);
+            roster
+        })
+        .unwrap_or_default()
+}
+
+fn save_roster(path: &std::path::Path, roster: &Roster) -> Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = path.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
+    {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)?;
+        file.write_all(&serde_json::to_vec(roster).map_err(|e| Error::Invalid(e.to_string()))?)?;
+    }
+    std::fs::rename(&temp, path)?;
+    Ok(())
+}
+
+fn row_text(row: &Value, key: &str) -> String {
+    row.get(key)
+        .and_then(Value::as_str)
+        .map(|s| crate::terminal_text(s).chars().take(240).collect())
+        .unwrap_or_default()
+}
+
+fn document_params(session: &str, kind: &str, key: Option<&str>) -> Value {
+    let mut params =
+        json!({ "sessionId": session, "kind": kind, "version": 1, "scope": "session" });
+    if let Some(key) = key {
+        params["key"] = json!(key);
+    }
+    params
+}
+
+/// One node's live sessions with their speech settings and voice documents.
+async fn read_link(
+    link: &mut NodeLink,
+    endpoint: &Endpoint,
+    window_ms: u64,
+    now_ms: u64,
+    open: &OpenStreams,
+    keep: &HashSet<String>,
+) -> Result<Vec<SessionRead>> {
+    if link.chord.is_none() {
+        link.chord = Some(Chord::connect(endpoint).await?);
+    }
+    let chord = link.chord.as_mut().expect("connected");
+    let page = chord
+        .call("sessions.list", json!({ "limit": LIST_LIMIT }))
+        .await?;
+    let age = |row: &Value| now_ms.saturating_sub(number(row.get("activeAt")));
+    let working = |row: &Value| row.get("liveWork").and_then(Value::as_bool) == Some(true);
+    link.reads += 1;
+    let sweep = link.dirty || link.reads % SPEECH_EVERY == 1;
+    let all_speech = sweep;
+    link.dirty = false;
+    // Whoever is live by the catalogue, the roster, an open stream or a call
+    // last seen is asked for its voice document at every read; the idle rest
+    // (a call may have started in one) at every sweep.
+    let node = link.last.host.clone();
+    let on_call: HashSet<&str> = link
+        .last
+        .sessions
+        .iter()
+        .filter(|s| s.call.is_some())
+        .map(|s| s.id.as_str())
+        .collect();
+    let hot = |row: &Value| {
+        let id = row["id"].as_str().unwrap_or_default();
+        working(row)
+            || age(row) <= window_ms
+            || keep.contains(id)
+            || on_call.contains(id)
+            || open.has(
+                &session_labels(
+                    id,
+                    &[
+                        row.get("name").and_then(Value::as_str),
+                        row.get("title").and_then(Value::as_str),
+                    ],
+                ),
+                &node,
+            )
+    };
+    let rows: Vec<&Value> = page
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("isArchived").and_then(Value::as_bool) != Some(true))
+        .filter(|row| row.get("id").and_then(Value::as_str).is_some())
+        .filter(|row| hot(row) || (sweep && age(row) <= VOICE_WINDOW_MS))
+        .take(MAX_SESSIONS)
+        .collect();
+    let voices = chord
+        .batch(
+            rows.iter()
+                .map(|row| {
+                    (
+                        "session.document",
+                        document_params(row["id"].as_str().unwrap_or_default(), VOICE_KIND, None),
+                    )
+                })
+                .collect(),
+        )
+        .await?;
+    let mut sessions = vec![];
+    for (row, voice) in rows.iter().zip(voices) {
+        let id = row["id"].as_str().unwrap_or_default().to_owned();
+        let call = voice
+            .ok()
+            .as_ref()
+            .and_then(|doc| doc.get("value"))
+            .and_then(voice_call);
+        let name = row
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned);
+        let title = row_text(row, "title");
+        let labels = session_labels(
+            &id,
+            &[
+                call.as_ref().and_then(|c| c.label.as_deref()),
+                name.as_deref(),
+                Some(title.as_str()),
+            ],
+        );
+        if !(call.is_some() || hot(row) || open.has(&labels, &node)) {
+            continue;
+        }
+        sessions.push(SessionRead {
+            title,
+            name,
+            profile: row_text(row, "profile"),
+            cwd: row_text(row, "cwd"),
+            working: working(row),
+            active_at_ms: number(row.get("activeAt")),
+            saved: None,
+            call,
+            fingerprint: String::new(),
+            id,
+        });
+    }
+    // Saved speech settings of the live ones: when due, and for newcomers.
+    let wanted: Vec<String> = sessions
+        .iter()
+        .filter(|s| all_speech || !link.speech.contains_key(&s.id))
+        .map(|s| s.id.clone())
+        .collect();
+    if !wanted.is_empty() {
+        let states = chord
+            .batch(
+                wanted
+                    .iter()
+                    .map(|id| {
+                        (
+                            "session.document",
+                            document_params(id, STATE_KIND, Some("tts")),
+                        )
+                    })
+                    .collect(),
+            )
+            .await?;
+        for (id, state) in wanted.into_iter().zip(states) {
+            // Unreadable: nothing saved, as far as can be told.
+            let value = state
+                .ok()
+                .and_then(|doc| doc.get("value").cloned())
+                .unwrap_or(Value::Null);
+            let settings = value
+                .get("values")
+                .and_then(|v| v.get("settings"))
+                .map(Value::to_string)
+                .unwrap_or_default();
+            link.speech.insert(id, (saved_speech(&value), settings));
+        }
+    }
+    for session in &mut sessions {
+        if let Some((saved, fingerprint)) = link.speech.get(&session.id) {
+            session.saved = saved.clone();
+            session.fingerprint = fingerprint.clone();
+        }
+    }
+    let live: HashSet<&String> = sessions.iter().map(|s| &s.id).collect();
+    link.speech.retain(|id, _| live.contains(id));
+    Ok(sessions)
+}
+
+impl Board {
+    /// A board over these nodes' pi-daemons, with the roster kept at `roster_path`.
+    pub fn new(
+        config: Config,
+        targets: Vec<(Host, Option<Endpoint>)>,
+        roster_path: Option<PathBuf>,
+    ) -> Self {
+        let defaults = Defaults::load(&config);
+        let roster = roster_path.as_deref().map(load_roster).unwrap_or_default();
+        Self {
+            config,
+            targets,
+            defaults,
+            links: tokio::sync::Mutex::new(HashMap::new()),
+            canon: tokio::sync::Mutex::new(HashMap::new()),
+            reports: Mutex::new(HashMap::new()),
+            roster: Mutex::new(roster),
+            latest: Mutex::new(None),
+            roster_path,
+        }
+    }
+
+    /// The board as last read.
+    pub fn latest(&self) -> Option<Arc<Switchboard>> {
+        guard(&self.latest).clone()
+    }
+
+    fn endpoint(&self, host: &str) -> Option<&Endpoint> {
+        self.targets
+            .iter()
+            .find(|(h, _)| h.name == host)
+            .and_then(|(_, endpoint)| endpoint.as_ref())
+    }
+
+    /// A server spelling's resolved form: names of one address are one server.
+    async fn canonical(&self, servers: &[String]) -> HashMap<String, String> {
+        let mut canon = self.canon.lock().await;
+        for server in servers {
+            let form = server_form(server);
+            if canon.contains_key(&form) || form.is_empty() || form.starts_with('/') {
+                continue;
+            }
+            let resolved = tokio::time::timeout(
+                Duration::from_secs(2),
+                tokio::net::lookup_host(form.clone()),
+            )
+            .await
+            .ok()
+            .and_then(|found| found.ok())
+            .and_then(|mut addrs| addrs.next())
+            .map(|addr| addr.to_string())
+            .unwrap_or_else(|| form.clone());
+            canon.insert(form, resolved);
+        }
+        canon.clone()
+    }
+
+    async fn read_servers(
+        &self,
+        servers: &[String],
+        seen: &mut HashSet<String>,
+    ) -> (
+        HashMap<String, String>,
+        Vec<(String, std::result::Result<PulseView, String>)>,
+    ) {
+        let pactl = &self.config.switchboard.pactl;
+        let canon = self.canonical(servers).await;
+        let mut distinct = vec![];
+        for server in servers {
+            let form = server_form(server);
+            if seen.len() < MAX_SERVERS
+                && seen.insert(canon.get(&form).cloned().unwrap_or(form.clone()))
+            {
+                distinct.push(form);
+            }
+        }
+        let views = futures_util::future::join_all(distinct.into_iter().map(|server| async move {
+            let view = if pactl.is_empty() {
+                Err(String::new())
+            } else {
+                read_pulse(pactl, &server).await.map_err(|e| e.to_string())
+            };
+            (server, view)
+        }))
+        .await;
+        (canon, views)
+    }
+
+    /// Read every Pulse server and node, and assemble the board.
+    pub async fn refresh(&self) -> Arc<Switchboard> {
+        let now_ms = crate::doctor::now_ms();
+        let sb = &self.config.switchboard;
+        let window_ms = sb.window_minutes.saturating_mul(60_000);
+
+        // The Pulse servers settings name, first: an open stream makes its
+        // session live however long it has been idle.
+        let mut servers: Vec<String> = vec![];
+        let add = |servers: &mut Vec<String>, server: Option<&String>| {
+            if let Some(server) = server.filter(|s| !s.trim().is_empty()) {
+                if !servers.contains(server) {
+                    servers.push(server.clone());
+                }
+            }
+        };
+        add(&mut servers, self.defaults.server.as_ref());
+        add(&mut servers, self.defaults.source_server.as_ref());
+        for values in self.defaults.aliases.values() {
+            add(&mut servers, values.get("server"));
+        }
+        let mut seen = HashSet::new();
+        let (_, mut pulse) = self.read_servers(&servers, &mut seen).await;
+        let open = OpenStreams::of(pulse.iter().filter_map(|(_, view)| view.as_ref().ok()));
+
+        let mut links = self.links.lock().await;
+        for (host, _) in &self.targets {
+            links.entry(host.name.clone()).or_insert_with(|| NodeLink {
+                chord: None,
+                retry_ms: 0,
+                reads: 0,
+                dirty: false,
+                speech: HashMap::new(),
+                last: NodeRead {
+                    host: host.name.clone(),
+                    state: "none".into(),
+                    ..NodeRead::default()
+                },
+            });
+        }
+        let open = &open;
+        // Sessions on the roster are read however long they have idled.
+        let mut on_roster: HashMap<String, HashSet<String>> = HashMap::new();
+        for key in &guard(&self.roster).keys {
+            if let Some((host, session)) = key.split_once('/') {
+                on_roster
+                    .entry(host.to_owned())
+                    .or_default()
+                    .insert(session.to_owned());
+            }
+        }
+        let nobody = HashSet::new();
+        let (on_roster, nobody) = (&on_roster, &nobody);
+        let reads = links.iter_mut().map(|(name, link)| {
+            let endpoint = self.endpoint(name).cloned();
+            let keep = on_roster.get(name).unwrap_or(nobody);
+            async move {
+                let Some(endpoint) = endpoint else {
+                    link.last.state = "none".into();
+                    return;
+                };
+                if link.chord.is_none() && now_ms < link.retry_ms {
+                    return;
+                }
+                let budget = if link.retry_ms > 0 && link.chord.is_none() {
+                    RETRY_TIMEOUT
+                } else {
+                    NODE_TIMEOUT
+                };
+                let read = tokio::time::timeout(
+                    budget,
+                    read_link(link, &endpoint, window_ms, now_ms, open, keep),
+                )
+                .await
+                .unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
+                match read {
+                    Ok(sessions) => {
+                        link.retry_ms = 0;
+                        link.last.state = "ok".into();
+                        link.last.error = None;
+                        link.last.sessions = sessions;
+                    }
+                    Err(error) => {
+                        // A broken connection is not reused; what was last read is not shown as live.
+                        link.chord = None;
+                        link.retry_ms = now_ms + RETRY_MS;
+                        link.last.sessions.clear();
+                        let message = error.to_string();
+                        match paratenic::offline_reason(&message) {
+                            Some(reason) => {
+                                link.last.state = "offline".into();
+                                link.last.error = Some(reason.into());
+                            }
+                            None => {
+                                link.last.state = "error".into();
+                                link.last.error = Some(message);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        futures_util::future::join_all(reads).await;
+        let mut nodes: Vec<NodeRead> = links.values().map(|link| link.last.clone()).collect();
+        drop(links);
+        nodes.sort_by(|a, b| a.host.cmp(&b.host));
+
+        // Servers only sessions name (their own server=, a call's).
+        for session in nodes.iter().flat_map(|n| &n.sessions) {
+            add(
+                &mut servers,
+                session.saved.as_ref().and_then(|s| s.server.as_ref()),
+            );
+            add(
+                &mut servers,
+                session.call.as_ref().and_then(|c| c.server.as_ref()),
+            );
+        }
+        let (canon, more) = self.read_servers(&servers, &mut seen).await;
+        pulse.extend(more);
+
+        let board = {
+            let mut reports = guard(&self.reports);
+            // A report stands with the settings first read after it.
+            for node in &nodes {
+                for session in &node.sessions {
+                    let key = format!("{}/{}", node.host, session.id);
+                    if let Some(report) = reports.get_mut(&key) {
+                        match &report.fingerprint {
+                            None => report.fingerprint = Some(session.fingerprint.clone()),
+                            Some(f) if *f != session.fingerprint => {
+                                reports.remove(&key);
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+            let mut roster = guard(&self.roster);
+            let before = roster.clone();
+            let board = assemble(
+                &Inputs {
+                    config: sb,
+                    defaults: &self.defaults,
+                    nodes: &nodes,
+                    pulse: &pulse,
+                    canon: &canon,
+                    reports: &reports,
+                    now_ms,
+                },
+                &mut roster,
+            );
+            if *roster != before {
+                if let Some(path) = &self.roster_path {
+                    let _ = save_roster(path, &roster);
+                }
+            }
+            Arc::new(board)
+        };
+        *guard(&self.latest) = Some(board.clone());
+        board
+    }
+
+    /// Pin the roster to the agents live now: working and most recent first.
+    pub fn repin(&self) {
+        let mut roster = guard(&self.roster);
+        *roster = Roster::default();
+        if let Some(path) = &self.roster_path {
+            let _ = save_roster(path, &roster);
+        }
+    }
+
+    async fn run(&self, commands: Vec<(String, String)>) -> Vec<Receipt> {
+        // Per node, in order; nodes at once.
+        let mut by_node: Vec<(String, Vec<Order>)> = vec![];
+        for (agent, text) in commands {
+            let (host, session) = agent.split_once('/').unwrap_or((&agent, ""));
+            let entry = match by_node.iter_mut().find(|(name, _)| name == host) {
+                Some(entry) => entry,
+                None => {
+                    by_node.push((host.to_owned(), vec![]));
+                    by_node.last_mut().expect("pushed")
+                }
+            };
+            entry.1.push(Order {
+                session: session.to_owned(),
+                agent: agent.clone(),
+                text,
+            });
+        }
+        let sent = by_node.iter().map(|(host, commands)| async move {
+            match self.endpoint(host) {
+                Some(endpoint) => send_node(endpoint, commands).await,
+                None => commands
+                    .iter()
+                    .map(|order| order.failed(format!("no pi-daemon is configured for {host}")))
+                    .collect(),
+            }
+        });
+        let receipts: Vec<Receipt> = futures_util::future::join_all(sent)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        // What each session answered is its state now.
+        {
+            let mut reports = guard(&self.reports);
+            for receipt in receipts.iter().filter(|r| r.error.is_none()) {
+                let tts = receipt.notices.iter().find_map(|n| tts_status(n));
+                let narrate = receipt.notices.iter().find_map(|n| narrate_status(n));
+                if tts.is_none() && narrate.is_none() {
+                    continue;
+                }
+                let report = reports.entry(receipt.agent.clone()).or_default();
+                report.fingerprint = None;
+                if tts.is_some() {
+                    report.tts = tts;
+                }
+                if narrate.is_some() {
+                    report.narrate = narrate;
+                }
+            }
+        }
+        let mut links = self.links.lock().await;
+        for (host, _) in &by_node {
+            if let Some(link) = links.get_mut(host) {
+                link.dirty = true;
+            }
+        }
+        receipts
+    }
+
+    /// Send a command to agents (see [`plan`]).
+    pub async fn send(&self, input: &SendInput) -> Result<SendReceipt> {
+        if !input.confirmed {
+            return Err(Error::Invalid(
+                "confirmed=true is required: this changes what agents say and hear".into(),
+            ));
+        }
+        let commands = plan(input, self.latest().as_deref())?;
+        let receipts = self.run(commands).await;
+        let failed = receipts.iter().filter(|r| !r.ok).count();
+        Ok(SendReceipt {
+            sent: receipts.len() - failed,
+            failed,
+            receipts,
+        })
+    }
+
+    /// Ask agents their own `/tts status` and `/narrate status`: their routes
+    /// become `reported`. Each shows as a notice in that session's clients.
+    pub async fn probe(&self, agents: &[String]) -> Result<SendReceipt> {
+        if agents.is_empty() || agents.len() > MAX_TARGETS {
+            return Err(Error::Invalid(format!("address 1–{MAX_TARGETS} agents")));
+        }
+        let mut commands = vec![];
+        for key in agents {
+            agent_key(key)?;
+            commands.push((key.clone(), "/tts status".to_owned()));
+            commands.push((key.clone(), "/narrate status".to_owned()));
+        }
+        let receipts = self.run(commands).await;
+        let failed = receipts.iter().filter(|r| !r.ok).count();
+        Ok(SendReceipt {
+            sent: receipts.len() - failed,
+            failed,
+            receipts,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwitchboardInput {
+    #[serde(flatten)]
+    pub selection: crate::model::Selection,
+}
+
+/// A command for agents named as the operator would: see [`resolve`].
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwitchboardSendInput {
+    #[serde(flatten)]
+    pub selection: crate::model::Selection,
+    /// Agents: `HOST/SESSION`, `HOST/TITLE`, a title that only one agent has,
+    /// or a roster slot (`3` or `#3`).
+    pub agents: Vec<String>,
+    /// `tts`, `narrate`, `call`, `stt` or `ptt`.
+    pub command: String,
+    /// Its arguments: `off`, `sink=vsink_focus`, `bt`, `hangup`, `mute`.
+    pub args: String,
+    /// Starting voice input: first end the other agents' voice input on
+    /// `source` (any microphone when unset).
+    pub exclusive: bool,
+    /// The microphone `exclusive` clears: a source's id or name.
+    pub source: Option<String>,
+    /// Required: this changes what agents on other machines say and hear.
+    pub confirmed: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwitchboardProbeInput {
+    #[serde(flatten)]
+    pub selection: crate::model::Selection,
+    /// Agents, as for a send. Empty: every agent whose routes are assumed.
+    pub agents: Vec<String>,
+    /// Required: each probe shows as a notice in that session's clients.
+    pub confirmed: bool,
+}
+
+/// The agent a name means on this board: its key, a roster slot (`3`, `#3`),
+/// `HOST/TITLE`, or a title only one live agent has.
+pub fn resolve(board: &Switchboard, name: &str) -> Result<String> {
+    let name = name.trim();
+    if let Ok(slot) = name.trim_start_matches('#').parse::<usize>() {
+        return board
+            .agents
+            .iter()
+            .find(|a| a.slot == slot)
+            .map(|a| a.key.clone())
+            .ok_or_else(|| Error::Invalid(format!("no agent in slot {slot}")));
+    }
+    if board.agents.iter().any(|a| a.key == name) {
+        return Ok(name.to_owned());
+    }
+    let live = || board.agents.iter().filter(|a| !a.gone);
+    let found: Vec<&Agent> = match name.split_once('/') {
+        Some((host, title)) => live()
+            .filter(|a| a.host == host && (a.title == title || a.session_id.starts_with(title)))
+            .collect(),
+        None => live().filter(|a| a.title == name).collect(),
+    };
+    match found.as_slice() {
+        [agent] => Ok(agent.key.clone()),
+        [] => Err(Error::Invalid(format!("no live agent is named {name:?}"))),
+        many => Err(Error::Invalid(format!(
+            "{name:?} names {} agents: {}",
+            many.len(),
+            many.iter()
+                .map(|a| a.key.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    }
+}
+
+/// A microphone's id on this board from its id or its name.
+pub fn resolve_source(board: &Switchboard, name: &str) -> Result<String> {
+    board
+        .sources
+        .iter()
+        .find(|p| p.id == name)
+        .or_else(|| board.sources.iter().find(|p| p.name == name))
+        .map(|p| p.id.clone())
+        .ok_or_else(|| Error::Invalid(format!("no microphone is named {name:?}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn session(id: &str, title: &str, profile: &str) -> SessionRead {
+        SessionRead {
+            id: id.into(),
+            title: title.into(),
+            profile: profile.into(),
+            active_at_ms: NOW,
+            ..SessionRead::default()
+        }
+    }
+    fn defaults() -> Defaults {
+        Defaults::from_settings(&json!({"agentUtils": {
+            "tts": {"enabled": {"$boolCommand": "true"}, "server": "10.0.0.9:4713", "device": "vsink_agent_tts"},
+            "narrate": {"sink": "vsink_agent_narrate"},
+            "choice": {"sink": "vsink_agent_tts"},
+            "voice": {"aliases": {"bt": "source=source.bluetooth sink=vsink_agent_call pan=0"}},
+        }}))
+    }
+
+    #[test]
+    fn settings_statuses_and_documents_parse() {
+        let d = defaults();
+        assert_eq!(d.server.as_deref(), Some("10.0.0.9:4713"));
+        assert_eq!(d.tts_sink.as_deref(), Some("vsink_agent_tts"));
+        assert_eq!(d.narrate_sink.as_deref(), Some("vsink_agent_narrate"));
+        assert_eq!(d.focus_sink, "vsink_focus");
+        assert_eq!(d.tts_on, None, "a computed enabled is not read as a value");
+        assert_eq!(d.aliases["bt"]["source"], "source.bluetooth");
+        assert_eq!(d.aliases["bt"]["sink"], "vsink_agent_call");
+        assert_eq!(
+            parse_values("source='my mic' pan=0 loose"),
+            [
+                ("pan".to_owned(), "0".to_owned()),
+                ("source".to_owned(), "my mic".to_owned())
+            ]
+            .into()
+        );
+
+        let saved = saved_speech(&json!({"values": {"spoken": ["a"], "settings": {"version": 1,
+            "tts": {"enabled": false, "speech": {"sink": "vsink_focus", "server": "x:1"}, "routing": {"focus": true, "solo": false}},
+            "narrate": {"enabled": true, "sink": "tts"}}}}))
+        .unwrap();
+        assert_eq!(saved.tts_on, Some(false));
+        assert_eq!(saved.tts_sink.as_deref(), Some("vsink_focus"));
+        assert_eq!(saved.server.as_deref(), Some("x:1"));
+        assert!(saved.focus && !saved.solo);
+        assert_eq!(saved.narrate_sink, Some(None), "sink=tts: as /tts");
+        assert_eq!(saved_speech(&json!({"values": {"spoken": []}})), None);
+        assert_eq!(saved_speech(&Value::Null), None);
+
+        assert_eq!(
+            tts_status(
+                "tts:on · provider:azure · pan:-0.45 · output:pulse/vsink_agent_tts · choices:on · scope:session"
+            ),
+            Some((true, Some("vsink_agent_tts".into())))
+        );
+        assert_eq!(tts_status("tts:off · scope:session"), Some((false, None)));
+        assert_eq!(tts_status("/tts: unexpected argument 'x'"), None);
+        assert_eq!(
+            narrate_status(
+                "narrate:on · phases:before · sink:vsink_agent_narrate (settings) · scope:session"
+            ),
+            Some((true, Some(Some("vsink_agent_narrate".into()))))
+        );
+        assert_eq!(
+            narrate_status("narrate:off · sink:as /tts · scope:session"),
+            Some((false, Some(None)))
+        );
+
+        let call = voice_call(&json!({"settings": {"source": "source.phone"}, "call": {
+            "kind": "call", "mode": "vad", "phase": "on-air", "muted": false, "startedAt": 5, "sent": 3, "end": null,
+            "input": {"device": "source.bluetooth", "server": "sgu24:4713"},
+            "overlay": {"alias": "bt", "voice": {"source": "source.bluetooth"}, "output": {"sink": "vsink_agent_call", "pan": 0, "tts": true}}}}))
+        .unwrap();
+        assert_eq!(
+            (call.kind.as_str(), call.phase.as_str()),
+            ("call", "on-air")
+        );
+        assert_eq!(call.source.as_deref(), Some("source.bluetooth"));
+        assert_eq!(call.server.as_deref(), Some("sgu24:4713"));
+        assert_eq!(call.sink.as_deref(), Some("vsink_agent_call"));
+        assert_eq!(call.alias.as_deref(), Some("bt"));
+        let ending = voice_call(&json!({"settings": {"device": "mic"}, "call": {"kind": "stt", "mode": "ptt", "end": {"reason": "stopped"}}})).unwrap();
+        assert_eq!(
+            (ending.phase.as_str(), ending.source.as_deref()),
+            ("ending", Some("mic"))
+        );
+        assert_eq!(voice_call(&json!({"settings": {}, "call": null})), None);
+
+        assert_eq!(server_form("sgu24"), "sgu24:4713");
+        assert_eq!(server_form("tcp:10.0.0.9:4713"), "10.0.0.9:4713");
+    }
+
+    fn pulse() -> PulseView {
+        pulse_view(
+            &json!({
+                "sinks": [
+                    {"index": 18, "name": "vsink_agent_tts", "description": "Agent TTS", "state": "RUNNING"},
+                    {"index": 21, "name": "vsink_agent_narrate", "state": "IDLE"},
+                    {"index": 11, "name": "vsink_agent_call", "state": "SUSPENDED"},
+                    {"index": 5, "name": "vsink_music", "state": "RUNNING"},
+                ],
+                "sources": [
+                    {"index": 1, "name": "source.phone", "state": "RUNNING"},
+                    {"index": 33, "name": "source.bluetooth", "state": "SUSPENDED"},
+                    {"index": 8, "name": "vsink_music.monitor", "state": "IDLE"},
+                ],
+                "sink_inputs": [
+                    {"driver": "protocol-native.c", "sink": 18, "mute": true, "corked": false, "properties": {"application.name": "/tts:harbour", "application.process.host": "beta"}},
+                    {"driver": "protocol-native.c", "sink": 5, "properties": {"application.name": "/narrate:aaaa1111"}},
+                    {"driver": "protocol-native.c", "sink": 5, "properties": {"application.name": "spotify"}},
+                    {"driver": "module-loopback.c", "sink": 5, "properties": {"media.name": "loopback"}},
+                ],
+                "source_outputs": [
+                    {"driver": "protocol-native.c", "source": 33, "properties": {"application.name": "/call:harbour", "application.process.host": "beta.example"}},
+                    {"driver": "protocol-native.c", "source": 1, "properties": {"application.name": "recorder"}},
+                ],
+            }),
+            &json!({"default_sink_name": "vsink_music", "default_source_name": "source.phone"}),
+        )
+    }
+
+    fn board(
+        nodes: &[NodeRead],
+        reports: &HashMap<String, Reported>,
+        roster: &mut Roster,
+    ) -> Switchboard {
+        let config = SwitchboardConfig::default();
+        let d = defaults();
+        assemble(
+            &Inputs {
+                config: &config,
+                defaults: &d,
+                nodes,
+                pulse: &[("10.0.0.9:4713".into(), Ok(pulse()))],
+                canon: &HashMap::new(),
+                reports,
+                now_ms: NOW,
+            },
+            roster,
+        )
+    }
+
+    fn nodes() -> Vec<NodeRead> {
+        let mut harbour_a = session("chord-aaaa1111ffff", "harbour", "personal");
+        harbour_a.working = true;
+        let mut harbour_b = session("chord-bbbb2222", "harbour", "personal");
+        harbour_b.saved = Some(Saved {
+            tts_on: Some(true),
+            narrate_on: Some(false),
+            ..Saved::default()
+        });
+        harbour_b.call = Some(VoiceCall {
+            kind: "call".into(),
+            mode: "vad".into(),
+            phase: "listening".into(),
+            alias: Some("bt".into()),
+            source: Some("source.bluetooth".into()),
+            sink: Some("vsink_agent_call".into()),
+            ..VoiceCall::default()
+        });
+        let managed = session("alpha-caco-dev-0", "alpha-caco-dev-0", "cacophony");
+        let mut idle = session("chord-idle", "long idle", "personal");
+        idle.active_at_ms = 0;
+        let mut quiet = session("chord-quiet", "quiet one", "personal");
+        quiet.saved = Some(Saved {
+            tts_on: Some(false),
+            narrate_on: Some(true),
+            narrate_sink: Some(None),
+            tts_sink: Some("vsink_music".into()),
+            ..Saved::default()
+        });
+        quiet.active_at_ms = NOW - 1000;
+        vec![
+            NodeRead {
+                host: "alpha".into(),
+                state: "ok".into(),
+                error: None,
+                sessions: vec![harbour_a, managed, idle, quiet],
+            },
+            NodeRead {
+                host: "beta".into(),
+                state: "ok".into(),
+                error: None,
+                sessions: vec![harbour_b],
+            },
+        ]
+    }
+
+    #[test]
+    fn routes_follow_settings_defaults_calls_and_live_streams() {
+        let mut roster = Roster::default();
+        let b = board(&nodes(), &HashMap::new(), &mut roster);
+        let agent = |key: &str| b.agents.iter().find(|a| a.key == key).unwrap().clone();
+        let sink = |id: &str| b.sinks.iter().find(|p| p.id == id).unwrap().clone();
+        assert_eq!(b.agents.len(), 4, "the long idle session is not live");
+
+        // Never set anything: the fleet's defaults, assumed.
+        let a = agent("alpha/chord-aaaa1111ffff");
+        assert_eq!(
+            (a.tts.on, a.tts.basis.as_str(), a.tts.port.as_deref()),
+            (true, "assumed", Some("10.0.0.9:4713/vsink_agent_tts"))
+        );
+        // Its narration stream is open on another sink: where it really plays.
+        assert_eq!(
+            (a.narrate.on, a.narrate.live, a.narrate.port.as_deref()),
+            (true, true, Some("10.0.0.9:4713/vsink_music"))
+        );
+        // The cacophony profile is taken as silent.
+        let managed = agent("alpha/alpha-caco-dev-0");
+        assert!(!managed.tts.on && !managed.narrate.on);
+        assert_eq!(managed.tts.basis, "assumed");
+
+        // Saved settings; narration as /tts (its own sink= setting).
+        let quiet = agent("alpha/chord-quiet");
+        assert_eq!((quiet.tts.on, quiet.tts.basis.as_str()), (false, "set"));
+        assert_eq!(
+            (quiet.narrate.on, quiet.narrate.port.as_deref()),
+            (true, Some("10.0.0.9:4713/vsink_music"))
+        );
+
+        // A live call with an output of its own carries the speech; its
+        // streams are matched by label and node (two sessions named harbour).
+        let on_call = agent("beta/chord-bbbb2222");
+        let call = on_call.call.clone().unwrap();
+        assert_eq!(
+            call.source.as_deref(),
+            Some("10.0.0.9:4713/source.bluetooth")
+        );
+        assert_eq!(call.sink.as_deref(), Some("10.0.0.9:4713/vsink_agent_call"));
+        assert!(call.live, "its capture stream is open");
+        assert_eq!(
+            (on_call.tts.basis.as_str(), on_call.tts.port.as_deref()),
+            ("call", Some("10.0.0.9:4713/vsink_agent_call"))
+        );
+        assert!(
+            on_call.tts.live && on_call.tts.muted,
+            "the stream on beta is beta's"
+        );
+        assert!(!a.tts.live, "not alpha's harbour");
+        assert!(
+            !on_call.narrate.on,
+            "a call's output does not turn narration on"
+        );
+
+        // Ports: configured roles first, then in use, then the server's others.
+        let names: Vec<&str> = b.sinks.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(&names[..2], ["vsink_agent_tts", "vsink_agent_narrate"]);
+        let tts = sink("10.0.0.9:4713/vsink_agent_tts");
+        assert_eq!(tts.roles, ["tts", "choices"]);
+        assert_eq!(
+            (tts.state.as_str(), tts.routes, tts.live),
+            ("running", 1, 1)
+        );
+        assert_eq!(tts.description.as_deref(), Some("Agent TTS"));
+        let music = sink("10.0.0.9:4713/vsink_music");
+        assert!(music.pinned && music.roles == ["default"]);
+        assert_eq!(music.others, ["spotify"], "other clients, not loopbacks");
+        let call_sink = sink("10.0.0.9:4713/vsink_agent_call");
+        assert_eq!(call_sink.roles, ["call:bt"]);
+        let focus = sink("10.0.0.9:4713/vsink_focus");
+        assert_eq!((focus.state.as_str(), focus.pinned), ("missing", false));
+        let sources: Vec<(&str, bool, usize)> = b
+            .sources
+            .iter()
+            .map(|p| (p.name.as_str(), p.pinned, p.routes))
+            .collect();
+        assert_eq!(
+            sources,
+            [("source.bluetooth", true, 1), ("source.phone", true, 0)],
+            "monitors are left out; the default microphone is shown"
+        );
+        assert_eq!(b.sources[1].others, ["recorder"]);
+        assert_eq!(
+            b.aliases,
+            [Alias {
+                name: "bt".into(),
+                source: Some("10.0.0.9:4713/source.bluetooth".into()),
+                sink: Some("10.0.0.9:4713/vsink_agent_call".into())
+            }]
+        );
+        assert_eq!((b.routed, b.calls), (3, 1));
+    }
+
+    #[test]
+    fn reports_stand_until_the_settings_change_and_the_roster_keeps_its_order() {
+        let mut roster = Roster::default();
+        let first = board(&nodes(), &HashMap::new(), &mut roster);
+        // Pinned: on a call, then working, then most recently active.
+        let order: Vec<&str> = first.agents.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(
+            order,
+            ["harbour", "harbour", "alpha-caco-dev-0", "quiet one"]
+        );
+        assert_eq!(first.agents[0].host, "beta");
+        assert!(first.agents.iter().all(|a| !a.fresh && !a.gone));
+        assert_eq!((roster.pinned_ms, roster.pinned), (NOW, 4));
+
+        // The managed agent reports itself speaking: reported over assumed.
+        let mut reports = HashMap::new();
+        reports.insert(
+            "alpha/alpha-caco-dev-0".to_owned(),
+            Reported {
+                tts: Some((true, Some("vsink_music".into()))),
+                narrate: Some((false, Some(None))),
+                fingerprint: Some(String::new()),
+            },
+        );
+        // One leaves, one joins: the order holds, the newcomer is appended.
+        let mut changed = nodes();
+        changed[0].sessions.retain(|s| s.id != "chord-quiet");
+        let mut newcomer = session("chord-new", "newcomer", "personal");
+        newcomer.working = true;
+        changed[1].sessions.push(newcomer);
+        // On the roster, a session stays listed however long it idles.
+        changed[0].sessions[0].working = false;
+        changed[0].sessions[0].active_at_ms = 0;
+        let second = board(&changed, &reports, &mut roster);
+        let rows: Vec<(usize, &str, bool, bool)> = second
+            .agents
+            .iter()
+            .map(|a| (a.slot, a.title.as_str(), a.fresh, a.gone))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (1, "harbour", false, false),
+                (2, "harbour", false, false),
+                (3, "alpha-caco-dev-0", false, false),
+                (4, "quiet one", false, true),
+                (5, "newcomer", true, false),
+            ]
+        );
+        let managed = &second.agents[2];
+        assert_eq!(
+            (
+                managed.tts.on,
+                managed.tts.basis.as_str(),
+                managed.tts.port.as_deref()
+            ),
+            (true, "reported", Some("10.0.0.9:4713/vsink_music"))
+        );
+
+        // Its settings changed since: the report no longer stands.
+        changed[0].sessions[1].fingerprint = "{\"tts\":{}}".into();
+        let third = board(&changed, &reports, &mut roster);
+        assert_eq!(third.agents[2].tts.basis, "assumed");
+        assert!(
+            third.agents[4].fresh,
+            "new since the pin, until it is pinned again"
+        );
+
+        // Pinned again: the live set only, busiest first. Alpha's harbour has
+        // idled out of the window, but its narration stream is open.
+        let mut roster = Roster::default();
+        let again = board(&changed, &reports, &mut roster);
+        let order: Vec<(&str, &str)> = again
+            .agents
+            .iter()
+            .map(|a| (a.host.as_str(), a.title.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("beta", "harbour"),
+                ("beta", "newcomer"),
+                ("alpha", "alpha-caco-dev-0"),
+                ("alpha", "harbour")
+            ]
+        );
+        assert!(again.agents.iter().all(|a| !a.fresh && !a.gone));
+    }
+
+    #[test]
+    fn commands_are_checked_and_an_exclusive_start_clears_the_microphone() {
+        assert_eq!(command_text("tts", " off ").unwrap(), "/tts off");
+        assert_eq!(command_text("call", "").unwrap(), "/call");
+        assert!(command_text("model", "x").is_err(), "only speech commands");
+        assert!(command_text("tts", "on\n/compact").is_err());
+        assert!(command_text("tts", &"x".repeat(MAX_ARGS + 1)).is_err());
+        assert!(agent_key("alpha/chord-1").is_ok());
+        assert!(agent_key("alpha").is_err() && agent_key("/x").is_err());
+
+        let mut roster = Roster::default();
+        let b = board(&nodes(), &HashMap::new(), &mut roster);
+        let mut input = SendInput {
+            agents: vec!["alpha/chord-quiet".into()],
+            command: "call".into(),
+            args: "bt".into(),
+            exclusive: true,
+            source: Some("10.0.0.9:4713/source.bluetooth".into()),
+            confirmed: true,
+        };
+        assert_eq!(
+            plan(&input, Some(&b)).unwrap(),
+            [
+                ("beta/chord-bbbb2222".to_owned(), "/call hangup".to_owned()),
+                ("alpha/chord-quiet".to_owned(), "/call bt".to_owned()),
+            ]
+        );
+        // Another microphone: nobody else is on it.
+        input.source = Some("10.0.0.9:4713/source.phone".into());
+        assert_eq!(plan(&input, Some(&b)).unwrap().len(), 1);
+        // Not a start of voice input: nothing is cleared.
+        input.command = "tts".into();
+        input.args = "off".into();
+        input.source = None;
+        assert_eq!(plan(&input, Some(&b)).unwrap().len(), 1);
+        input.agents.clear();
+        assert!(plan(&input, Some(&b)).is_err());
+
+        assert!(failed("tts", &["/tts: unexpected argument 'x'".into()]));
+        assert!(failed("call", &["/call failed: boom".into()]));
+        assert!(!failed("tts", &["tts:off · scope:session".into()]));
+    }
+}
