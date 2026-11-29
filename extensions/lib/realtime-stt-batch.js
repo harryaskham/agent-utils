@@ -33,7 +33,6 @@ export const DEFAULT_STT_BATCH_MODEL = "mai-transcribe-2.5";
 export const MAI_TRANSCRIBE_DEPLOYMENTS = Object.freeze({
   "mai-transcribe-2.5": "harryaskham-sandbox-ais-mai-transcribe-2-5",
   "mai-transcribe-2": "harryaskham-sandbox-ais-mai-transcribe-2",
-  "mai-transcribe-1.5": "harryaskham-sandbox-ais-mai-transcribe-1-5",
 });
 
 /// Default bound on how long the one-shot `stt` subprocess may run before it is

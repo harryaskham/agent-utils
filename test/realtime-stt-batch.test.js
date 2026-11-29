@@ -148,7 +148,6 @@ test("MAI-Transcribe 2.5 goes to its sandbox deployment, as 2 and 1.5 do", async
   for (const [model, deployment] of [
     ["mai-transcribe-2.5", "harryaskham-sandbox-ais-mai-transcribe-2-5"],
     ["mai-transcribe-2", "harryaskham-sandbox-ais-mai-transcribe-2"],
-    ["mai-transcribe-1.5", "harryaskham-sandbox-ais-mai-transcribe-1-5"],
     ["mai-transcribe-9", "harryaskham-sandbox-ais-eus-mai-transcribe-9"],
   ]) {
     let sent;
