@@ -5,6 +5,13 @@
 
 export const DEFAULT_PROMPT_MODEL = "github-copilot/gpt-6.1-terra";
 
+/**
+ * The MAI image deployment `provider: "mai"` paints with when `imageModel` is unset: the
+ * sandbox's MAI-Image-2.7-Flash (MAI-Image-2.7 beside it). MAI-Image-2.5-Flash was removed on
+ * 22 Nov 2026.
+ */
+export const MAI_IMAGE_DEPLOYMENT = "MAI-Image-2.7-Flash";
+
 export const DEFAULTS = Object.freeze({
   enabled: false,
   // Pi's own models (provider/id), asked in process through the host's model registry: a side
@@ -141,7 +148,7 @@ export function resolveVisualThoughtsConfig(settings = {}, env = process.env) {
   }
   // A MAI provider without an explicit size uses MAI's landscape minimum.
   if (config.provider === "mai" && raw.size === undefined) config.size = "1344x768";
-  if (config.provider === "mai" && raw.imageModel === undefined) config.imageModel = "MAI-Image-2.5-Flash";
+  if (config.provider === "mai" && raw.imageModel === undefined) config.imageModel = MAI_IMAGE_DEPLOYMENT;
   const envMap = {
     PI_VISUAL_THOUGHTS: "enabled",
     PI_VISUAL_THOUGHTS_PROMPT_MODEL: "promptModel",

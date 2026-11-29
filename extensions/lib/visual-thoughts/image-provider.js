@@ -1,11 +1,12 @@
 // Visual thoughts: image generation through an OpenAI-compatible images API (LiteLLM by
 // default) or Microsoft's MAI image endpoint (Entra or key auth).
 //
-// Measured on 2026-10-30 (prompt ~30 words, sandbox deployments): gpt-image-2.5-flare at
-// 1536x1024 quality=low ~14 s through LiteLLM; MAI-Image-2.5-Flash / 2.6-Flash ~10 s at
-// 768x768 and ~13 s at 1344x768 (minimum 768 per side), limited to 2 requests a minute per
-// deployment; gpt-image-2 / 2.5-sunburst ~22 s, gpt-image-1.5 ~28 s. 512 px is refused by both.
+// Measured on 2026-11-22: MAI-Image-2.7-Flash (the default; MAI_IMAGE_DEPLOYMENT in direct MAI
+// mode) 15-25 s through LiteLLM at 1152x768, 6 requests a minute deployed; MAI-Image-2.7 ~32 s.
+// MAI models take at least 768 px a side. On 2026-10-30: gpt-image-2.5-flare at 1536x1024
+// quality=low ~14 s; gpt-image-2 / 2.5-sunburst ~22 s, gpt-image-1.5 ~28 s. 512 px is refused.
 import { AZURE_SPEECH_TOKEN_RESOURCE, sharedAzureTokenBroker } from "../azure-speech-auth.js";
+import { MAI_IMAGE_DEPLOYMENT } from "./config.js";
 
 export class ImageRateLimitError extends Error {
   constructor(message, retryAfterMs) {
@@ -89,7 +90,7 @@ export function createImageProvider(config, { fetchImpl = globalThis.fetch, env 
   const provider = String(config.provider || "litellm").toLowerCase();
   if (provider === "mai") {
     const endpoint = String(config.maiEndpoint || env.PI_VISUAL_THOUGHTS_MAI_ENDPOINT || "").replace(/\/+$/, "");
-    const deployment = String(config.imageModel || "MAI-Image-2.5-Flash");
+    const deployment = String(config.imageModel || MAI_IMAGE_DEPLOYMENT);
     const auth = String(config.maiAuth || "entra").toLowerCase();
     return {
       describe: () => `mai ${deployment}`,

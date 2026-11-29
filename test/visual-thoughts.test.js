@@ -230,7 +230,7 @@ test("config: defaults, settings, environment, incognito and runtime changes", (
   assert.equal(set.opacity, 1, "clamped");
   assert.equal(set.fit, "contain");
   assert.equal(set.size, "1344x768", "MAI's landscape minimum");
-  assert.equal(set.imageModel, "MAI-Image-2.5-Flash");
+  assert.equal(set.imageModel, "MAI-Image-2.7-Flash", "the live MAI deployment (2.5-Flash was removed)");
   assert.equal(set.promptModel, "github-copilot/gpt-5.4-nano");
   assert.equal(resolveVisualThoughtsConfig({ agentUtils: { visualThoughts: { enabled: true } } }, { PI_INCOGNITO: "1" }).enabled, false);
   assert.deepEqual(parseSettingChange("hold", "20"), { key: "holdMs", value: 20_000 });
@@ -255,13 +255,13 @@ test("image provider: LiteLLM and MAI requests, image data, and rate limits", as
   assert.equal(calls[0].init.headers.Authorization, "Bearer k");
   assert.deepEqual(JSON.parse(calls[0].init.body), { model: "gpt-image-2.5-flare", prompt: "a harbour", n: 1, size: "1536x1024", quality: "low" });
 
-  const mai = createImageProvider({ provider: "mai", imageModel: "MAI-Image-2.5-Flash", size: "1344x768", maiEndpoint: "https://mai.example/" }, {
+  const mai = createImageProvider({ provider: "mai", size: "1344x768", maiEndpoint: "https://mai.example/" }, {
     fetchImpl, env: {}, tokenBroker: { getToken: async (options) => { assert.equal(options.resource, "https://cognitiveservices.azure.com/"); return "tok"; } },
   });
   await mai.generate("a harbour");
   assert.equal(calls[1].url, "https://mai.example/mai/images/generations");
   assert.equal(calls[1].init.headers.Authorization, "Bearer tok");
-  assert.deepEqual(JSON.parse(calls[1].init.body), { model: "MAI-Image-2.5-Flash", prompt: "a harbour", n: 1, width: 1344, height: 768 });
+  assert.deepEqual(JSON.parse(calls[1].init.body), { model: "MAI-Image-2.7-Flash", prompt: "a harbour", n: 1, width: 1344, height: 768 });
   assert.deepEqual(maiDimensions("512x512"), { width: 768, height: 768 });
   assert.deepEqual(maiDimensions("1024x576"), { width: 1360, height: 768 });
 
