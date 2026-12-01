@@ -10,7 +10,7 @@ const DEFAULT_FIELDS = Object.freeze({
   bottomLeft: ["directory"],
   bottomCenter: ["branch", "diff"],
 });
-const KNOWN_FIELDS = new Set(["model", "effort", "mcp", "loops", "cost", "context", "directory", "agent", "lane", "branch", "diff", "speech", "meter", "working", "scrollUp", "scrollDown"]);
+const KNOWN_FIELDS = new Set(["model", "effort", "mcp", "loops", "cost", "context", "cache", "directory", "agent", "lane", "branch", "diff", "speech", "meter", "working", "scrollUp", "scrollDown"]);
 // What the editor itself writes into its borders (pi-client's embedded working status, the
 // "↑ N more" / "↓ N more" scroll markers) becomes chips; unless placed explicitly, they go here.
 const BORDER_FIELDS = Object.freeze([["working", "topLeft", "start"], ["scrollUp", "topRight", "end"], ["scrollDown", "bottomRight", "end"]]);
@@ -354,6 +354,7 @@ function chipFor(field, values, theme) {
         limited ? part(size, p.orange, [0, 0, 0]) : part(size, p.grey, p.dark),
       ], { divider: "vertical" });
     }
+    case "cache": return cacheChip(values.cache, p, values.cacheCompact);
     // The editor's own border labels: its working status (pi-client), and how much is scrolled off.
     case "working": return workingChip(values.working, p);
     case "scrollUp": return values.scrollUp > 0 ? renderParts([part(`↑ ${values.scrollUp} more`, p.nord3)]) : "";
@@ -362,6 +363,25 @@ function chipFor(field, values, theme) {
     case "meter": return meterChip(values.speech, p, values.meterCompact);
     default: return "";
   }
+}
+
+// How many of the conversation's newest requests read the prompt cache (pi-client's
+// `ctx.cacheStats()`, pi-daemon bd-131824): `19/20▌cache`, the count on green while every one
+// read and on the warning colour while any did not. Nothing while there is none to judge (a first request, the
+// first after a compaction, a provider that reports no cache, TUI Pi), nor for a share that
+// cannot be: a wrong one is worse than none. compact 1 drops the label, 2 the chip.
+export function cacheShare(stats) {
+  const requests = stats?.requests;
+  const read = stats?.read;
+  if (!Number.isInteger(requests) || !Number.isInteger(read) || requests < 1 || read < 0 || read > requests) return undefined;
+  return { requests, read };
+}
+function cacheChip(stats, p, compact = 0) {
+  const share = cacheShare(stats);
+  if (!share || compact >= 2) return "";
+  const all = share.read === share.requests;
+  const count = part(`${share.read}/${share.requests}`, all ? p.green : p.yellow, all ? darken(p.green, 0.42) : undefined);
+  return compact >= 1 ? renderParts([count]) : renderParts([count, part("cache", p.nord3)], { divider: "vertical" });
 }
 
 // The editor's working status as its spinner alone, coloured by activity as pi-client's sidebar
@@ -469,7 +489,9 @@ function fitValues(width, config, initialValues, theme, separator, memo) {
   const exceeds = () => rows.some((row) => totalWidth(...row) > width);
   // Only the row that actually carries a chip may compact it.
   const exceedsFor = (field) => rows.some((row) => row.some((group) => group.includes(field)) && totalWidth(...row) > width);
-  // A lane chip sheds its focus first, an agent chip its project; a directory shortens step by step.
+  // The cache chip sheds its label first of all; a lane chip its focus, an agent chip its project;
+  // a directory shortens step by step.
+  if (values.cache && exceedsFor("cache")) values.cacheCompact = 1;
   if (values.lane && exceedsFor("lane")) values.laneCompact = true;
   if (values.agent && exceedsFor("agent")) values.agentCompact = true;
   while (exceeds() && candidateIndex + 1 < candidates.length) {
@@ -495,6 +517,8 @@ function fitValues(width, config, initialValues, theme, separator, memo) {
   if (values.speech && exceedsFor("meter")) values.meterCompact = 1;
   if (exceeds()) values.branchCollapsed = true;
   if (values.speech && exceedsFor("speech")) values.speechCompact = 2;
+  // And goes when its row still has no room for it.
+  if (values.cache && exceedsFor("cache")) values.cacheCompact = 2;
   return values;
 }
 

@@ -32,6 +32,7 @@ Available fields are:
 - `mcp` — MCP count recovered from Pi's extension status data.
 - `cost` — cumulative session cost, including nested usage-bearing entries.
 - `context` — current context percentage and context-window size.
+- `cache` — how many of the conversation's newest requests read the prompt cache, `19/20▌cache`: on green while every one read, on the warning colour while any did not. pi-client only (its `ctx.cacheStats()`, the numbers its host tells every client); no chip in TUI Pi, nor while there is nothing to judge: a conversation's first request, the first after a compaction, a provider that reports no cache. Not placed by default. Where its row is short of room it sheds its label first, before any other chip gives way, and goes last.
 - `directory` — the session's working directory, under `~` by its host's home (pi-client's `ctx.home` for a session on another machine, else this machine's).
   Where a directory is shown and `agent` is not placed, a Cacophony agent's chip goes just before `branch` (else before `directory`), beside it and never in its place.
 - `agent` — a Cacophony agent's project and name, `cacophony▌router`. A native agent's name is the one its configuration declares (`CACOPHONY_AGENT_NAME`), else its full id (`CACO_AGENT_ID`, `CACOPHONY_AGENT`); a visiting agent's (`/caco-agent-register`) is its id, `pi-daemon▌visiting-abcdef`. TUI Pi reads its own identity; pi-client reads each pane's session's from agent-utils' cacophony module (`extensions/durable/cacophony.mjs`), which records a native agent's identity from the session's variables (pi-daemon 1.15's `env.all()`; clients never receive the variables). None when Cacophony is disabled (`DISABLE_PI_CACO`, incognito).
@@ -67,6 +68,7 @@ Chip backgrounds are derived from the active Pi theme rather than terminal ANSI 
 - effort: a deliberately distinct semantic ramp — low blue, medium yellow, high orange, xhigh red, max pink (off/minimal remain subdued)
 - MCP: magenta and dark Nord, separated with `▌`
 - cost: one plain green chip, formatted as `$5.33` with no subscription suffix
+- cache: the count on `success` while every request read and on `warning` while any did not, the label on dark Nord, separated with `▌`
 - context: darkened `success` below 40%, darkened `warning` below 60%, full `warning` from 60% through 80%, and the high-contrast `text`/`error` pair above 80%
 - diff: `success` additions and `error` deletions
 
