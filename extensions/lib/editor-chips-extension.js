@@ -386,6 +386,10 @@ export function createEditorChipsExtension({ settings, env = process.env, host }
           return sessionId === undefined || String(sessionId) === speech.sessionId ? speech : null;
         })(),
         cost: totals.cost,
+        // pi-client's own: how the conversation's newest requests read the prompt cache.
+        cache: (() => {
+          try { return ctx.cacheStats?.(); } catch { return undefined; }
+        })(),
         subscription: provider === "github-copilot" || provider === "kimi-coding",
         contextPct: Number.isFinite(contextPct) ? contextPct : 0,
         contextMax: Number.isFinite(contextMax) ? contextMax : 0,

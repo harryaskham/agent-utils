@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createEditorChipsExtension } from "../extensions/lib/editor-chips-extension.js";
 import {
   buildEditorChipRails,
+  cacheShare,
   collapseDirectoryToWidth,
   DIRECTORY_SLACK,
   directoryCollapseCandidates,
@@ -754,6 +755,86 @@ test("the cost chip uses pi-client's ledger of the whole conversation when it ha
   await handlers.get("session_start")[0]({}, ctx);
   const editor = editorFactory({ requestRender() {} }, { fg: (_c, t) => t, bg: (_c, t) => t, bold: (t) => t }, {});
   assert.match(stripAnsi(editor.render(120).join("\n")), /12\.3/);
+});
+
+test("the cache chip: how many of the newest requests read the prompt cache, where it is placed", async () => {
+  const placed = resolveEditorChipsConfig({ agentUtils: { editorChips: { enabled: true, bottomRight: ["mcp", "cost", "context", "cache"] } } }, {});
+  assert.deepEqual(placed.bottomRight, ["mcp", "cost", "context", "cache", "scrollDown"]);
+  // Not placed unless the settings place it.
+  assert.ok(!Object.values(config).some((group) => Array.isArray(group) && group.includes("cache")));
+  const bottom = (cache, width = 260, layout = placed) => buildEditorChipRails({ width, config: layout, values: values({ cache }), theme }).bottom;
+  const stats = (read, requests = 20) => ({ requests, read, missedTokens: (requests - read) * 250_000, missedCost: (requests - read) * 0.7 });
+
+  // Every one read: the count on the success colour, then the label.
+  const on = (color, text) => new RegExp(`\\x1b\\[48;2;${COLORS[color].join(";")}m ?${text}`);
+  const all = bottom(stats(20));
+  assert.match(stripAnsi(all), /12\.0%▌1\.1M.*20\/20▌cache/, "after the context chip");
+  assert.match(all, on("success", "20/20"));
+  // One did not: on the warning colour.
+  const some = bottom(stats(19));
+  assert.match(stripAnsi(some), /19\/20▌cache/);
+  assert.match(some, on("warning", "19/20"));
+  assert.doesNotMatch(some, on("success", "19/20"));
+  assert.match(some, on("borderMuted", "cache"), "the label on dark Nord");
+  assert.match(stripAnsi(bottom(stats(0, 3))), /0\/3▌cache/, "fewer than twenty judged; none read");
+
+  // Nothing to judge, and nothing for a share that cannot be: no chip.
+  for (const none of [undefined, null, {}, stats(0, 0), stats(21, 20), stats(-1, 20), { requests: 2.5, read: 1 }, { requests: "20", read: "20" }, { requests: Number.NaN, read: 0 }]) {
+    assert.doesNotMatch(stripAnsi(bottom(none)), /cache|\d+\/\d+/, JSON.stringify(none));
+    assert.equal(cacheShare(none), undefined);
+  }
+  assert.deepEqual(cacheShare(stats(19)), { requests: 20, read: 19 });
+
+  // Short of room, it sheds its label before the directory shortens, and goes last.
+  const row = resolveEditorChipsConfig({ agentUtils: { editorChips: { enabled: true, bottomLeft: ["directory"], bottomCenter: [], bottomRight: ["context", "cache"] } } }, {});
+  const directory = "~/.cacophony/agents/agent-utils/checkout";
+  const at = (width) => stripAnsi(buildEditorChipRails({ width, config: row, values: values({ cache: stats(19), directory, inGitRepo: false }), theme }).bottom);
+  let fits = 40;
+  while (!(at(fits).includes(directory) && at(fits).includes("19/20▌cache"))) fits += 1;
+  const tighter = at(fits - 1);
+  assert.ok(tighter.includes(directory) && tighter.includes("19/20") && !tighter.includes("cache"), `the label first: ${tighter}`);
+  let narrow = fits - 1;
+  while (narrow > 8 && at(narrow).includes("19/20")) narrow -= 1;
+  assert.ok(!at(narrow).includes("19/20"), "it goes where its row has no room for it");
+  assert.ok(!at(narrow + 1).includes(directory), "the directory shortened before the chip went");
+  assert.match(at(narrow), /12\.0%/, "the context chip stays");
+
+  // Through the extension: pi-client's ctx.cacheStats(); TUI Pi has none, and no chip.
+  const mount = async (ctx) => {
+    const handlers = new Map();
+    let editorFactory;
+    const pi = {
+      registerCommand() {},
+      on(name, handler) { const list = handlers.get(name) || []; list.push(handler); handlers.set(name, list); },
+      getThinkingLevel: () => "off",
+      exec: async () => ({ code: 1, stdout: "" }),
+    };
+    const full = {
+      mode: "tui",
+      cwd: "/work",
+      model: { provider: "openai", id: "gpt", contextWindow: 100_000 },
+      getContextUsage: () => ({ percent: 1, contextWindow: 100_000 }),
+      sessionManager: { getEntries: () => [], getSessionId: () => "s1" },
+      ui: {
+        getEditorComponent: () => () => ({ render: () => ["top", "editor", "bottom"], handleInput() {}, invalidate() {} }),
+        setEditorComponent: (factory) => { editorFactory = factory; },
+      },
+      ...ctx,
+    };
+    await createEditorChipsExtension({ settings: { agentUtils: { editorChips: { enabled: true, bottomRight: ["context", "cache"] } } }, env: { HOME: "/home/u" }, host: { CustomEditor: class {} } })(pi);
+    await handlers.get("session_start")[0]({}, full);
+    const editor = editorFactory({ requestRender() {} }, { fg: (_c, t) => t, bg: (_c, t) => t, bold: (t) => t }, {});
+    return () => stripAnsi(editor.render(160).join("\n"));
+  };
+  let now = stats(20);
+  const drawn = await mount({ cacheStats: () => now });
+  assert.match(drawn(), /20\/20▌cache/);
+  now = stats(18);
+  assert.match(drawn(), /18\/20▌cache/, "read at each draw");
+  now = undefined;
+  assert.doesNotMatch(drawn(), /cache/, "after a compaction: none until there is one to judge");
+  assert.doesNotMatch((await mount({}))(), /cache/, "TUI Pi");
+  assert.doesNotMatch((await mount({ cacheStats: () => { throw new Error("gone"); } }))(), /cache/);
 });
 
 test("the context chip shows a /context limit: the share of it, then ≤LIMIT in the override colour", async () => {
