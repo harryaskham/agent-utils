@@ -1,5 +1,7 @@
 # TTS dashboard review — ag 0.5
 
+The captures beside this file are re-taken by `scripts/ag-dash-tts-qa.mjs` and show the page as redrawn in ag 0.11; the findings below are the 0.5 review.
+
 Direction: compact, technical, quiet. Retain the existing dashboard's green/neutral palette and compact navigation. Speech is a full-height list: metadata rail, plain message, subtle divider; no cards, playback controls, or explanatory subtitle.
 
 Baseline: `../fleet/choices-dark-1440x900.png` (existing dashboard styling).

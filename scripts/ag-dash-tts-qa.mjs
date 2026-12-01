@@ -16,7 +16,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(fn,ms=8000){const end=Date.now()+ms;while(!await fn()){assert.ok(Date.now()<end,'condition timed out');await sleep(50)}}
 const record=(text,host,i=0)=>JSON.stringify({timestamp:`2026-10-07T08:${String(10+Math.floor(i/60)).padStart(2,'0')}:${String(i%60).padStart(2,'0')}Z`,kind:['tts','narrate','read','choices'][i%4],agent:i%2?'render-agent':'codec-agent',session:'fixture-session',cwd:'/work/agent-utils',text})+'\n';
 try{
-  const names=['helsinki','ms-dev'];
+  const names=['vega','lyra'];
   const hosts=[];
   const phrases=['The preview lifecycle fix is ready. Pending callbacks are cancelled before the old context is invalidated.',
     'Checking the dashboard service and the shared speech stream. One collector is running for the fleet.',
@@ -24,9 +24,9 @@ try{
     'Choose the next test target: desktop, compact window, or phone. The backend continues while this view is paused.'];
   for(const name of names){const file=path.join(root,name+'.jsonl');await writeFile(file,Array.from({length:18},(_,i)=>record(phrases[i%4],name,i)).join(''));hosts.push({name,local:true,paths:{tts_feed:file}})}
   const ssh=path.join(root,'ssh');await writeFile(ssh,"#!/bin/sh\necho 'Connection refused' >&2\nexit 255\n",{mode:0o700});
-  hosts.push({name:'astra',address:'fixture-offline'});
+  hosts.push({name:'juno',address:'fixture-offline'});
   await writeFile(path.join(root,'config.json'),JSON.stringify({hosts,ssh_command:ssh,paratenic:{enabled:false},poll_ms:100,paths:{tts_mute:path.join(root,'mute.json'),image_dir:path.join(root,'images')}}));
-  server=spawn(process.env.AG_TEST_BIN||path.join(repo,'ag/target/debug/ag'),['--json','--config',path.join(root,'config.json'),'dash','--no-images','--no-open','--bind','127.0.0.1:0'],{env:{PATH:process.env.PATH,HOME:root,XDG_STATE_HOME:path.join(root,'state'),XDG_CONFIG_HOME:path.join(root,'config'),XDG_CACHE_HOME:path.join(root,'cache')},stdio:['ignore','pipe','pipe']});
+  server=spawn(process.env.AG_TEST_BIN||path.join(repo,'ag/target/debug/ag'),['--json','--config',path.join(root,'config.json'),'dash','--no-images','--no-switchboard','--access','token','--no-open','--bind','127.0.0.1:0'],{env:{PATH:process.env.PATH,HOME:root,XDG_STATE_HOME:path.join(root,'state'),XDG_CONFIG_HOME:path.join(root,'config'),XDG_CACHE_HOME:path.join(root,'cache')},stdio:['ignore','pipe','pipe']});
   exit=new Promise((resolve,reject)=>{server.once('exit',resolve);server.once('error',reject)});exit.catch(()=>{});
   let stdout='',errors='';server.stdout.on('data',v=>stdout+=v);server.stderr.on('data',v=>errors=(errors+v).slice(-4000));
   await until(()=>stdout.includes('\n'));
@@ -34,8 +34,8 @@ try{
   const cookie=`ag_dash_${url.port}=${url.searchParams.get('token')}`;
   const snapshot=async()=>{const r=await fetch(origin+'/api/tts',{headers:{cookie}});return r.json()};
   await until(async()=> (await snapshot()).received_speech===36);
-  browser=await chromium.launch({headless:true});
-  const context=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'UTC'}),page=await context.newPage();
+  browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM?{executablePath:process.env.PLAYWRIGHT_CHROMIUM}:{})});
+  const context=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'UTC',colorScheme:'dark'}),page=await context.newPage();
   const pageErrors=[];page.on('pageerror',error=>pageErrors.push(error.message));
   await page.goto(ready.url);assert.equal(page.url(),origin+'/');
   await page.getByRole('tab',{name:/^TTS/}).click();
@@ -43,14 +43,14 @@ try{
   await until(async()=> (await snapshot()).subscribers===1);
   // Render without timestamps from the operator, account data or real agents.
   await page.screenshot({path:path.join(out,'tts-dark-1440x900.png')});
-  await page.locator('#tts-host').selectOption('ms-dev');assert.equal(await page.locator('.speech').count(),18);
+  await page.locator('#tts-host').selectOption('lyra');assert.equal(await page.locator('.speech').count(),18);
   await page.locator('#tts-kind').selectOption('choices');assert.equal(await page.locator('.speech').count(),4);
   await page.locator('#tts-search').fill('no fixture matches');assert.equal(await page.locator('.speech').count(),0);
   await page.locator('#tts-search').fill('');await page.locator('#tts-kind').selectOption('');await page.locator('#tts-host').selectOption('');
   await page.locator('#tts-log').evaluate(e=>{e.scrollTop=0});
   await until(async()=>await page.locator('#tts-follow').getAttribute('aria-pressed')==='false');
   const before=await page.locator('#tts-log').textContent();
-  await appendFile(path.join(root,'helsinki.jsonl'),record('Arrived while reading older entries.','helsinki',30));
+  await appendFile(path.join(root,'vega.jsonl'),record('Arrived while reading older entries.','vega',30));
   await until(async()=> (await page.locator('#tts-follow').textContent()).includes('new'));
   assert.equal(await page.locator('#tts-log').textContent(),before,'paused content moved');
   await page.setViewportSize({width:1440,height:600});
@@ -59,17 +59,17 @@ try{
   await page.locator('#tts-follow').click();await page.getByText('Arrived while reading older entries.',{exact:true}).waitFor();
   // Never parse speech as HTML, markdown or executable controls.
   const hostile='<img src=x onerror="window.pwned=1"> <script>window.pwned=1</script>';
-  await appendFile(path.join(root,'helsinki.jsonl'),record(hostile,'helsinki',31));await page.getByText(hostile,{exact:true}).waitFor();
+  await appendFile(path.join(root,'vega.jsonl'),record(hostile,'vega',31));await page.getByText(hostile,{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>window.pwned),undefined);assert.equal(await page.locator('#tts-log img,#tts-log script').count(),0);
   // Leave the tab: unsubscribe, but collection continues. Return replays once.
   await page.getByRole('tab',{name:/^Health/}).click();await until(async()=> (await snapshot()).subscribers===0);
-  await appendFile(path.join(root,'ms-dev.jsonl'),record('Collected with no TTS view open.','ms-dev',32));await until(async()=> (await snapshot()).received_speech===39);
+  await appendFile(path.join(root,'lyra.jsonl'),record('Collected with no TTS view open.','lyra',32));await until(async()=> (await snapshot()).received_speech===39);
   await page.getByRole('tab',{name:/^TTS/}).click();await page.getByText('Collected with no TTS view open.',{exact:true}).waitFor();assert.equal(await page.getByText('Collected with no TTS view open.',{exact:true}).count(),1);
   await context.setOffline(true);await until(async()=> (await page.locator('#tts-connection').textContent()).includes('Reconnecting'));
-  await appendFile(path.join(root,'helsinki.jsonl'),record('Reconnected without a second collector.','helsinki',33));
+  await appendFile(path.join(root,'vega.jsonl'),record('Reconnected without a second collector.','vega',33));
   await context.setOffline(false);await page.getByText('Reconnected without a second collector.',{exact:true}).waitFor({timeout:15000});
   // Real event-to-visible timing distribution, not a mocked UI event.
-  const timings=[];for(let i=0;i<12;i++){const text=`Latency sample ${i}`,start=performance.now();await appendFile(path.join(root,'helsinki.jsonl'),record(text,'helsinki',40+i));await page.getByText(text,{exact:true}).waitFor();timings.push(performance.now()-start)}
+  const timings=[];for(let i=0;i<12;i++){const text=`Latency sample ${i}`,start=performance.now();await appendFile(path.join(root,'vega.jsonl'),record(text,'vega',40+i));await page.getByText(text,{exact:true}).waitFor();timings.push(performance.now()-start)}
   timings.sort((a,b)=>a-b);assert.ok(timings.at(-1)<1500);
   await page.locator('#tts-search').fill('preview lifecycle');
   await page.setViewportSize({width:390,height:844});await page.getByRole('button',{name:'Switch color theme'}).click();

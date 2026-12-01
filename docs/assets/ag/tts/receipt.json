@@ -3,8 +3,8 @@
   "source": "isolated ag + Chromium",
   "timing_ms": {
     "samples": 12,
-    "p50": 182.70208300000013,
-    "p95": 287.2628749999999
+    "p50": 200.4409069999997,
+    "p95": 262.84641599999986
   },
   "pageErrors": [],
   "cleanExit": true,

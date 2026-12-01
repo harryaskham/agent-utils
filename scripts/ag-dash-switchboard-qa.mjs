@@ -33,8 +33,8 @@ try{
   // The Pulse server as pactl shows it: one agent speaking, one on a call, another client.
   const list={sinks:[{index:1,name:'vsink_tts',description:'Agent TTS',state:'RUNNING'},{index:2,name:'vsink_narrate',state:'IDLE'},{index:3,name:'vsink_focus',state:'IDLE'},{index:4,name:'vsink_call',state:'SUSPENDED'},{index:5,name:'vsink_music',state:'RUNNING'},{index:6,name:'vsink_spare',state:'SUSPENDED'}],
     sources:[{index:10,name:'source.bt',state:'RUNNING'},{index:11,name:'source.phone',state:'SUSPENDED'},{index:12,name:'vsink_music.monitor',state:'IDLE'}],
-    sink_inputs:[{driver:'protocol-native.c',sink:1,mute:false,corked:false,properties:{'application.name':'/tts:gallery','application.process.host':'helsinki'}},{driver:'protocol-native.c',sink:2,properties:{'application.name':'/narrate:renderer','application.process.host':'ms-dev'}},{driver:'protocol-native.c',sink:5,properties:{'application.name':'player'}}],
-    source_outputs:[{driver:'protocol-native.c',source:10,properties:{'application.name':'/call:transcriber','application.process.host':'ms-dev'}}]};
+    sink_inputs:[{driver:'protocol-native.c',sink:1,mute:false,corked:false,properties:{'application.name':'/tts:gallery','application.process.host':'vega'}},{driver:'protocol-native.c',sink:2,properties:{'application.name':'/narrate:renderer','application.process.host':'lyra'}},{driver:'protocol-native.c',sink:5,properties:{'application.name':'player'}}],
+    source_outputs:[{driver:'protocol-native.c',source:10,properties:{'application.name':'/call:transcriber','application.process.host':'lyra'}}]};
   const pactl=path.join(root,'pactl');
   await writeFile(pactl,`#!/bin/sh\ncase "$5" in\n list) cat <<'JSON'\n${JSON.stringify(list)}\nJSON\n ;;\n info) echo '{"default_sink_name":"vsink_music","default_source_name":"source.phone"}' ;;\n *) exit 2 ;;\nesac\n`,{mode:0o700});
   const ssh=path.join(root,'ssh');await writeFile(ssh,"#!/bin/sh\necho 'Connection refused' >&2\nexit 255\n",{mode:0o700});
@@ -55,7 +55,7 @@ try{
   const fixtureHosts=new Set(fixture.switchboard.map(n=>n.name));
 
   browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM?{executablePath:process.env.PLAYWRIGHT_CHROMIUM}:{})});
-  const context=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'UTC'}),page=await context.newPage();
+  const context=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'UTC',colorScheme:'dark'}),page=await context.newPage();
   const pageErrors=[],sent=[];page.on('pageerror',error=>pageErrors.push(error.message));
   page.on('console',m=>{if(m.type()==='error')pageErrors.push(m.text())});
   // Every command, before it leaves the browser: only the fixture's agents.
@@ -129,7 +129,7 @@ try{
   await page.mouse.up();await settle();
   board=await read();
   for(const title of dragged){assert.equal(sink(of(board,title).tts),'vsink_focus',title);assert.equal(sink(of(board,title).narrate),'vsink_focus',title)}
-  assert.match(await note(),/^✓ \/narrate sink=vsink_focus/);
+  assert.match(await note(),/^\/narrate sink=vsink_focus/);assert.equal(await page.locator('#sb-note').getAttribute('class'),'ok');
   await page.screenshot({path:path.join(out,'switchboard-routed.png')});
   // Undo puts every one of them back, the silent ones silent.
   await page.locator('#sb-undo').click();await settle();
@@ -186,7 +186,7 @@ try{
   await row('gallery').locator('.nm').click();await page.keyboard.press('Control+a');
   const held=sent.length;
   await page.selectOption('#sb-do-narrate','on');
-  assert.match(await note(),/^\/narrate on → 15 agents\?$/);
+  assert.match(await note(),/^\/narrate on for 15 agents\?$/);
   assert.equal(await page.locator('#sb-confirm').isVisible(),true);
   await page.screenshot({path:path.join(out,'switchboard-held.png')});
   await page.keyboard.press('Escape');
@@ -205,9 +205,9 @@ try{
   await page.locator('#sb-probe').click();await settle();
   await until(async()=>(await read()).agents.every(a=>a.tts.basis!=='assumed'&&a.narrate.basis!=='assumed'));
   assert.equal(await page.locator('#sb-wires path.assumed').count(),0);
-  assert.equal(of(await read(),'helsinki-ctrl').tts.on,true,'asked, the managed agent speaks');
+  assert.equal(of(await read(),'vega-ctrl').tts.on,true,'asked, the managed agent speaks');
   await page.locator('#sb-repin').click();await settle();
-  assert.equal(sent.at(-1),'repin → 0');assert.match(await note(),/^✓ Slots renumbered/);
+  assert.equal(sent.at(-1),'repin → 0');assert.match(await note(),/^Slots renumbered/);
   assert.equal(await page.locator('#sb-agents .sba .slot').first().textContent(),'1');
 
   // Light, narrow and short layouts: no page overflow, nothing clipped away.

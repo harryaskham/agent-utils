@@ -16,7 +16,7 @@
     packages = each (system: let pkgs = nixpkgs.legacyPackages.${system}; in rec {
       ag = pkgs.rustPlatform.buildRustPackage {
         pname = "ag";
-        version = "0.10.0";
+        version = "0.11.0";
         src = source;
         cargoDeps = (pkgs.rustPlatform.importCargoLock.override {
           fetchurl = attrs: pkgs.fetchurl (attrs // {
@@ -41,7 +41,8 @@
           # pactl (the switchboard reads Pulse with it) after the user's own.
           wrapProgram $out/bin/ag --prefix PATH : ${pkgs.lib.makeBinPath ([ pkgs.openssh pkgs.rsync ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.xdg-utils ])} ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.pulseaudio ]}"}
           mkdir -p $out/share/doc/ag
-          cp README.md acceptance.json gallery-acceptance.json fleet-acceptance.json tts-dash-acceptance.json audio-acceptance.json canvas-acceptance.json switchboard-acceptance.json $out/share/doc/ag/
+          cp README.md acceptance.json gallery-acceptance.json fleet-acceptance.json tts-dash-acceptance.json audio-acceptance.json canvas-acceptance.json switchboard-acceptance.json dash-acceptance.json $out/share/doc/ag/
+          cp fonts/LICENSE.txt $out/share/doc/ag/fonts-LICENSE.txt
         '';
         meta = {
           description = "Agent speech, images, audio, choices and health across your machines";

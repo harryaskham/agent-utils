@@ -47,14 +47,15 @@ async function post(path,body){
 }
 function note(text,cls=''){
   const n=$('sb-note');n.textContent=text;n.className=cls;n.title=text;clearTimeout(noteTimer);
+  if(cls==='ok'||cls==='bad')n.prepend(ag.icon(cls==='ok'?'check':'close'));
   $('sb-undo').hidden=!undo||cls===''||cls==='ask';$('sb-confirm').hidden=!held;
   if(cls==='ok')noteTimer=setTimeout(()=>{if(n.textContent===text){n.textContent='';n.title='';undo=null;$('sb-undo').hidden=true}},20000);
 }
 function report(text,result){
   const failed=(result.receipts||[]).filter(r=>!r.ok);
-  if(!failed.length){note(`✓ ${text} · ${result.sent} sent`,'ok');return}
+  if(!failed.length){note(`${text} · ${result.sent} sent`,'ok');return}
   const first=failed[0],why=first.error||first.notices?.[0]||'refused';
-  note(`✗ ${text} · ${failed.length} of ${result.receipts.length} failed · ${byKey(first.agent)?.title||first.agent}: ${why}`,'bad');
+  note(`${text} · ${failed.length} of ${result.receipts.length} failed · ${byKey(first.agent)?.title||first.agent}: ${why}`,'bad');
 }
 /** What puts these agents' speech back as the board shows it now: their sinks, then off for the silent. */
 function inverse(commands){
@@ -83,7 +84,7 @@ async function run(commands,undoing=false,confirmed=false){
   held=null;
   if(most>CONFIRM_OVER&&!confirmed){
     held={commands,undoing};
-    note(`${commands.map(c=>`/${c.command}${c.args?' '+c.args:''}`).join(', ')} → ${most} agents?`,'ask');
+    note(`${commands.map(c=>`/${c.command}${c.args?' '+c.args:''}`).join(', ')} for ${most} agents?`,'ask');
     return;
   }
   const back=undoing?[]:inverse(commands);undo=null;
@@ -91,27 +92,27 @@ async function run(commands,undoing=false,confirmed=false){
   try{
     for(const c of commands){
       const text=`/${c.command}${c.args?' '+c.args:''}`;
-      note(`${text} → ${c.agents.length===1?(byKey(c.agents[0])?.title||c.agents[0]):c.agents.length+' agents'}…`);
+      note(`${text} · ${c.agents.length===1?(byKey(c.agents[0])?.title||c.agents[0]):c.agents.length+' agents'}…`);
       const result=await post('/api/switchboard/send',c);
       if(result.board)apply(result.board);
       if(back.length)undo=back;
       report(text,result);
       if(result.failed)break;
     }
-  }catch(e){note('✗ '+e.message,'bad')}
+  }catch(e){note(e.message,'bad')}
   finally{busy=false;board.removeAttribute('aria-busy');if(pendingData&&!drag)apply(pendingData)}
 }
 async function act(path,body,label){
   if(busy)return;busy=true;board.setAttribute('aria-busy','true');note(label+'…');
-  try{const result=await post(path,body);if(result.board)apply(result.board);if(result.receipts)report(label,result);else note('✓ '+label,'ok')}
-  catch(e){note('✗ '+e.message,'bad')}
+  try{const result=await post(path,body);if(result.board)apply(result.board);if(result.receipts)report(label,result);else note(label,'ok')}
+  catch(e){note(e.message,'bad')}
   finally{busy=false;board.removeAttribute('aria-busy');if(pendingData&&!drag)apply(pendingData)}
 }
 
 // ---- commands a gesture comes to ------------------------------------------
 const liveKeys=keys=>keys.filter(k=>{const a=byKey(k);return a&&!a.gone});
 function routeTo(keys,channels,port){
-  if(!SAFE.test(port.name)){note(`✗ ${port.name}: not a name a command can carry`,'bad');return}
+  if(!SAFE.test(port.name)){note(`${port.name}: not a name a command can carry`,'bad');return}
   run(channels.map(ch=>({agents:liveKeys(keys),command:ch,args:'sink='+port.name})));
 }
 const switchTo=(keys,channels,on)=>run(channels.map(ch=>({agents:liveKeys(keys),command:ch,args:on?'on':'off'})));
@@ -122,7 +123,7 @@ function hangUp(keys){
 }
 function plugIn(keys,port){
   const alias=aliasOf(port);
-  if(!alias&&!SAFE.test(port.name)){note(`✗ ${port.name}: not a name a command can carry`,'bad');return}
+  if(!alias&&!SAFE.test(port.name)){note(`${port.name}: not a name a command can carry`,'bad');return}
   keys=liveKeys(keys);if(exclusive)keys=keys.slice(0,1);
   run([{agents:keys,command:$('sb-mode').value,args:alias||('source='+port.name),exclusive,source:port.id}]);
 }
@@ -197,7 +198,7 @@ function agentRow(agent){
   name.title=[agent.key,agent.cwd,agent.profile].filter(Boolean).join('\n');
   const phase=el('span','ph');
   if(agent.call){
-    const c=agent.call;phase.append(c.kind+' '+c.phase);
+    const c=agent.call;phase.append(el('span','pt',c.kind+' '+c.phase));
     if(c.mode==='ptt'){const t=el('button','','talk');t.dataset.verb='talk';t.setAttribute('aria-pressed',String(c.talking));t.title=c.talking?'Send':'Start recording';phase.append(t)}
     const m=el('button','',c.muted?'unmute':'mute');m.dataset.verb=c.muted?'unmute':'mute';m.setAttribute('aria-pressed',String(c.muted));phase.append(m);
   }
@@ -388,7 +389,7 @@ function click(d,e){
     const agent=byKey(d.key),keys=selected.has(d.key)?[...selected]:[d.key];if(!agent)return;
     if(d.jack==='mic'){
       if(agent.call)hangUp(keys);
-      else{const port=micPort();if(port)plugIn([d.key],port);else note('✗ no microphone is listed','bad')}
+      else{const port=micPort();if(port)plugIn([d.key],port);else note('no microphone is listed','bad')}
     }else switchTo(keys,[d.jack],!agent[d.jack].on);
     return;
   }

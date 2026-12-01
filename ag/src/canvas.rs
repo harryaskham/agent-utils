@@ -1077,7 +1077,12 @@ fn write_index(root: &Path, manifest: &Manifest<'_>) -> Result<PathBuf> {
     }
     let encoded = json.replace('<', "\\u003c").replace('&', "\\u0026");
     let index = root.join("index.html");
-    atomic(&index, PAGE.replace("__MANIFEST__", &encoded).as_bytes())?;
+    atomic(
+        &index,
+        crate::ui::compose(PAGE)
+            .replace("__MANIFEST__", &encoded)
+            .as_bytes(),
+    )?;
     // The dash updates an open viewer in place from this copy.
     atomic(&root.join("index.json"), json.as_bytes())?;
     Ok(index)

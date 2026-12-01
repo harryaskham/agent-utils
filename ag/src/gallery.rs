@@ -66,6 +66,11 @@ pub struct GalleryImage {
     pub sha256: String,
     pub label: String,
     pub src: String,
+    /// Pixels as a browser draws it; absent for a format ag does not read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct GalleryClip {
@@ -157,7 +162,7 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
-fn private_dir(path: &Path) -> Result<()> {
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -169,7 +174,7 @@ fn private_dir(path: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().expect("file parent"))?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
@@ -264,7 +269,7 @@ pub fn host_key(kind: MediaKind, host: &Host) -> String {
         .expect("serializable target"),
     )
 }
-fn url_path(path: &str) -> String {
+pub(crate) fn url_path(path: &str) -> String {
     path.bytes()
         .map(|b| {
             if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) {
@@ -438,6 +443,8 @@ struct Entry {
     record: MediaRecord,
     bytes: u64,
     src: String,
+    /// An image's width and height, for the wall's layout.
+    size: Option<(u32, u32)>,
 }
 fn catalog(
     kind: MediaKind,
@@ -495,11 +502,18 @@ fn catalog(
                         kind.name()
                     )));
                 }
+                let size = match kind {
+                    MediaKind::Image => {
+                        crate::thumbs::dimensions(&store::media_path(path, &id, kind)?)
+                    }
+                    MediaKind::Audio => None,
+                };
                 Ok(Entry {
                     host: host.into(),
                     src: format!("hosts/{key}/archive/{}", url_path(&id)),
                     bytes,
                     record,
+                    size,
                 })
             };
             match read() {
@@ -540,6 +554,8 @@ fn image_entry(entry: Entry) -> GalleryImage {
         sha256: entry.record.sha256,
         label,
         src: entry.src,
+        width: entry.size.map(|s| s.0),
+        height: entry.size.map(|s| s.1),
     }
 }
 fn clip_entry(entry: Entry) -> GalleryClip {
@@ -697,7 +713,15 @@ fn write_index(root: &Path, page: &str, manifest: &impl Serialize) -> Result<Pat
     }
     let encoded = json.replace('<', "\\u003c").replace('&', "\\u0026");
     let index = root.join("index.html");
-    atomic(&index, page.replace("__MANIFEST__", &encoded).as_bytes())?;
+    atomic(
+        &index,
+        crate::ui::compose(page)
+            .replace("__MANIFEST__", &encoded)
+            .as_bytes(),
+    )?;
+    // The dash hands an open viewer each newer manifest from this copy, and
+    // other clients read it instead of the page.
+    atomic(&root.join("index.json"), json.as_bytes())?;
     Ok(index)
 }
 fn image_receipt(pull: Pull) -> Result<GalleryReceipt> {

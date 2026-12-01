@@ -50,7 +50,14 @@ use std::{
     time::Duration,
 };
 
-const PAGE: &str = include_str!("../dash.html");
+/// The dash page with the shared stylesheet, script and type composed in.
+static PAGE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| crate::ui::compose(include_str!("../dash.html")));
+/// Previews being made at once: each decodes a whole image.
+const PREVIEW_WORKERS: usize = 3;
+/// `/api/events` streams at once, and how often each looks for a change.
+const MAX_EVENT_WATCHERS: usize = 32;
+const EVENTS_EVERY: Duration = Duration::from_millis(1000);
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// While someone is looking, choices older than this are refreshed in the background.
 const CHOICES_STALE_MS: u64 = 20_000;
@@ -147,6 +154,8 @@ pub struct AudioStatus {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Snapshot {
+    /// The ag serving this dash: which routes and fields a client can expect.
+    pub version: &'static str,
     pub choices: Option<FleetChoices>,
     pub choices_ms: Option<u64>,
     pub choices_refreshing: bool,
@@ -206,6 +215,10 @@ struct Dash {
     inflight: Mutex<HashSet<String>>,
     tts: Arc<Feed>,
     board: Option<BoardState>,
+    /// Limits how many image previews are being made at once.
+    previews: tokio::sync::Semaphore,
+    /// Limits `/api/events` streams.
+    watchers: Arc<tokio::sync::Semaphore>,
     shutdown: tokio_util::sync::CancellationToken,
 }
 type Shared = Arc<Dash>;
@@ -1008,8 +1021,12 @@ async fn index(
     if let Err(response) = dash.authorized(&headers) {
         return *response;
     }
-    let mut response = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], PAGE).into_response();
-    let csp = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+    let mut response = (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        PAGE.as_str(),
+    )
+        .into_response();
+    let csp = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; connect-src 'self'; frame-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(csp),
@@ -1020,17 +1037,15 @@ async fn index(
     response
 }
 
-async fn state(State(dash): State<Shared>, headers: HeaderMap) -> Response {
-    if let Err(response) = dash.authorized(&headers) {
-        return *response;
-    }
-    let stale = lock(&dash)
+/// The state as a client sees it: a watched dash keeps its questions fresh.
+fn current(dash: &Shared) -> Snapshot {
+    let stale = lock(dash)
         .choices_ms
         .is_none_or(|ms| now_ms().saturating_sub(ms) > CHOICES_STALE_MS);
     if stale {
-        refresh_choices(&dash);
+        refresh_choices(dash);
     }
-    let mut snapshot = lock(&dash).clone();
+    let mut snapshot = lock(dash).clone();
     snapshot.tts = Some(dash.tts.summary());
     snapshot.images.available = snapshot.images.available
         || dash
@@ -1044,10 +1059,174 @@ async fn state(State(dash): State<Shared>, headers: HeaderMap) -> Response {
         || dash
             .canvas_root()
             .is_some_and(|r| r.join("index.html").is_file());
-    let mut response = Json(snapshot).into_response();
+    snapshot
+}
+
+/// A request from another site's page (an `Origin` that is not this dash).
+/// A client that sends no `Origin` (a native app, curl) is not one.
+fn cross_origin(headers: &HeaderMap) -> bool {
+    headers.get(header::ORIGIN).is_some_and(|origin| {
+        origin
+            .to_str()
+            .ok()
+            .and_then(|o| o.split_once("://").map(|(_, h)| h))
+            .zip(headers.get(header::HOST).and_then(|h| h.to_str().ok()))
+            .is_none_or(|(o, h)| !o.eq_ignore_ascii_case(h))
+    })
+}
+
+/// `GET /api/state`: everything the dash shows. `?part=a,b` keeps only those
+/// top-level fields (and `version`). The answer carries an `ETag`; a request
+/// with a matching `If-None-Match` is answered 304 with no body, so a poll
+/// that finds nothing new costs a few bytes.
+async fn state(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    let mut value = serde_json::to_value(current(&dash)).expect("state serializes");
+    if let (Some(parts), Some(object)) = (query.get("part"), value.as_object_mut()) {
+        let keep: HashSet<&str> = parts.split(',').map(str::trim).collect();
+        object.retain(|key, _| key == "version" || keep.contains(key.as_str()));
+    }
+    let body = serde_json::to_vec(&value).expect("state serializes");
+    let tag = {
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(&body));
+        format!("\"{}\"", &digest[..16])
+    };
+    let unchanged = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|h| h.to_str().ok())
+        .is_some_and(|h| h.split(',').any(|t| t.trim() == tag || t.trim() == "*"));
+    let mut response = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+    };
+    let h = response.headers_mut();
+    if let Ok(tag) = HeaderValue::from_str(&tag) {
+        h.insert(header::ETAG, tag);
+    }
+    // Stored nowhere, and checked with the dash every time.
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
     response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+}
+
+/// What `/api/events` says about the state: enough to show counts and to know
+/// when to fetch a part of `/api/state`.
+fn summary_of(snapshot: &Snapshot) -> serde_json::Value {
+    serde_json::json!({
+        "version": snapshot.version,
+        "actionable": snapshot.choices.as_ref().map_or(0, |c| c.actionable),
+        "choices_ms": snapshot.choices_ms,
+        "doctor": snapshot.doctor.as_ref().map(|d| serde_json::json!({"status": d.status, "counts": d.counts})),
+        "loops": snapshot.loops.as_ref().map(|l| serde_json::json!({"loops": l.loops, "goals": l.goals})),
+        "images": {"finished_ms": snapshot.images.finished_ms, "images": snapshot.images.images},
+        "audio": {"finished_ms": snapshot.audio.finished_ms, "clips": snapshot.audio.clips},
+        "canvases": {"finished_ms": snapshot.canvases.finished_ms, "canvases": snapshot.canvases.canvases},
+        "switchboard": {"agents": snapshot.switchboard.agents, "routed": snapshot.switchboard.routed, "calls": snapshot.switchboard.calls},
+    })
+}
+
+/// The open questions, flat: each with its node and the agent asking.
+fn open_choices(snapshot: &Snapshot) -> serde_json::Value {
+    let open: Vec<serde_json::Value> = snapshot
+        .choices
+        .iter()
+        .flat_map(|fleet| &fleet.nodes)
+        .flat_map(|node| node.agents.iter().map(move |agent| (node, agent)))
+        .flat_map(|(node, agent)| {
+            agent.choices.iter().filter(|c| c.actionable).map(move |choice| {
+                serde_json::json!({
+                    "node": node.node, "host": node.host, "source": node.source,
+                    "agent": {"session": agent.session, "title": agent.title, "provider": agent.provider,
+                        "kind": agent.kind, "project": agent.project, "cwd": agent.cwd},
+                    "choice": choice,
+                })
+            })
+        })
+        .collect();
+    serde_json::json!({ "choices": open })
+}
+
+/// `GET /api/events` (server-sent events): `summary` at connect and whenever
+/// it changes, and `choices` (the open questions) at connect and whenever
+/// they change. A connected client keeps the questions as fresh as an open
+/// dash page does, and need not poll.
+async fn events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    if cross_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
+    }
+    let Ok(permit) = dash.watchers.clone().try_acquire_owned() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "5")],
+            "too many event streams",
+        )
+            .into_response();
+    };
+    let stream = futures_util::stream::unfold(
+        (
+            dash,
+            [String::new(), String::new()],
+            VecDeque::new(),
+            permit,
+        ),
+        |(dash, mut sent, mut queue, permit)| async move {
+            loop {
+                if let Some(event) = queue.pop_front() {
+                    return Some((
+                        Ok::<_, std::convert::Infallible>(event),
+                        (dash, sent, queue, permit),
+                    ));
+                }
+                if dash.shutdown.is_cancelled() {
+                    return None;
+                }
+                let snapshot = current(&dash);
+                let now = [
+                    ("summary", summary_of(&snapshot).to_string()),
+                    ("choices", open_choices(&snapshot).to_string()),
+                ];
+                for (slot, (name, json)) in sent.iter_mut().zip(now) {
+                    if *slot != json {
+                        queue.push_back(
+                            Event::default()
+                                .event(name)
+                                .retry(Duration::from_secs(2))
+                                .data(&json),
+                        );
+                        *slot = json;
+                    }
+                }
+                if queue.is_empty() {
+                    tokio::select! {
+                        _ = dash.shutdown.cancelled() => return None,
+                        _ = tokio::time::sleep(EVENTS_EVERY) => {}
+                    }
+                }
+            }
+        },
+    );
+    let mut response = Sse::new(stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response();
+    let h = response.headers_mut();
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     response
 }
 
@@ -1086,14 +1265,7 @@ async fn tts_events(
     if let Err(response) = dash.authorized(&headers) {
         return *response;
     }
-    if headers.get(header::ORIGIN).is_some_and(|origin| {
-        origin
-            .to_str()
-            .ok()
-            .and_then(|o| o.split_once("://").map(|(_, h)| h))
-            .zip(headers.get(header::HOST).and_then(|h| h.to_str().ok()))
-            .is_none_or(|(o, h)| !o.eq_ignore_ascii_case(h))
-    }) {
+    if cross_origin(&headers) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
     let Ok(permit) = dash.tts.clients.clone().try_acquire_owned() else {
@@ -1369,7 +1541,121 @@ async fn gallery_file(
     headers: HeaderMap,
     UrlPath(path): UrlPath<String>,
 ) -> Response {
-    media_file(&dash, MediaKind::Image, &headers, &path).await
+    match path.strip_prefix("thumb/") {
+        Some(original) => preview_file(&dash, &headers, original).await,
+        None => media_file(&dash, MediaKind::Image, &headers, &path).await,
+    }
+}
+
+/// An archive file's place under a cache root: `hosts/<key>/archive/…`, no
+/// traversal, never a sidecar.
+fn archive_path(path: &str) -> Option<PathBuf> {
+    let relative = PathBuf::from(path);
+    (path.starts_with("hosts/")
+        && relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        && relative
+            .components()
+            .nth(2)
+            .is_some_and(|c| c.as_os_str() == "archive")
+        && !path.ends_with(".json"))
+    .then_some(relative)
+}
+
+/// A small preview of an archived image for the wall (`/gallery/thumb/<src>`):
+/// made on first request, kept in the cache's `thumbs/`, and good for as long
+/// as the file is (archive names are content hashes). An image that already
+/// fits a preview, or that ag cannot decode, redirects to the original.
+async fn preview_file(dash: &Shared, headers: &HeaderMap, path: &str) -> Response {
+    if let Err(response) = dash.authorized(headers) {
+        return *response;
+    }
+    let missing = || (StatusCode::NOT_FOUND, "not found").into_response();
+    let (Some(root), Some(relative)) = (dash.media_root(MediaKind::Image), archive_path(path))
+    else {
+        return missing();
+    };
+    let Ok(full) = root.join(&relative).canonicalize() else {
+        return missing();
+    };
+    let Some(meta) = tokio::fs::metadata(&full)
+        .await
+        .ok()
+        .filter(|m| m.is_file() && m.len() <= MAX_FILE.max(MediaKind::Image.max_bytes() as u64))
+    else {
+        return missing();
+    };
+    if !full.starts_with(&root) {
+        return missing();
+    }
+    let original = || {
+        let mut response = StatusCode::TEMPORARY_REDIRECT.into_response();
+        if let Ok(value) = HeaderValue::from_str(&format!("/gallery/{}", gallery::url_path(path))) {
+            response.headers_mut().insert(header::LOCATION, value);
+        }
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=3600"),
+        );
+        response
+    };
+    let serve = |bytes: Vec<u8>| {
+        let mime = crate::thumbs::mime(&bytes);
+        let mut response = bytes.into_response();
+        let h = response.headers_mut();
+        h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
+        );
+        h.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        h.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=604800, immutable"),
+        );
+        response
+    };
+    let place = crate::thumbs::cached(&root, path, &meta);
+    let kept = |bytes: Vec<u8>| {
+        if bytes.is_empty() {
+            original()
+        } else {
+            serve(bytes)
+        }
+    };
+    if let Ok(bytes) = tokio::fs::read(&place).await {
+        return kept(bytes);
+    }
+    let Ok(_worker) = dash.previews.acquire().await else {
+        return original();
+    };
+    // Another request may have made it while this one waited its turn.
+    if let Ok(bytes) = tokio::fs::read(&place).await {
+        return kept(bytes);
+    }
+    let made = tokio::task::spawn_blocking(move || {
+        // An image that needs no preview, or cannot have one, is remembered
+        // as an empty file: it is not decoded again.
+        let bytes = match crate::thumbs::make(&full) {
+            Ok(Some(preview)) => preview.bytes,
+            Ok(None) | Err(_) => vec![],
+        };
+        if let Some(parent) = place.parent() {
+            if gallery::private_dir(parent).is_ok() {
+                let _ = gallery::atomic(&place, &bytes);
+            }
+        }
+        bytes
+    })
+    .await;
+    match made {
+        Ok(bytes) => kept(bytes),
+        Err(_) => original(),
+    }
 }
 
 async fn audio_file(
@@ -1389,21 +1675,15 @@ async fn media_file(dash: &Shared, kind: MediaKind, headers: &HeaderMap, path: &
     let Some(root) = dash.media_root(kind) else {
         return (StatusCode::NOT_FOUND, "no cache yet").into_response();
     };
-    let relative = PathBuf::from(path);
     let index = path == "index.html";
-    let safe = index
-        || (path.starts_with("hosts/")
-            && relative
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)))
-            && relative
-                .components()
-                .nth(2)
-                .is_some_and(|c| c.as_os_str() == "archive")
-            && !path.ends_with(".json"));
-    if !safe {
+    let manifest = path == "index.json";
+    let relative = if index || manifest {
+        PathBuf::from(path)
+    } else if let Some(relative) = archive_path(path) {
+        relative
+    } else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
-    }
+    };
     let Ok(full) = root.join(&relative).canonicalize() else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
@@ -1418,16 +1698,35 @@ async fn media_file(dash: &Shared, kind: MediaKind, headers: &HeaderMap, path: &
     if !full.starts_with(&root) {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     }
+    if manifest {
+        // The manifest alone, for an open viewer's in-place update and for
+        // clients that are not this page.
+        let Ok(bytes) = tokio::fs::read(&full).await else {
+            return (StatusCode::NOT_FOUND, "not found").into_response();
+        };
+        let mut response = ([(header::CONTENT_TYPE, "application/json")], bytes).into_response();
+        let h = response.headers_mut();
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
+        );
+        h.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return response;
+    }
     if index {
         let Ok(bytes) = tokio::fs::read(&full).await else {
             return (StatusCode::NOT_FOUND, "not found").into_response();
         };
         let csp = match kind {
             MediaKind::Image => {
-                "default-src 'none'; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'"
+                "default-src 'none'; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'"
             }
             MediaKind::Audio => {
-                "default-src 'none'; media-src 'self'; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'"
+                "default-src 'none'; media-src 'self'; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'"
             }
         };
         let mut response =
@@ -1475,6 +1774,8 @@ async fn media_file(dash: &Shared, kind: MediaKind, headers: &HeaderMap, path: &
             Err(error) => Some((Err::<axum::body::Bytes, _>(error), None)),
         }
     });
+    // Fused: a wrapping layer may poll once more after the end.
+    let stream = futures_util::StreamExt::fuse(stream);
     let mut response = axum::body::Body::from_stream(stream).into_response();
     *response.status_mut() = status;
     let h = response.headers_mut();
@@ -1560,7 +1861,7 @@ async fn canvas_file(
     } else if index {
         (
             "text/html; charset=utf-8",
-            "default-src 'none'; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'",
+            "default-src 'none'; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'",
             "no-store",
         )
     } else {
@@ -1714,6 +2015,7 @@ pub async fn run(
         .filter_map(|(h, e)| Some((h.name.clone(), e.clone()?)))
         .collect();
     let snapshot = Snapshot {
+        version: env!("CARGO_PKG_VERSION"),
         refresh_seconds: options.refresh.as_secs(),
         image_refresh_seconds: options.image_refresh.as_secs(),
         images: ImageStatus {
@@ -1786,11 +2088,14 @@ pub async fn run(
         inflight: Mutex::new(HashSet::new()),
         tts,
         board,
+        previews: tokio::sync::Semaphore::new(PREVIEW_WORKERS),
+        watchers: Arc::new(tokio::sync::Semaphore::new(MAX_EVENT_WATCHERS)),
         shutdown: shutdown.clone(),
     });
     let router = Router::new()
         .route("/", get(index))
         .route("/api/state", get(state))
+        .route("/api/events", get(events))
         .route("/tts.js", get(tts_script))
         .route("/api/tts", get(tts_snapshot))
         .route("/api/tts/events", get(tts_events))
@@ -1805,6 +2110,32 @@ pub async fn run(
         .route("/gallery/{*path}", get(gallery_file))
         .route("/audio/{*path}", get(audio_file))
         .route("/canvases/{*path}", get(canvas_file))
+        // Pages, manifests and vector renders travel gzipped (the gallery's
+        // manifest is megabytes of JSON); media and streams are left alone.
+        .layer(
+            tower_http::compression::CompressionLayer::new().compress_when(
+                |_: StatusCode,
+                 _: axum::http::Version,
+                 headers: &HeaderMap,
+                 _: &axum::http::Extensions| {
+                    !headers.contains_key(header::CONTENT_RANGE)
+                        && headers
+                            .get(header::CONTENT_TYPE)
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|kind| {
+                                [
+                                    "text/html",
+                                    "application/json",
+                                    "text/javascript",
+                                    "application/javascript",
+                                    "image/svg+xml",
+                                ]
+                                .iter()
+                                .any(|text| kind.starts_with(text))
+                            })
+                },
+            ),
+        )
         .with_state(dash.clone());
     ready(&Started {
         url: match &token {

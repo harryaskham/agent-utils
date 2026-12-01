@@ -23,11 +23,12 @@ The generated private HTML works locally with relative cached image paths. It em
 
 ## Interaction
 
-- Node and agent filters, plus label/ID search.
-- 120 thumbnails per page, lazy image loading and access to every page.
-- Click a thumbnail for full-size inspection; ←/→ browse, +/− zoom, Fit resets, drag pans, Escape closes.
-- Desktop/mobile layout and dark/light themes.
-- Provenance includes node, agent, timestamp, image ID, bytes and SHA-256.
+- Node and agent filters, plus label/ID search; the count says how many of the whole match.
+- A wall, not pages: rows fill the width with every image at its own shape (the manifest records each image's pixel size), grouped by day under a sticky heading, and drawn only near what is on screen. S/M/L sets the row height.
+- Click an image for the full-window preview: wheel, pinch or +/− zoom about the pointer, drag pans, `0` fits, `1` is 1:1, ←/→ or a swipe browse, Escape closes and returns focus to the wall. On a phone it takes the whole screen.
+- `i` opens provenance: node, agent, timestamp, pixel size, bytes, type, image ID and SHA-256.
+- Dark/light themes (the system's until one is chosen) and a phone layout with one row of tools.
+- Served by `ag dash`, the wall shows previews the dash makes on first view (fit to 1440×480, kept in the cache); opened from a file it shows the originals. A newer sync arrives in place, without a reload.
 
 ## Validation and visual review
 
@@ -39,9 +40,11 @@ Actual browser tests verified: all-pages reachability, cached-offline node filte
 
 | State | Evidence | Review finding |
 | --- | --- | --- |
-| Desktop contact sheet | [Screenshot](assets/ag-gallery/desktop.png) | Four columns with image-dominant tiles and aligned node/agent provenance. Offline and synced node receipts remain distinct above the grid. |
-| Narrow viewport | [Screenshot](assets/ag-gallery/mobile.png) | Search moves to a full-width row; two-column images and stacked host receipts stay within 390 px without horizontal overflow. |
-| Full-size preview | [Screenshot](assets/ag-gallery/preview.png) | Image stays contained above a separate metadata area; browsing, zoom/Fit and close controls remain available. |
-| Light theme | [Screenshot](assets/ag-gallery/light.png) | Theme changes all gallery chrome; original dark screenshot pixels remain unchanged as content. |
+| Wall, 1440×900 | [Screenshot](assets/ag-gallery/desktop.png) | Rows end at both edges; wide charts, phone captures and square icons keep their shapes in one row. Two bars (the dash's and the viewer's) stand above the first image, about 130 px in all. |
+| Phone, 390×844 | [Screenshot](assets/ag-gallery/mobile.png) | One row of tools; two to four images a row at their own shapes; the views sit at the bottom edge. No horizontal overflow. |
+| Full-window preview | [Screenshot](assets/ag-gallery/preview.png) | The whole image fits the stage; position, zoom and provenance sit in one bar and a side panel. |
+| Light theme | [Screenshot](assets/ag-gallery/light.png) | The theme changes all chrome; image pixels are untouched. |
+
+The four captures above are from `scripts/ag-dash-polish-qa.mjs` (ag 0.11), which draws its own images and never reads the fleet. The paragraphs before them describe the 0.3 review.
 
 Intentional limitations: source removal does not prune this additive cache; unsupported browser formats have explicit placeholders; this is a static snapshot, so run `ag image pull` or `ag image` again to refresh. No remote package installation or system switch occurs.

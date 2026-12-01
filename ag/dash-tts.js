@@ -33,7 +33,7 @@ function statusBar(){
   follow.textContent=following?'Pause':pending?`Live · ${pending>=MAX?'500+':pending} new`:'Follow live';
   follow.setAttribute('aria-pressed',String(following));
   $('tts-notice').textContent=notice;
-  $('tts-count').textContent=`${records.length} recent`+(evicted?' · bounded history':'');
+  $('tts-count').textContent=`${records.length} recent`+(evicted?' · bounded':'');
 }
 function updateHosts(){
   const current=host.value;
@@ -50,7 +50,7 @@ function render(){
   updateHosts();
   const oldTop=list.scrollTop,fragment=document.createDocumentFragment(),filtered=records.filter(matches);
   for(const entry of filtered){
-    const r=entry.record,row=node('article','speech');row.dataset.id=entry.id;
+    const r=entry.record,row=node('article','speech');row.dataset.id=entry.id;row.dataset.kind=r.kind||'';
     const meta=node('div','speech-meta'),clock=node('time','',time(r.timestamp));clock.dateTime=r.timestamp;clock.title=r.timestamp;
     const type=node('span','speech-kind',r.kind||'speech');type.dataset.kind=r.kind;
     const agent=node('b','speech-agent',r.agent||r.session||'unknown');agent.title=[r.session,r.cwd].filter(Boolean).join('\n');
@@ -111,7 +111,7 @@ window.agTts={
     if(!value)return;
     enabled=value.enabled;running=value.running;evicted=value.evicted_events;
     if(!cursor){nodes=new Map(value.nodes.map(n=>[n.host,n]));updateHosts()}
-    $('b-tts').textContent=enabled?'live':'off';
+    $('b-tts').className='badge'+(enabled&&running?' live':'');
     if(!enabled){close();schedule(true)}else open();
     statusBar();
   },

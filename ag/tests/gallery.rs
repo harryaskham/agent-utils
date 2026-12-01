@@ -111,6 +111,64 @@ fn all_images_incremental_cache_offline_and_no_html_injection() {
 }
 
 #[test]
+fn the_manifest_gives_each_image_its_size_and_is_written_as_json_too() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    fs::create_dir_all(source.join("agent")).unwrap();
+    let share = |name: &str, mime: &str, bytes: Vec<u8>| {
+        let id = format!("agent/{name}");
+        fs::write(source.join(&id), &bytes).unwrap();
+        fs::write(source.join(format!("{id}.json")), json!({"version":1,"id":id,"agent":"agent","sha256":format!("{:x}",Sha256::digest(&bytes)),"bytes":bytes.len(),"mimeType":mime,"timestamp":"2026-10-07T08:00:00Z","source":{"label":name}}).to_string()).unwrap();
+    };
+    let mut png = std::io::Cursor::new(vec![]);
+    image::RgbImage::from_pixel(320, 200, image::Rgb([1, 2, 3]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    share("img-00001.png", "image/png", png.into_inner());
+    share(
+        "img-00002.svg",
+        "image/svg+xml",
+        b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 3'/>".to_vec(),
+    );
+    let receipt = service(root.path(), &source)
+        .image_gallery(input())
+        .unwrap();
+    assert_eq!(receipt.images, 2);
+    let data = manifest(&receipt.index);
+    let by = |name: &str| {
+        data["images"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"].as_str().unwrap().ends_with(name))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(
+        (&by("png")["width"], &by("png")["height"]),
+        (&json!(320), &json!(200))
+    );
+    // A vector drawing has no pixel size: the field is left out.
+    assert!(by("svg").get("width").is_none() && by("svg").get("height").is_none());
+    // The same manifest beside the page, for the dash and other clients.
+    let copy: Value =
+        serde_json::from_slice(&fs::read(receipt.cache_dir.join("index.json")).unwrap()).unwrap();
+    assert_eq!(copy, data);
+    assert_eq!(
+        fs::metadata(receipt.cache_dir.join("index.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    // The page carries its own type and style: it also opens from a file.
+    let html = fs::read_to_string(&receipt.index).unwrap();
+    assert!(html.contains("font-src data:") && html.contains("data:font/woff2;base64,"));
+    assert!(!html.contains("/*ag:css*/") && !html.contains("/*ag:js*/"));
+}
+
+#[test]
 fn invalid_images_and_source_links_never_enter_the_gallery() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");

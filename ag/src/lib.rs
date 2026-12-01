@@ -18,7 +18,9 @@ pub mod service;
 pub mod speech;
 pub mod store;
 pub mod switchboard;
+pub mod thumbs;
 pub mod transport;
+pub mod ui;
 pub use error::{Error, Result};
 
 pub fn terminal_text(value: &str) -> String {

@@ -31,6 +31,31 @@ Explicit `kitty_image_preview_show` calls also preserve the shown image, includi
 
 A read-only probe of `ms-mac` found that its SSH/login PATH already included the Nix profile locations, but `ag` was not installed there. Login initialization cannot deploy a missing executable: each target needs the updated Collective package installed, or an explicit `hosts[].command` pointing to an installed binary. Running `cltv-run ag` on the collector alone does not install its peers. The transport now reports that distinction explicitly and never builds or switches a remote system automatically.
 
+## The dash, redrawn (ag 0.11)
+
+`ag dash` and the three viewers it frames (`ag image`, `ag audio`, `ag canvas`) now share one design layer: the same tokens, type (Atkinson Hyperlegible Next and Mono, embedded), icons and controls, composed into every page at build time. One theme, the system's until chosen, is shared by the dash and the viewers. A 2 px rail at the left edge carries state everywhere: amber for a question waiting, green for what is playing or selected, violet for a call.
+
+- **One bar.** Views, freshness, refresh and theme in 48 px. On a phone the views are a bar of icons at the bottom edge and a question opens on its own screen.
+- **Images are a wall.** Every image at its own shape in rows that fill the width, grouped by day, drawn only near what is on screen. The dash makes previews on first view and keeps them, so the wall loads a few dozen KiB an image where it loaded the originals.
+- **A real preview.** Full window (the whole screen on a phone): wheel, pinch and keys zoom about the pointer, drag pans, a swipe or arrows browse, `i` shows provenance.
+- **Syncs arrive in place.** No reload: new items appear at the top, or wait behind an **n new** pill when you are reading further down.
+- **Health is a matrix** of nodes by checks on a wide screen and a list that opens per node on a phone. Loops, speech and the switchboard keep their behaviour in the new dress.
+- **For other clients** (the Android app reads these): `index.json` manifests with image sizes, `/gallery/thumb/…`, `ETag` and `?part=` on `/api/state`, `version`, and `/api/events` (SSE: a summary and the open questions). Text responses are gzipped.
+
+![Choices](assets/ag/fleet/choices-dark-1440x900.png)
+
+![The image wall](assets/ag-gallery/desktop.png)
+
+| | |
+| --- | --- |
+| Preview | [1440×900](assets/ag-gallery/preview.png), [phone](assets/ag/dash/preview-dark-390x844.png) |
+| Wall | [light](assets/ag-gallery/light.png), [phone](assets/ag-gallery/mobile.png) |
+| Health | [matrix](assets/ag/fleet/health-dark-1440x900.png), [phone](assets/ag/dash/health-dark-390x844.png) |
+| A question on a phone | [390×844](assets/ag/dash/question-dark-390x844.png), [list, light](assets/ag/fleet/choices-light-390x844.png) |
+| Loops, canvases | [loops](assets/ag/dash/loops-dark-1440x900.png), [canvases](assets/ag/dash/canvases-dark-1440x900.png) |
+
+Every capture is from `scripts/ag-dash-polish-qa.mjs` ([receipt](assets/ag/dash/receipt.json), [contract](../ag/dash-acceptance.json)): a fake fleet with drawn images, never the real one. `node scripts/ag-dash-demo.mjs` serves the same fixture to look at by hand. Details: [the dash](../ag/README.md#live-dashboard-ag-dash), [the gallery](ag-gallery.md).
+
 ## Speech switchboard (ag 0.10)
 
 `ag switchboard` and the dash's **Switchboard** tab show which agents speak through which Pulse sinks and which microphones reach which agents, across every node's pi-daemon sessions, and change it: select agents (click, cmd/ctrl-click, drag down the list) and drag on to a sink, a microphone or Off. Each change is the session's own `/tts`, `/narrate`, `/call`, `/stt` or `/ptt` command, submitted over the node's pi-daemon `/chord` (no SSH, no model turn), so it works from any node that can reach the others' daemons. A route the session never set is shown as assumed (dashed) until **Probe** asks it. Agents keep a stable numbered slot until **Repin**, which a key grid can address (`ag switchboard send -a 3 …`). See [the switchboard](../ag/README.md#speech-switchboard-ag-switchboard).
@@ -48,8 +73,6 @@ Agents can now share audio deliberately — songs, sound candidates, samples —
 ## Fleet choices, health and dashboard (ag 0.4)
 
 `ag choices` answers pending agent questions from every node in one TUI, reading the AHP `inputNeeded` state of each node's pi-daemon (Durable sessions), pi-daemon bridge (TUI Pis) and, when it runs, Paratenic, and answering with `chat/inputCompleted`; none of the three depends on another. `ag doctor` checks SSH, pi-daemon, the bridge, Paratenic (optional), speech and media freshness per node, reporting down nodes quietly as offline. `ag dash` serves them together as one live local page (choices, health, streaming TTS, embedded gallery) with periodic refresh and image pulls while it runs. See the [ag guide](../ag/README.md#fleet-choices-ag-choices) and [`fleet-acceptance.json`](../ag/fleet-acceptance.json).
-
-![ag dash choices](assets/ag/fleet/choices-dark-1440x900.png)
 
 ![ag choices TUI](assets/ag/fleet/tui-form-118x30.png)
 
