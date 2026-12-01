@@ -21,20 +21,37 @@ fn switchboard_nodes() -> Vec<serde_json::Value> {
     };
     let nodes: Vec<(&str, fake_ahp::Fake)> = vec![
         (
-            "helsinki",
+            "vega",
             fake_ahp::Fake {
                 chord_sessions: vec![
                     row("chord-h1", "gallery", "personal", 5, true),
                     row("chord-h2", "planner", "personal", 40, false),
                     row("chord-h3", "notes", "personal", 300, false),
-                    row("helsinki-ctrl", "helsinki-ctrl", "cacophony", 90, true),
+                    row("vega-ctrl", "vega-ctrl", "cacophony", 90, true),
                 ],
                 speech: vec![("chord-h1".into(), saved(true, None, true))],
+                // One node's Durable session asks; the others' question is answered.
+                answered: vec!["12".into()],
+                loops_docs: vec![
+                    (
+                        "chord-h1".into(),
+                        json!({"last": 2, "loops": {
+                            "1": {"taskId": "1", "prompt": "Check the gallery sync and say what changed since the last look.", "intervalSecs": 600, "startedAt": now - 250_000, "deliverAs": "followUp"},
+                            "2": {"taskId": "2", "kind": "goal", "prompt": "every viewer passes its browser checks at phone and desktop sizes", "nudges": 3, "maxNudges": 50, "startedAt": now - 900_000},
+                        }}),
+                    ),
+                    (
+                        "vega-ctrl".into(),
+                        json!({"last": 1, "loops": {
+                            "1": {"taskId": "1", "prompt": "Controller sweep: read the board, hand out what is ready, and report anything stuck for more than an hour.", "intervalSecs": 1800, "startedAt": now - 1_200_000, "deliverAs": "steer"},
+                        }}),
+                    ),
+                ],
                 ..Default::default()
             },
         ),
         (
-            "ms-dev",
+            "lyra",
             fake_ahp::Fake {
                 chord_sessions: vec![
                     row("chord-d1", "renderer", "personal", 2, true),
@@ -44,11 +61,28 @@ fn switchboard_nodes() -> Vec<serde_json::Value> {
                     row("chord-d5", "synth", "personal", 400, false),
                     row("chord-d6", "tui-client", "personal", 700, false),
                     row("chord-d7", "usage", "personal", 900, false),
-                    row("ms-dev-health-0", "ms-dev-health-0", "cacophony", 30, true),
+                    row("lyra-health-0", "lyra-health-0", "cacophony", 30, true),
                 ],
                 speech: vec![
                     ("chord-d2".into(), saved(false, None, true)),
-                    ("ms-dev-health-0".into(), saved(false, None, false)),
+                    ("lyra-health-0".into(), saved(false, None, false)),
+                ],
+                answered: vec!["12".into()],
+                loops_docs: vec![
+                    (
+                        "chord-d1".into(),
+                        json!({"last": 3, "loops": {
+                            "1": {"taskId": "1", "prompt": "Render the nightly preview set and share the three that changed most.", "intervalSecs": 10_800, "startedAt": now - 4_000_000, "deliverAs": "followUp"},
+                            "2": {"taskId": "2", "kind": "cron", "prompt": "Morning summary of what shipped overnight.", "cron": {"expression": "0 9 * * 1-5", "timeZone": "Europe/London"}, "nextAt": now + 50_000_000},
+                            "3": {"taskId": "3", "kind": "after", "prompt": "Re-run the slow suite once the cache is warm.", "nextAt": now + 1_500_000},
+                        }}),
+                    ),
+                    (
+                        "chord-d4".into(),
+                        json!({"last": 1, "loops": {
+                            "1": {"taskId": "1", "prompt": "Review queue: take the oldest open change, read it fully, and leave findings.", "intervalSecs": 540, "startedAt": now - 100_000, "deliverAs": "followUp"},
+                        }}),
+                    ),
                 ],
                 voice: vec![(
                     "chord-d3".into(),
@@ -62,7 +96,7 @@ fn switchboard_nodes() -> Vec<serde_json::Value> {
             },
         ),
         (
-            "ms-mac",
+            "juno",
             fake_ahp::Fake {
                 chord_sessions: vec![
                     row("chord-m1", "ideas", "personal", 8, true),

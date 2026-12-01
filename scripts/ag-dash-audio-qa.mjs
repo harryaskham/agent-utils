@@ -36,7 +36,7 @@ try{
     await writeFile(file+'.json',JSON.stringify({version:1,id,sha256:createHash('sha256').update(bytes).digest('hex'),mimeType:mime,bytes:bytes.length,timestamp:`2026-10-14T0${i}:12:00.000Z`,agent,session:'fixture',host:'fixture',source:{kind:'tool',tool:'audio_share',label:path.basename(file)},title,...(description?{description}:{}),durationMs:Math.round(seconds*1000)}));
   }
   const ssh=path.join(root,'ssh');await writeFile(ssh,"#!/bin/sh\necho 'Connection refused' >&2\nexit 255\n",{mode:0o700});
-  await writeFile(path.join(root,'config.json'),JSON.stringify({hosts:[{name:'helsinki',local:true,paths:{audio_dir:archive}},{name:'astra',address:'fixture-offline'}],ssh_command:ssh,paratenic:{enabled:false},paths:{tts_feed:path.join(root,'speech.jsonl'),tts_mute:path.join(root,'mute.json')}}));
+  await writeFile(path.join(root,'config.json'),JSON.stringify({hosts:[{name:'vega',local:true,paths:{audio_dir:archive}},{name:'juno',address:'fixture-offline'}],ssh_command:ssh,paratenic:{enabled:false},paths:{tts_feed:path.join(root,'speech.jsonl'),tts_mute:path.join(root,'mute.json')}}));
   server=spawn(process.env.AG_TEST_BIN||path.join(repo,'ag/target/debug/ag'),['--json','--config',path.join(root,'config.json'),'dash','--no-images','--no-tts','--no-open','--bind','127.0.0.1:0'],{env:{PATH:process.env.PATH,HOME:root,XDG_STATE_HOME:path.join(root,'state'),XDG_CONFIG_HOME:path.join(root,'config'),XDG_CACHE_HOME:path.join(root,'cache')},stdio:['ignore','pipe','pipe']});
   let stdout='',errors='';server.stdout.on('data',v=>stdout+=v);server.stderr.on('data',v=>errors=(errors+v).slice(-4000));
   await until(()=>stdout.includes('\n'));
@@ -46,9 +46,9 @@ try{
   await until(async()=>(await state()).audio.available===true);
   const first=await state();
   assert.equal(first.audio.clips,clips.length);
-  assert.equal(first.audio.hosts.find(h=>h.host==='astra').state,'unavailable');
+  assert.equal(first.audio.hosts.find(h=>h.host==='juno').state,'unavailable');
   browser=await chromium.launch({headless:true,args:['--autoplay-policy=no-user-gesture-required'],...(process.env.PLAYWRIGHT_CHROMIUM?{executablePath:process.env.PLAYWRIGHT_CHROMIUM}:{})});
-  const context=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'UTC'}),page=await context.newPage();
+  const context=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'UTC',colorScheme:'dark'}),page=await context.newPage();
   const pageErrors=[];page.on('pageerror',error=>pageErrors.push(error.message));
   const ranged=[];page.on('request',request=>{if(request.url().includes('/audio/hosts/')&&request.headers().range)ranged.push(request.headers().range)});
   await page.goto(ready.url);
@@ -56,7 +56,8 @@ try{
   assert.equal(await page.locator('#b-audio').textContent(),String(clips.length));
   const frame=page.frameLocator('#audframe iframe');
   await frame.locator('.clip').nth(clips.length-1).waitFor();
-  assert.match(await page.locator('#audstatus').textContent(),/6 clips · 0:41 · pulled/);
+  assert.equal(await frame.locator('#count').textContent(),'6 clips');
+  await until(async()=>/^synced /.test(await frame.locator('#sync .status').textContent()));
   // Newest first; the AIFF row explains it cannot play in Chromium.
   assert.equal(await frame.locator('.clip .title').first().textContent(),'Legacy AIFF export');
   assert.match(await frame.locator('.clip').first().textContent(),/cannot play audio\/aiff/);
@@ -70,26 +71,39 @@ try{
   assert.ok(ranged.length>0,'media requests used Range');
   assert.equal(await frame.locator('#np-title').textContent(),'Bossa riff in E minor (take 3)');
   await page.screenshot({path:path.join(out,'audio-playing-dark-1440x900.png')});
-  // A background sync while playing must not reload the player.
+  // A clip synced while one plays waits behind a pill; taking it interrupts nothing.
+  {const file=path.join(archive,'ui-agent',`aud-${'7'.padStart(64,'0')}.wav`);
+   execFileSync('ffmpeg',['-loglevel','error','-y','-f','lavfi','-i','sine=frequency=660:duration=2','-ac','2','-ar','44100',file]);
+   const bytes=await readFile(file);
+   await writeFile(file+'.json',JSON.stringify({version:1,id:`ui-agent/${path.basename(file)}`,sha256:createHash('sha256').update(bytes).digest('hex'),mimeType:'audio/wav',bytes:bytes.length,timestamp:'2026-10-14T09:12:00.000Z',agent:'ui-agent',session:'fixture',host:'fixture',source:{kind:'tool',tool:'audio_share',label:path.basename(file)},title:'Arrived mid-playback',durationMs:2000}))}
   const before=(await state()).audio.finished_ms;
   await fetch(origin+'/api/refresh',{method:'POST',headers:{cookie,'x-ag-dash':'1','content-type':'application/json'},body:JSON.stringify({what:['audio']})});
   await until(async()=>(await state()).audio.finished_ms>before);
-  await until(async()=>!(await page.locator('#audreload').isHidden()),8000);
+  await frame.locator('#newpill:not([hidden])').waitFor({timeout:8000});
+  assert.equal(await frame.locator('#newpill').innerText(),'1 new');
+  assert.equal(await frame.getByText('Arrived mid-playback').count(),0);
   assert.equal(await player.evaluate(p=>!p.paused),true,'still playing after sync');
-  await page.locator('#audreload').click();
-  await until(async()=>await page.locator('#audreload').isHidden());
+  await frame.locator('#newpill').click();
+  await frame.getByText('Arrived mid-playback').waitFor();
+  assert.equal(await frame.locator('#count').textContent(),'7 clips');
+  assert.equal(await player.evaluate(p=>!p.paused),true,'still playing after taking the new clip');
+  assert.equal(await frame.locator('#np-title').textContent(),'Bossa riff in E minor (take 3)');
+  await player.evaluate(p=>p.pause());
   // Keyboard: j/k select, Space plays, n advances; filters narrow by agent.
   await frame.locator('#list').focus();
   await page.keyboard.press('j');await page.keyboard.press('Space');
   await until(async()=>await frame.locator('#player').evaluate(p=>!p.paused));
   await frame.locator('#player').evaluate(p=>p.pause());
   await frame.locator('#agent').selectOption('ui-agent');
-  assert.equal(await frame.locator('.clip').count(),2);
+  assert.equal(await frame.locator('.clip').count(),3);
   await frame.locator('#agent').selectOption('');
   await frame.locator('#search').fill('rain');
   assert.equal(await frame.locator('.clip').count(),1);
   await frame.locator('#search').fill('');
-  await frame.locator('#theme').click();await page.locator('#theme').click();
+  // One switch: the framed player follows the dash's theme.
+  assert.equal(await frame.locator('#theme').isVisible(),false);
+  await page.locator('#theme').click();
+  await until(async()=>await frame.locator('html').getAttribute('data-theme')==='light');
   await page.screenshot({path:path.join(out,'audio-light-1440x900.png')});
   for(const [width,height] of [[390,844],[320,600]]){
     await page.setViewportSize({width,height});

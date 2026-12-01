@@ -1228,6 +1228,368 @@ fn dash_serves_the_gallery_cache_with_restrictive_headers() {
     );
 }
 
+/// As [`http`], for answers that are not text; `until` stops reading a
+/// stream that never ends once its text contains every marker.
+fn http_bytes(
+    address: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    until: &[&str],
+) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    let mut request = format!("GET {path} HTTP/1.1\r\nConnection: close\r\nHost: {address}\r\n");
+    for (k, v) in headers {
+        request.push_str(&format!("{k}: {v}\r\n"));
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = vec![];
+    let mut chunk = [0u8; 16 * 1024];
+    loop {
+        let n = stream.read(&mut chunk).unwrap();
+        if n == 0 {
+            break;
+        }
+        response.extend_from_slice(&chunk[..n]);
+        let text = String::from_utf8_lossy(&response);
+        if !until.is_empty() && until.iter().all(|m| text.contains(m)) {
+            break;
+        }
+    }
+    let at = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .expect("a header block");
+    let head = String::from_utf8_lossy(&response[..at]).to_string();
+    let code = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (code, head, response[at + 4..].to_vec())
+}
+
+/// A chunked body's bytes.
+fn dechunk(mut body: &[u8]) -> Vec<u8> {
+    let mut out = vec![];
+    while let Some(at) = body.windows(2).position(|w| w == b"\r\n") {
+        let size =
+            usize::from_str_radix(std::str::from_utf8(&body[..at]).unwrap().trim(), 16).unwrap();
+        if size == 0 {
+            break;
+        }
+        out.extend_from_slice(&body[at + 2..at + 2 + size]);
+        body = &body[at + 2 + size + 2..];
+    }
+    out
+}
+
+#[test]
+fn dash_makes_previews_inside_the_archive_and_serves_the_manifest() {
+    let (address, _fake) = fake_host();
+    let fixture = Fixture::new(&[("alpha", url(address))]);
+    let cache = fixture.temp.path().join("cache/ag/images");
+    let archive = cache.join("hosts/abc/archive/agent");
+    std::fs::create_dir_all(&archive).unwrap();
+    std::fs::write(
+        cache.join("index.html"),
+        "<!doctype html><title>gallery</title>",
+    )
+    .unwrap();
+    std::fs::write(
+        cache.join("index.json"),
+        r#"{"version":1,"images":[],"hosts":[]}"#,
+    )
+    .unwrap();
+    // A photograph-like image (no two neighbours alike), far over the box.
+    let photo = image::RgbImage::from_fn(2400, 1600, |x, y| {
+        let n = x
+            .wrapping_mul(2_654_435_761)
+            .wrapping_add(y.wrapping_mul(40_503))
+            >> 13;
+        image::Rgb([
+            (x / 10) as u8 ^ (n as u8 & 31),
+            (y / 7) as u8,
+            (n >> 3) as u8 & 63,
+        ])
+    });
+    photo.save(archive.join("img-photo.png")).unwrap();
+    image::RgbImage::from_pixel(64, 64, image::Rgb([9, 9, 9]))
+        .save(archive.join("img-icon.png"))
+        .unwrap();
+    std::fs::write(archive.join("img-broken.png"), "not an image").unwrap();
+    std::fs::write(archive.join("img-photo.png.json"), "{}").unwrap();
+    std::fs::write(fixture.temp.path().join("secret.png"), "nope").unwrap();
+    std::os::unix::fs::symlink(
+        fixture.temp.path().join("secret.png"),
+        archive.join("escape.png"),
+    )
+    .unwrap();
+    let (_dash, url, bind) = start_dash(&fixture, &[]);
+    let cookie = session_cookie(&bind, &url);
+    let auth = [("Cookie", cookie.as_str())];
+    let thumb = "/gallery/thumb/hosts/abc/archive/agent";
+
+    assert_eq!(
+        http_bytes(&bind, &format!("{thumb}/img-photo.png"), &[], &[]).0,
+        401,
+        "previews need the session"
+    );
+    let (code, head, body) = http_bytes(&bind, &format!("{thumb}/img-photo.png"), &auth, &[]);
+    let lower = head.to_ascii_lowercase();
+    assert_eq!(code, 200, "{head}");
+    assert!(lower.contains("content-type: image/jpeg"), "{head}");
+    assert!(
+        lower.contains("immutable") && lower.contains("nosniff"),
+        "{head}"
+    );
+    assert!(lower.contains("sandbox"), "{head}");
+    let preview = image::load_from_memory(&body).unwrap();
+    assert_eq!((preview.width(), preview.height()), (720, 480));
+    let original = std::fs::metadata(archive.join("img-photo.png"))
+        .unwrap()
+        .len();
+    assert!(
+        (body.len() as u64) < original / 4,
+        "{} of {original}",
+        body.len()
+    );
+    // Made once: the second answer is the kept file.
+    let kept: Vec<_> = walk(&cache.join("thumbs"));
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), body);
+    assert_eq!(
+        http_bytes(&bind, &format!("{thumb}/img-photo.png"), &auth, &[]).2,
+        body
+    );
+
+    // What needs no preview, or cannot have one, is shown as it is.
+    for name in ["img-icon.png", "img-broken.png"] {
+        let (code, head, _) = http_bytes(&bind, &format!("{thumb}/{name}"), &auth, &[]);
+        assert_eq!(code, 307, "{name}: {head}");
+        assert!(
+            head.to_ascii_lowercase().contains(&format!(
+                "location: /gallery/hosts/abc/archive/agent/{name}"
+            )),
+            "{head}"
+        );
+    }
+    for outside in [
+        format!("{thumb}/img-photo.png.json"),
+        format!("{thumb}/escape.png"),
+        format!("{thumb}/absent.png"),
+        "/gallery/thumb/index.html".to_owned(),
+        "/gallery/thumb/hosts/abc/archive/../../index.html".to_owned(),
+        "/gallery/thumb/thumbs/aa/bb".to_owned(),
+    ] {
+        assert_eq!(http_bytes(&bind, &outside, &auth, &[]).0, 404, "{outside}");
+    }
+
+    // A vector image is gzipped on request, and the answer is complete.
+    let drawing = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg'>{}</svg>",
+        "<rect width='10' height='10'/>".repeat(400)
+    );
+    std::fs::write(archive.join("img-drawing.svg"), &drawing).unwrap();
+    let headers = [("Cookie", cookie.as_str()), ("Accept-Encoding", "gzip")];
+    let original = "/gallery/hosts/abc/archive/agent/img-drawing.svg";
+    let (code, head, body) = http_bytes(&bind, original, &headers, &[]);
+    assert_eq!(code, 200);
+    assert!(
+        head.to_ascii_lowercase().contains("content-encoding: gzip"),
+        "{head}"
+    );
+    assert!(body.ends_with(b"0\r\n\r\n"), "the chunked answer ends");
+    let packed = dechunk(&body);
+    assert_eq!(&packed[..2], [0x1f, 0x8b]);
+    assert!(
+        packed.len() > 20 && packed.len() < drawing.len() / 4,
+        "{}",
+        packed.len()
+    );
+    assert_eq!(
+        http_bytes(&bind, original, &auth, &[]).2,
+        drawing.as_bytes()
+    );
+    // A raster image is not: it is already packed.
+    let (_, head, _) = http_bytes(&bind, &format!("{thumb}/img-photo.png"), &headers, &[]);
+    assert!(
+        !head.to_ascii_lowercase().contains("content-encoding"),
+        "{head}"
+    );
+
+    let (code, head, body) = http(&bind, "GET", "/gallery/index.json", &auth, None);
+    assert_eq!(code, 200);
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("content-type: application/json")
+    );
+    assert!(head.contains("sandbox"), "{head}");
+    assert!(body.contains(r#""images":[]"#), "{body}");
+}
+
+fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut files = vec![];
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[test]
+fn dash_state_is_cheap_to_poll_and_events_push_what_changed() {
+    let (address, _fake) = fake_host();
+    let fixture = Fixture::new(&[("alpha", url(address))]);
+    let (_dash, url, bind) = start_dash(&fixture, &[]);
+    let cookie = session_cookie(&bind, &url);
+    let auth = [("Cookie", cookie.as_str())];
+    let state = || {
+        let (code, head, body) = http(&bind, "GET", "/api/state", &auth, None);
+        assert_eq!(code, 200);
+        (head, serde_json::from_str::<Value>(&body).unwrap())
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while state().1["choices"]["actionable"] != 1 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (head, value) = state();
+    assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
+    let tag_of = |head: &str| {
+        head.lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .strip_prefix("etag: ")
+                    .map(str::to_owned)
+            })
+            .expect("an ETag")
+    };
+    assert!(tag_of(&head).starts_with('"'), "{head}");
+    // Between two refreshes, the same state costs no body.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let tag = tag_of(&state().0);
+        let headers = [("Cookie", cookie.as_str()), ("If-None-Match", tag.as_str())];
+        let (code, head, body) = http(&bind, "GET", "/api/state", &headers, None);
+        if code == 304 {
+            assert!(body.is_empty() && tag_of(&head) == tag, "{head}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "the state never settled");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let headers = [("Cookie", cookie.as_str()), ("If-None-Match", "\"stale\"")];
+    assert_eq!(http(&bind, "GET", "/api/state", &headers, None).0, 200);
+    let (_, _, part) = http(&bind, "GET", "/api/state?part=images,loops", &auth, None);
+    let part: Value = serde_json::from_str(&part).unwrap();
+    let mut keys: Vec<_> = part.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["images", "loops", "version"]);
+
+    // Text travels gzipped when asked for; the answer says so.
+    let headers = [("Cookie", cookie.as_str()), ("Accept-Encoding", "gzip")];
+    let (code, head, body) = http_bytes(&bind, "/", &headers, &[]);
+    assert_eq!(code, 200);
+    assert!(
+        head.to_ascii_lowercase().contains("content-encoding: gzip"),
+        "{head}"
+    );
+    assert_eq!(&dechunk(&body)[..2], [0x1f, 0x8b], "gzip magic");
+
+    // The stream: a summary and the open questions at connect.
+    assert_eq!(http_bytes(&bind, "/api/events", &[], &[]).0, 401);
+    let headers = [
+        ("Cookie", cookie.as_str()),
+        ("Origin", "http://evil.example"),
+    ];
+    assert_eq!(http_bytes(&bind, "/api/events", &headers, &[]).0, 403);
+    let (code, head, body) = http_bytes(
+        &bind,
+        "/api/events",
+        &auth,
+        &["event: summary", "event: choices", "choice-1"],
+    );
+    assert_eq!(code, 200);
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("content-type: text/event-stream"),
+        "{head}"
+    );
+    let text = String::from_utf8_lossy(&body);
+    let data = |event: &str| -> Value {
+        let after = text.split(&format!("event: {event}")).nth(1).expect(event);
+        let line = after
+            .split("data: ")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap();
+        serde_json::from_str(line).unwrap()
+    };
+    let summary = data("summary");
+    assert_eq!(summary["actionable"], 1);
+    assert_eq!(summary["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(summary["images"]["images"], 0);
+    let open = data("choices");
+    assert_eq!(open["choices"].as_array().unwrap().len(), 1);
+    assert_eq!(open["choices"][0]["choice"]["request_id"], "choice-1");
+    assert_eq!(open["choices"][0]["host"], "alpha");
+    assert_eq!(open["choices"][0]["agent"]["title"], "agent-utils");
+
+    // No more than 32 watch at once; the next is told when to come back.
+    let watch = || {
+        let mut stream = TcpStream::connect(&bind).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        stream
+            .write_all(
+                format!("GET /api/events HTTP/1.1\r\nHost: {bind}\r\nCookie: {cookie}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let mut head = vec![];
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            assert_eq!(stream.read(&mut byte).unwrap(), 1, "a header block");
+            head.push(byte[0]);
+        }
+        (stream, String::from_utf8(head).unwrap())
+    };
+    // The watcher above has gone by the time its place is needed.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let held = loop {
+        let held: Vec<_> = (0..32).map(|_| watch()).collect();
+        if held
+            .iter()
+            .all(|(_, head)| head.starts_with("HTTP/1.1 200"))
+        {
+            break held;
+        }
+        drop(held);
+        assert!(Instant::now() < deadline, "32 watchers never fitted");
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    let (_, refused) = watch();
+    assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+    assert!(
+        refused.to_ascii_lowercase().contains("retry-after: 5"),
+        "{refused}"
+    );
+    // Places come back when watchers leave.
+    drop(held);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !watch().1.starts_with("HTTP/1.1 200") {
+        assert!(Instant::now() < deadline, "places were not returned");
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 // ---- TUI over a real pseudo-terminal -------------------------------------
 
 #[test]

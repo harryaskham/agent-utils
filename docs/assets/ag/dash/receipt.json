@@ -1,0 +1,34 @@
+{
+  "ok": true,
+  "version": "0.11.0",
+  "fixture": {
+    "images": 151,
+    "clips": 8
+  },
+  "viewports": [
+    "1440x900",
+    "390x844"
+  ],
+  "themes": [
+    "dark",
+    "light"
+  ],
+  "checks": [
+    "state: version, ETag and parts",
+    "manifests as JSON, with image sizes",
+    "previews: small, cached, bounded to the archive",
+    "events: a summary and the open questions at connect",
+    "one bar of views; a question with its options",
+    "health: a row a node, no stray text",
+    "the wall: real shapes, full rows, previews",
+    "preview: fit, wheel zoom, keys, provenance, focus back",
+    "search and row height",
+    "a newer sync arrives in place",
+    "one theme, shared with the framed viewers and remembered",
+    "canvases and audio in the same frame",
+    "phone: views at the bottom edge, all in reach",
+    "phone: one question at a time, nothing clipped",
+    "phone: every view fits",
+    "phone: wall, then a preview with pinch and swipe"
+  ]
+}

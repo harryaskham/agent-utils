@@ -289,8 +289,8 @@ pub fn fixture_sessions(demo: bool, answered: &[String]) -> Vec<(Value, Value)> 
         }
         add(
             release,
-            "android-improvements",
-            "/Users/harry/cosmos/projects/android-utils",
+            "release",
+            "/srv/work/mobile-app",
             42,
             "full",
             inputs,
@@ -299,15 +299,15 @@ pub fn fixture_sessions(demo: bool, answered: &[String]) -> Vec<(Value, Value)> 
         if open("form-3") {
             add(
                 form,
-                "culture-web",
-                "/home/harry/paratenic",
+                "web-client",
+                "/srv/work/web-client",
                 37,
                 "full",
                 vec![chat_input(
                     form,
                     json!({"id": "form-3", "message": "Configure the canary rollout", "questions": [
-                {"kind": "multi-select", "id": "nodes", "title": "Canary nodes", "message": "Which nodes should take the canary first?", "required": true, "options": [{"id": "ms-dev", "label": "ms-dev"}, {"id": "helsinki", "label": "helsinki"}, {"id": "aurora", "label": "aurora"}]},
-                {"kind": "boolean", "id": "notify", "title": "Notify", "message": "Post a note to Culture when the canary starts?", "required": true},
+                {"kind": "multi-select", "id": "nodes", "title": "Canary nodes", "message": "Which nodes should take the canary first?", "required": true, "options": [{"id": "alpha", "label": "alpha"}, {"id": "beta", "label": "beta"}, {"id": "gamma", "label": "gamma"}]},
+                {"kind": "boolean", "id": "notify", "title": "Notify", "message": "Post a note to the channel when the canary starts?", "required": true},
                 {"kind": "text", "id": "note", "title": "Operator note", "message": "Anything the agent should know?", "required": false}]}),
                 )],
             );

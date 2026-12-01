@@ -42,7 +42,7 @@ Auto-advance (on by default) continues to the next filtered clip. Formats the br
 `ag dash` has an **Audio** tab next to Images. The merged sync runs every `dash.image_refresh_seconds` (default 300) for both pathways — one cadence — with separate status, counts and busy flags per pathway. **Pull now** refreshes audio alone; `POST /api/refresh {"what":["media"]}` refreshes both.
 
 - `/audio/*` serves only the generated index and archive files inside the audio cache, behind the same token cookie and Host checks as the rest of the dashboard. Sidecars, traversal and symlink escapes return 404. Media responses stream with `Accept-Ranges: bytes`, single-range `206`/`416` (browsers need ranges to seek), `nosniff` and a sandboxing CSP. The index CSP allows only same-origin media.
-- A sync that completes while a clip is playing does not reload the player underneath the listener: the tab offers **Load new clips** and applies the update once playback pauses.
+- A sync that completes while a clip is playing does not reload the player underneath the listener: new clips appear at the top of the list, or wait behind an **n new** pill when the list is scrolled, and the playing clip keeps playing either way.
 - Playback happens in the browser; the dashboard server never plays audio.
 - `--no-audio` / `dash.audio: false` disables audio pulls (the existing cache is still served). `--audio-cache-dir` selects the cache. Home Manager: `services.ag-dash.audio` (default `true`) and `audioCacheDirectory`.
 
