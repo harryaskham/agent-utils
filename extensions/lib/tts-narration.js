@@ -201,6 +201,16 @@ export function speechSink(value, surface = "sink") {
   return text;
 }
 
+/**
+ * `/tts p0` … `/tts p3`: shorthand for `/tts sink=vsink_agent_tts_p0` … `_p3`, the phone's
+ * per-agent speech sinks. Undefined for anything else.
+ */
+export const SPEECH_SINK_SHORTHANDS = Object.freeze(Object.fromEntries([0, 1, 2, 3].map((n) => [`p${n}`, `vsink_agent_tts_p${n}`])));
+export function speechSinkShorthand(text) {
+  const key = String(text ?? "").trim().toLowerCase();
+  return Object.hasOwn(SPEECH_SINK_SHORTHANDS, key) ? SPEECH_SINK_SHORTHANDS[key] : undefined;
+}
+
 /** Spoken choices' own Pulse sink: PI_CHOICE_SINK, else settings.json agentUtils.choice.sink. */
 export function resolveChoiceSink(env = process.env, persistedChoice = {}) {
   try { return speechSink(env.PI_CHOICE_SINK ?? persistedChoice?.sink); } catch { return undefined; }
