@@ -36,6 +36,7 @@ import {
   resolveNarrateSettings,
   resolveNarrationModel,
   speechSink,
+  speechSinkShorthand,
   toolResultText,
 } from "./tts-narration.js";
 import { runPiTextTurn } from "./pi-inference.js";
@@ -829,7 +830,10 @@ export function createDurableAgentAudio({
         await session.speech.interrupt({ kind: "tts" });
         return reply(ctx, `tts:off · ${scopeNote(session)}`);
       }
+      // /tts p0 … p3: /tts sink=vsink_agent_tts_p0 … p3.
+      const shorthand = speechSinkShorthand(simple);
       if (simple === "harry" || simple === "--harry") useHarryVoice(session);
+      else if (shorthand !== undefined) applySpeechValues(session, { sink: shorthand }, "/tts");
       else if (raw && simple !== "on") {
         const parsed = parseEnvStyleArgs(raw);
         if (parsed.positionals.length) throw new Error(`/tts: unexpected argument '${parsed.positionals[0]}'`);
@@ -851,7 +855,7 @@ export function createDurableAgentAudio({
       await saveSettings(session, ctx);
       // A live /call's sink wins until hang-up: say so, and how to move the call's speech.
       const call = callOutput(session.sessionId, "call");
-      const output = /(?:^|\s)(?:sink|device)=/.test(raw) && call?.sink !== undefined
+      const output = (shorthand !== undefined || /(?:^|\s)(?:sink|device)=/.test(raw)) && call?.sink !== undefined
         ? `\nThis session is on a call: its speech stays on ${call.sink} until hang-up. /call sink=NAME moves it for the call; this /tts setting applies after.`
         : "";
       return reply(ctx, ttsStatus(session, { check: true }) + output);
@@ -933,7 +937,7 @@ export function createDurableAgentAudio({
 
   const commands = {
     tts: {
-      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|harry|key=value …]; style=auto lets a classifier pick each line's style; sink= plays it there; choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
+      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|harry|key=value …]; style=auto lets a classifier pick each line's style; sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
       run: runTts,
     },
     narrate: {

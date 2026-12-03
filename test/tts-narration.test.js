@@ -557,3 +557,26 @@ test("narration plays on its own sink (settings', or /narrate sink=), and local 
     setCallOutput(LOCAL_VOICE_OUTPUT_KEY, null);
   }
 });
+
+test("TUI /tts p0 … p3 is /tts sink=vsink_agent_tts_p0 … p3", async () => {
+  const { applyAgentTtsConfig, speechSinkShorthand, SPEECH_SINK_SHORTHANDS } = await import("../extensions/lib/tts-narration.js");
+  assert.deepEqual(SPEECH_SINK_SHORTHANDS, { p0: "vsink_agent_tts_p0", p1: "vsink_agent_tts_p1", p2: "vsink_agent_tts_p2", p3: "vsink_agent_tts_p3" });
+  assert.deepEqual(["P1", " p3 ", "p4", "p", "sink=p0", ""].map(speechSinkShorthand), ["vsink_agent_tts_p1", "vsink_agent_tts_p3", undefined, undefined, undefined, undefined]);
+  let config = { provider: "azure", voice: "v", lang: "en", speed: 1, embedding: null, style: null, styleDegree: null, backend: "pulse", device: "vsink_agent_tts" };
+  const applied = [];
+  const speech = {
+    getConfig: () => ({ ...config }),
+    apply(values) { applied.push(values); config = applyAgentTtsConfig(config, values, {}); return { ...config }; },
+    interrupt() {}, dispose() {}, async speak() {},
+  };
+  const h = harness({ speech });
+  await h.commands.get("tts").handler("off", h.ctx);
+  await h.commands.get("tts").handler("p2", h.ctx);
+  assert.deepEqual(applied.at(-1), { sink: "vsink_agent_tts_p2" });
+  assert.equal(config.device, "vsink_agent_tts_p2");
+  assert.match(h.notifications.at(-1).message, /^tts:on/, "like /tts sink=, it turns speech on");
+  await h.commands.get("tts").handler("p4", h.ctx);
+  assert.equal(h.notifications.at(-1).message, "/tts: unexpected argument 'p4'");
+  assert.equal(config.device, "vsink_agent_tts_p2");
+  assert.match(h.commands.get("tts").description, /\/tts p0 … p3 plays on vsink_agent_tts_p0 … p3/);
+});

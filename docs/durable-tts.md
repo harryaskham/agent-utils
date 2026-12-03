@@ -106,7 +106,8 @@ chosen for the session (`/tts voice=…`, `/tts harry`) wins.
 /tts status             # settings, credentials, output and any recent error
 /tts voice=en-GB-SoniaNeural speed=1.5 prefix='Build agent: '
 /tts choices=off        # stop speaking ask_user questions
-/tts choices_sink=vsink_agent_tts   # spoken choices on a sink of their own ("tts": as /tts)
+/tts p2                 # this session's speech on vsink_agent_tts_p2 (p0 … p3: /tts sink=vsink_agent_tts_pN)
+/tts choices_sink=vsink_agent_tts_p1   # spoken choices on a sink of their own ("tts": as /tts)
 /tts harry              # the default voice with Harry's embedding
 /tts overlay sink=vsink_agent_call pan=0   # a client's output while its voice input runs
 /tts overlay off

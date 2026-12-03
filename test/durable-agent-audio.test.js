@@ -823,3 +823,38 @@ test("narration and spoken choices play on sinks of their own: the session's, el
     setCallOutput(session, null, "client");
   }
 });
+
+test("/tts p0 … p3 is /tts sink=vsink_agent_tts_p0 … p3, kept across a worker restart", async () => {
+  const store = durableStore();
+  const host = fakeHost({ store });
+  const session = "sink-shorthand";
+  await host.command(session, "/tts off");
+  await host.command(session, "/tts P2");
+  assert.match(host.notifications.at(-1).text, /^tts:on · /, "like /tts sink=, it turns speech on");
+  await host.emit(session, assistantEnd([text("On p2.")]));
+  assert.equal(host.spoken.at(-1).text, "On p2.");
+  await host.command(session, "/tts p1");
+  // Anything else is not a shorthand.
+  await host.command(session, "/tts p4");
+  assert.equal(host.notifications.at(-1).text, "/tts: unexpected argument 'p4'");
+
+  // A restarted worker rebuilds the session's speech with the sink it chose last.
+  const configs = [];
+  const again = fakeHost({ store, createSpeech: ({ config, sessionId }) => (configs.push(config), stubSpeech([], sessionId)) });
+  await again.command(session, "/tts status");
+  assert.equal(configs.at(-1).device, "vsink_agent_tts_p1");
+  assert.match(again.audio.commands.tts.description, /\/tts p0 … p3: sink=vsink_agent_tts_p0 … p3/);
+});
+
+test("/tts p3 during a call is kept for after it, and says how to move the call's speech", async () => {
+  const { setCallOutput } = await import("../extensions/lib/call-audio.js");
+  const host = fakeHost();
+  const session = "sink-shorthand-call";
+  try {
+    setCallOutput(session, { sink: "vsink_agent_call", pan: 0, tts: true });
+    await host.command(session, "/tts p3");
+    assert.match(host.notifications.at(-1).text, /\nThis session is on a call: its speech stays on vsink_agent_call until hang-up\./);
+  } finally {
+    setCallOutput(session, null);
+  }
+});

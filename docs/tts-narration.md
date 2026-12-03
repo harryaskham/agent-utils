@@ -87,6 +87,8 @@ the session's stereo position while selecting the shared `MAI-Voice-2.1-Flash` d
 
 ### Focus and solo output
 
+`/tts p0` … `/tts p3` are shorthand for `/tts sink=vsink_agent_tts_p0` … `_p3`, the phone's per-agent speech sinks: the session's speech moves there (and speech turns on, as with any `/tts key=value`). There is no `/tts p0 off`; `/tts sink=…` or another `pN` moves it again.
+
 `/tts focus` toggles the shared `agentUtils.tts.focus` output overlay; `/tts focus on|off` is explicit. `/tts solo on|off` routes the session to a named Pulse virtual sink, cleaning up only a sink this session created. Both affect TTS, narration, readback and choices without enabling those features or changing their normal settings. Solo takes precedence over focus. Focus sinks are retained; solo cleanup waits for admitted playback to settle. These modes are local-Pulse-only, not daemon-owned playback. See [focus/solo routing](speech-output-routing.md) for configuration, ownership and switching boundaries.
 
 ### Local command playback

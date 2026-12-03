@@ -21,6 +21,7 @@ import {
   resolveNarrateSettings,
   resolveNarrationModel,
   speechSink,
+  speechSinkShorthand,
   toolResultText,
 } from "./lib/tts-narration.js";
 import { callOutput, callSpeechOverrides, describeCallOutput } from "./lib/call-audio.js";
@@ -392,7 +393,7 @@ export function createTtsNarrationExtension({
     });
 
     pi.registerCommand("tts", {
-      description: "Speak assistant messages. /tts [on|off|status|key=value]; style=auto lets a classifier pick each line's style; /tts focus [on|off|status] toggles shared local Pulse focus routing; /tts solo [on|off|status] uses a session sink and cleans up only sinks it created. Daemon playback queues by default; focus/solo exclude daemon-owned output.",
+      description: "Speak assistant messages. /tts [on|off|status|key=value]; /tts p0 … p3 plays on vsink_agent_tts_p0 … p3 (sink=); style=auto lets a classifier pick each line's style; /tts focus [on|off|status] toggles shared local Pulse focus routing; /tts solo [on|off|status] uses a session sink and cleans up only sinks it created. Daemon playback queues by default; focus/solo exclude daemon-owned output.",
       handler: async (args, ctx) => {
         const raw = String(args || "").trim();
         const simple = raw.toLowerCase();
@@ -436,7 +437,9 @@ export function createTtsNarrationExtension({
           return;
         }
         try {
-          const parsed = parseEnvStyleArgs(raw);
+          // /tts p0 … p3: /tts sink=vsink_agent_tts_p0 … p3.
+          const shorthand = speechSinkShorthand(simple);
+          const parsed = shorthand !== undefined ? { positionals: [], values: { sink: shorthand } } : parseEnvStyleArgs(raw);
           if (parsed.positionals.length) throw new Error(`/tts: unexpected argument '${parsed.positionals[0]}'`);
           const { prefix, suffix, prefix_with_session_name, prefixwithsessionname, ...speechValues } = parsed.values;
           if (prefix !== undefined) {
