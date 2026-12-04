@@ -17,6 +17,35 @@ export function responsesApiBase(value) {
   return base.endsWith("/v1") ? base : `${base}/v1`;
 }
 
+/**
+ * The Copilot API a login's bearer belongs to, as Pi itself resolves it; undefined when the login
+ * does not say (the default base is used then).
+ *
+ * A bearer is good only at its own deployment's API: one of a GitHub Enterprise Cloud login with
+ * data residency (`enterpriseUrl: "microsoft.ghe.com"`) is refused by api.githubcopilot.com with
+ * `400 … invalid token: unknown stamp "prod-cus-01"`, and accepted at
+ * https://copilot-api.microsoft.ghe.com.
+ *
+ * - The token's own `proxy-ep` (proxy.business.githubcopilot.com → https://api.business.githubcopilot.com).
+ * - Else the login's enterprise domain (microsoft.ghe.com → https://copilot-api.microsoft.ghe.com).
+ */
+export function copilotApiBaseFor(token, enterpriseUrl) {
+  const proxyHost = /(?:^|;)proxy-ep=([^;]+)/.exec(String(token || ""))?.[1]?.trim();
+  if (proxyHost && /^[a-z0-9.-]+$/i.test(proxyHost)) return `https://${proxyHost.replace(/^proxy\./, "api.")}`;
+  const domain = hostnameOf(enterpriseUrl);
+  return domain && domain !== "github.com" ? `https://copilot-api.${domain}` : undefined;
+}
+
+function hostnameOf(value) {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (!trimmed) return undefined;
+  try {
+    return new URL(trimmed.includes("://") ? trimmed : `https://${trimmed}`).hostname || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveWebSearchAuthConfig(env = process.env) {
   const explicitApiBase = Boolean(env.WEB_SEARCH_COPILOT_API_BASE);
   const proxyBase = env.WEB_SEARCH_LITELLM_BASE_URL || env.LITELLM_BASE_URL || env.LITELLM_PROXY_URL;
@@ -24,6 +53,7 @@ export function resolveWebSearchAuthConfig(env = process.env) {
   const useProxy = !explicitApiBase && Boolean(proxyBase && proxyKey);
   const explicitTokenFile = Boolean(env.WEB_SEARCH_COPILOT_TOKEN_FILE);
   return {
+    explicitApiBase,
     explicitTokenFile,
     tokenFile: expandHome(env.WEB_SEARCH_COPILOT_TOKEN_FILE || DEFAULT_TOKEN_FILE),
     authJsonFile: expandHome(env.WEB_SEARCH_COPILOT_AUTH_JSON || DEFAULT_AUTH_JSON_FILE),
@@ -40,19 +70,26 @@ async function readTokenFile(tokenFile) {
   return token;
 }
 
-async function readTokenFromAuthJson(authJsonFile, authJsonKey) {
+/** Pi's login: its bearer, and the enterprise domain it was made at (if any). */
+async function readLoginFromAuthJson(authJsonFile, authJsonKey) {
   try {
-    const parsed = JSON.parse(await readFile(authJsonFile, "utf8"));
-    const access = parsed?.[authJsonKey]?.access;
-    return typeof access === "string" && access.trim() ? access.trim() : null;
+    const login = JSON.parse(await readFile(authJsonFile, "utf8"))?.[authJsonKey];
+    const access = login?.access;
+    if (typeof access !== "string" || !access.trim()) return null;
+    return { access: access.trim(), enterpriseUrl: typeof login.enterpriseUrl === "string" ? login.enterpriseUrl : undefined };
   } catch {
     return null;
   }
 }
 
-export async function resolveWebSearchToken(config) {
-  if (config.authMode === "litellm") return config.proxyKey;
-  if (config.explicitTokenFile) return readTokenFile(config.tokenFile);
-  const fromAuthJson = await readTokenFromAuthJson(config.authJsonFile, config.authJsonKey);
-  return fromAuthJson || readTokenFile(config.tokenFile);
+/**
+ * The bearer to send and the API to send it to. In direct mode the API is the one the bearer
+ * belongs to (see copilotApiBaseFor), unless WEB_SEARCH_COPILOT_API_BASE names one.
+ */
+export async function resolveWebSearchAuth(config) {
+  if (config.authMode === "litellm") return { token: config.proxyKey, apiBase: config.apiBase };
+  const login = config.explicitTokenFile ? null : await readLoginFromAuthJson(config.authJsonFile, config.authJsonKey);
+  const token = login?.access ?? (await readTokenFile(config.tokenFile));
+  const apiBase = config.explicitApiBase ? config.apiBase : (copilotApiBaseFor(token, login?.enterpriseUrl) ?? config.apiBase);
+  return { token, apiBase };
 }

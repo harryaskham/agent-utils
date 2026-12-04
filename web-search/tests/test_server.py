@@ -1,9 +1,15 @@
+import json
+from pathlib import Path
+
 from web_search_mcp.server import (
+    DEFAULT_API_BASE,
     DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_MODEL,
     ServerConfig,
     build_request_payload,
+    copilot_api_base_for,
     extract_text_and_citations,
+    resolve_auth,
 )
 
 
@@ -149,3 +155,61 @@ def test_non_url_citation_annotations_are_ignored() -> None:
 
     assert text == "Body."
     assert citations == []
+
+
+def test_a_bearer_goes_to_the_api_of_its_own_login() -> None:
+    # github.com logins: the token names its proxy, whose API is its sibling.
+    assert (
+        copilot_api_base_for("tid=1;exp=2;proxy-ep=proxy.business.githubcopilot.com;sku=x")
+        == "https://api.business.githubcopilot.com"
+    )
+    assert (
+        copilot_api_base_for("proxy-ep=proxy.individual.githubcopilot.com", "microsoft.ghe.com")
+        == "https://api.individual.githubcopilot.com"
+    )
+    # A GitHub Enterprise Cloud login with data residency: no proxy-ep, a stamp of its own.
+    assert (
+        copilot_api_base_for("tid=1;exp=2;st=prod-cus-01", "microsoft.ghe.com")
+        == "https://copilot-api.microsoft.ghe.com"
+    )
+    assert copilot_api_base_for("tid=1", "https://Microsoft.ghe.com/") == "https://copilot-api.microsoft.ghe.com"
+    # Nothing said: the default base stays.
+    assert copilot_api_base_for("tid=1;exp=2") is None
+    assert copilot_api_base_for("tid=1;exp=2", "") is None
+    assert copilot_api_base_for("tid=1;exp=2", "github.com") is None
+    assert copilot_api_base_for(None, None) is None
+    # A proxy-ep that is no host name is not made into a URL.
+    assert copilot_api_base_for("proxy-ep=evil.example/path?x") is None
+
+
+def test_resolve_auth_takes_the_api_from_the_login(tmp_path: Path) -> None:
+    auth_json = tmp_path / "auth.json"
+    login = {"access": "tid=1;exp=2;st=prod-cus-01", "refresh": "ghu_x", "enterpriseUrl": "microsoft.ghe.com"}
+    auth_json.write_text(json.dumps({"github-copilot": login}), encoding="utf-8")
+
+    assert resolve_auth(ServerConfig(auth_json_file=auth_json)) == (
+        login["access"],
+        "https://copilot-api.microsoft.ghe.com",
+    )
+    # A base that was set is used as given.
+    assert resolve_auth(ServerConfig(auth_json_file=auth_json, api_base="https://example.test/v1")) == (
+        login["access"],
+        "https://example.test/v1",
+    )
+
+    # A github.com login without a proxy-ep keeps the default.
+    auth_json.write_text(json.dumps({"github-copilot": {"access": "tid=1;exp=2"}}), encoding="utf-8")
+    assert resolve_auth(ServerConfig(auth_json_file=auth_json)) == ("tid=1;exp=2", DEFAULT_API_BASE)
+
+    # An explicit token file is another login: auth.json's enterprise domain is not its.
+    auth_json.write_text(json.dumps({"github-copilot": login}), encoding="utf-8")
+    token_file = tmp_path / "token"
+    token_file.write_text("tid=9;exp=2\n", encoding="utf-8")
+    assert resolve_auth(ServerConfig(auth_json_file=auth_json, token_file=token_file)) == (
+        "tid=9;exp=2",
+        DEFAULT_API_BASE,
+    )
+    token_file.write_text("tid=9;proxy-ep=proxy.enterprise.githubcopilot.com\n", encoding="utf-8")
+    assert resolve_auth(ServerConfig(auth_json_file=auth_json, token_file=token_file))[1] == (
+        "https://api.enterprise.githubcopilot.com"
+    )

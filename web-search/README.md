@@ -8,7 +8,7 @@ Tiny stdio MCP server that proxies GitHub Copilot's Responses API with the `web_
 - token file (fallback / explicit override): `~/.config/gh-auth-tokens/copilot.token`
 - model: `gpt-5.3-codex`
 - max output tokens: `16000`
-- API base: `https://api.githubcopilot.com/v1`
+- API base: the one the bearer belongs to (the token's `proxy-ep`, else `auth.json`'s `enterpriseUrl`: `microsoft.ghe.com` → `https://copilot-api.microsoft.ghe.com`), else `https://api.githubcopilot.com/v1`; `--api-base` / `WEB_SEARCH_COPILOT_API_BASE` overrides it
 - editor version header: `vscode/1.103.1`
 
 ## Run locally

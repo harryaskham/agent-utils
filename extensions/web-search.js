@@ -7,7 +7,7 @@ import {
   isModelUnavailableError,
 } from "./web-search-models.js";
 import { combineTimeoutSignal, resolveRequestTimeoutMs } from "./web-search-http.js";
-import { resolveWebSearchAuthConfig, resolveWebSearchToken } from "./web-search-auth.js";
+import { resolveWebSearchAuthConfig, resolveWebSearchAuth } from "./web-search-auth.js";
 
 const DEFAULT_MAX_OUTPUT_TOKENS = 16000;
 const DEFAULT_EDITOR_VERSION = "vscode/1.103.1";
@@ -116,7 +116,8 @@ export default function webSearchExtension(pi) {
     }),
     async execute(_toolCallId, params, signal) {
       const config = getConfig();
-      const token = await resolveWebSearchToken(config);
+      // The bearer and the API it belongs to: an enterprise login's is not api.githubcopilot.com.
+      const { token, apiBase } = await resolveWebSearchAuth(config);
       const candidates = modelCandidates(config, params.model);
       let response;
       let model;
@@ -136,7 +137,7 @@ export default function webSearchExtension(pi) {
         // instead of wedging the tool forever.
         const attempt = combineTimeoutSignal(signal, config.requestTimeoutMs);
         try {
-          response = await fetch(`${config.apiBase}/responses`, {
+          response = await fetch(`${apiBase}/responses`, {
             method: "POST",
             headers: {
               Authorization: `Bearer ${token}`,

@@ -321,7 +321,7 @@ Configuration (environment):
 - `WEB_SEARCH_COPILOT_AUTH_JSON_KEY` — top-level key in `auth.json` whose `.access` field holds the bearer (default `github-copilot`).
 - `WEB_SEARCH_MODEL` — upstream Copilot model (default `gpt-5.3-codex`).
 - `WEB_SEARCH_MAX_OUTPUT_TOKENS` — maximum output tokens (default `16000`).
-- `WEB_SEARCH_COPILOT_API_BASE` — API base URL (default `https://api.githubcopilot.com/v1`).
+- `WEB_SEARCH_COPILOT_API_BASE` — API base URL in direct mode. Unset, it is the API the bearer belongs to, as Pi resolves it: the token's `proxy-ep` (`https://api.business.githubcopilot.com`), else the login's enterprise domain from `auth.json` (`enterpriseUrl: microsoft.ghe.com` → `https://copilot-api.microsoft.ghe.com`), else `https://api.githubcopilot.com/v1`. A GitHub Enterprise Cloud login's bearer is refused elsewhere (`400 … invalid token: unknown stamp`).
 - `WEB_SEARCH_EDITOR_VERSION` — `editor-version` request header (default `vscode/1.103.1`).
 
 A separate Python MCP implementation also lives under [`web-search/`](web-search/); this extension is the in-process Pi tool wrapper.

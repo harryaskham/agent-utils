@@ -4,11 +4,13 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib import error, request
+from urllib.parse import urlsplit
 
 from mcp.server.fastmcp import FastMCP
 
@@ -54,13 +56,14 @@ def read_token(token_file: Path) -> str:
     return token
 
 
-def read_token_from_auth_json(auth_json_file: Path, auth_json_key: str) -> str | None:
-    """Pull the auto-refreshed Copilot bearer out of Pi's auth.json.
+def read_login_from_auth_json(auth_json_file: Path, auth_json_key: str) -> tuple[str, str | None] | None:
+    """Pull Pi's Copilot login out of its auth.json: the bearer and its enterprise domain.
 
     Pi keeps ``<auth_json_key>.access`` (e.g. ``github-copilot.access``) refreshed,
-    so reading it avoids the stale static token-file problem. Returns ``None`` on
-    any failure (missing file, bad JSON, missing field) so the caller can fall
-    back to the legacy static token file.
+    so reading it avoids the stale static token-file problem. ``enterpriseUrl`` is
+    the GitHub Enterprise Cloud domain the login was made at, if any. Returns
+    ``None`` on any failure (missing file, bad JSON, missing field) so the caller
+    can fall back to the legacy static token file.
     """
     try:
         raw = auth_json_file.expanduser().read_text(encoding="utf-8")
@@ -72,26 +75,64 @@ def read_token_from_auth_json(auth_json_file: Path, auth_json_key: str) -> str |
         return None
     entry = parsed.get(auth_json_key) if isinstance(parsed, dict) else None
     access = entry.get("access") if isinstance(entry, dict) else None
-    if not isinstance(access, str):
+    if not isinstance(access, str) or not access.strip():
         return None
-    token = access.strip()
-    return token or None
+    enterprise_url = entry.get("enterpriseUrl")
+    return access.strip(), enterprise_url if isinstance(enterprise_url, str) else None
+
+
+def read_token_from_auth_json(auth_json_file: Path, auth_json_key: str) -> str | None:
+    """The auto-refreshed Copilot bearer of Pi's auth.json, or ``None``."""
+    login = read_login_from_auth_json(auth_json_file, auth_json_key)
+    return login[0] if login else None
+
+
+def copilot_api_base_for(token: str | None, enterprise_url: str | None = None) -> str | None:
+    """The Copilot API a login's bearer belongs to, as Pi resolves it, or ``None``.
+
+    A bearer is good only at its own deployment's API: one of a GitHub Enterprise
+    Cloud login with data residency (``enterpriseUrl: "microsoft.ghe.com"``) is
+    refused by api.githubcopilot.com (``invalid token: unknown stamp``) and
+    accepted at https://copilot-api.microsoft.ghe.com.
+
+    - The token's own ``proxy-ep`` (proxy.business.githubcopilot.com ->
+      https://api.business.githubcopilot.com).
+    - Else the login's enterprise domain (microsoft.ghe.com ->
+      https://copilot-api.microsoft.ghe.com).
+    """
+    match = re.search(r"(?:^|;)proxy-ep=([^;]+)", token or "")
+    if match:
+        proxy_host = match.group(1).strip()
+        if re.fullmatch(r"[A-Za-z0-9.-]+", proxy_host):
+            return "https://" + re.sub(r"^proxy\.", "api.", proxy_host)
+    trimmed = (enterprise_url or "").strip()
+    if not trimmed:
+        return None
+    domain = urlsplit(trimmed if "://" in trimmed else f"https://{trimmed}").hostname
+    return f"https://copilot-api.{domain}" if domain and domain != "github.com" else None
+
+
+def resolve_auth(config: ServerConfig) -> tuple[str, str]:
+    """Resolve the Copilot bearer and the API base it is sent to.
+
+    The bearer: an explicitly-configured token file (non-default path) wins for
+    back-compat; otherwise prefer Pi's auto-refreshed auth.json; otherwise fall
+    back to the legacy default static token file.
+
+    The base: the configured one when it was set; otherwise the API the bearer
+    belongs to (see ``copilot_api_base_for``); otherwise the default.
+    """
+    explicit_token_file = config.token_file != DEFAULT_TOKEN_FILE
+    login = None if explicit_token_file else read_login_from_auth_json(config.auth_json_file, config.auth_json_key)
+    token, enterprise_url = login if login else (read_token(config.token_file), None)
+    explicit_api_base = config.api_base != DEFAULT_API_BASE
+    api_base = config.api_base if explicit_api_base else (copilot_api_base_for(token, enterprise_url) or config.api_base)
+    return token, api_base
 
 
 def resolve_token(config: ServerConfig) -> str:
-    """Resolve the Copilot bearer.
-
-    Order: an explicitly-configured token file (non-default path) wins for
-    back-compat; otherwise prefer Pi's auto-refreshed auth.json; otherwise fall
-    back to the legacy default static token file.
-    """
-    explicit_token_file = config.token_file != DEFAULT_TOKEN_FILE
-    if explicit_token_file:
-        return read_token(config.token_file)
-    from_auth_json = read_token_from_auth_json(config.auth_json_file, config.auth_json_key)
-    if from_auth_json:
-        return from_auth_json
-    return read_token(config.token_file)
+    """Resolve the Copilot bearer (see ``resolve_auth``)."""
+    return resolve_auth(config)[0]
 
 
 def build_request_payload(query: str, config: ServerConfig) -> dict[str, Any]:
@@ -152,10 +193,10 @@ def extract_text_and_citations(response_body: dict[str, Any]) -> tuple[str, list
 
 
 def invoke_web_search(query: str, config: ServerConfig) -> dict[str, Any]:
-    token = resolve_token(config)
+    token, api_base = resolve_auth(config)
     payload = build_request_payload(query, config)
     body = json.dumps(payload).encode("utf-8")
-    url = f"{config.api_base.rstrip('/')}/responses"
+    url = f"{api_base.rstrip('/')}/responses"
 
     req = request.Request(
         url,
