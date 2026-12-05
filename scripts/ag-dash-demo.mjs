@@ -143,11 +143,16 @@ const said=[
   ['narrate','synth','Moving narration to the focus sink and checking the route took.'],
   ['tts','planner','Three beads are ready and nobody holds them. I am handing the oldest to the reviewer.'],
 ];
+// The fake pi-daemons' sessions, by title: their speech is recorded as a real
+// one's is (named for its directory, with its session id), and the dash
+// lists it under the session's title. The rest speak as terminal Pis do.
+const sessionOf={gallery:'chord-h1',planner:'chord-h2',notes:'chord-h3',renderer:'chord-d1',reviewer:'chord-d4',synth:'chord-d5'};
 async function makeSpeech(root,host,offset){
   const now=Date.now(),rows=[];
   for(let i=0;i<44;i++){
     const[kind,agent,text]=said[(i+offset)%said.length];if(nodesOf[agent]!==host&&i%3)continue;
-    rows.push(JSON.stringify({timestamp:new Date(now-(44-i)*41e3-offset*7e3).toISOString(),kind,agent:nodesOf[agent]===host?agent:host+'-ctrl',session:'fixture-session',cwd:'/work/'+agent,text}));
+    const who=nodesOf[agent]!==host?{agent:host+'-ctrl',session:host+'-ctrl'}:sessionOf[agent]?{agent:'pi-daemon-'+agent,session:sessionOf[agent]}:{agent,session:'fixture-session'};
+    rows.push(JSON.stringify({timestamp:new Date(now-(44-i)*41e3-offset*7e3).toISOString(),kind,...who,cwd:'/work/'+agent,text}));
   }
   const file=path.join(root,host+'.jsonl');await writeFile(file,rows.join('\n')+'\n');return file;
 }
@@ -170,7 +175,7 @@ const boards={
 /** Build the fixture under `root`, start the fake fleet, and write a config. */
 export async function buildFixture({root,browser,images=150,audio=true}={}){
   if(root)await mkdir(root,{recursive:true,mode:0o700});else root=await mkdtemp(path.join(os.tmpdir(),'ag-dash-demo-'));
-  const fake=spawn(process.env.AG_FAKE_BIN||path.join(repo,'ag/target/debug/examples/fake_paratenic'),['1','--switchboard'],{stdio:['ignore','pipe','inherit']});
+  const fake=spawn(process.env.AG_FAKE_BIN||path.join(repo,'ag/target/debug/examples/fake_paratenic'),['1','--switchboard'],{stdio:['pipe','pipe','inherit']});
   const fleet=JSON.parse(await firstLine(fake));
   const token=path.join(root,'token');await writeFile(token,fleet.token+'\n',{mode:0o600});
   const SERVER='127.0.0.1:4713';
@@ -212,7 +217,8 @@ process.exit(2);
     paratenic:{culture_config:path.join(root,'no-culture.yaml'),request_timeout_seconds:5},pi_daemon:{settings,bridge:false},switchboard:{pactl},
     canvases:{gateway:'',program:cursive,timeout_seconds:10},
     paths:{tts_mute:path.join(root,'mute.json'),image_dir:path.join(root,'images','none'),tts_feed:path.join(root,'speech.jsonl')}}));
-  return{root,config,fleet,made,stop:()=>fake.kill('SIGKILL')};
+  // rename: what `/name` does to a fake pi-daemon's session.
+  return{root,config,fleet,made,rename:(session,title)=>fake.stdin.write(`rename ${session} ${title}\n`),stop:()=>fake.kill('SIGKILL')};
 }
 
 /** Start `ag dash` on the fixture; resolves once it is listening. */

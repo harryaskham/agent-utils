@@ -1590,6 +1590,146 @@ fn dash_state_is_cheap_to_poll_and_events_push_what_changed() {
     }
 }
 
+#[test]
+fn dash_lists_speech_under_what_each_session_is_called_now() {
+    // A pi-daemon session's speech is recorded under a name made from its
+    // directory. The dash shows it under the session's title, from the node's
+    // catalogue, and follows `/name` at its next read of the catalogue.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let (daemon, fake) = fake_ahp::fake_host_with(fake_ahp::Fake {
+        pi_daemon: true,
+        bridge: Some(false),
+        chord_sessions: vec![
+            json!({"id": "chord-a1", "title": "release", "cwd": "/work/mobile-app", "profile": "personal", "activeAt": now - 1000}),
+            json!({"id": "chord-b2", "title": "", "cwd": "/work/untitled", "profile": "personal", "activeAt": now - 2000}),
+        ],
+        ..Default::default()
+    });
+    let fixture = Fixture::new(&[("alpha", None)]);
+    let token = fixture.temp.path().join("token");
+    let pi_settings = fixture.temp.path().join("pi-settings.json");
+    std::fs::write(
+        &pi_settings,
+        json!({"client": {"tokenFile": token.display().to_string(), "hosts": [
+            {"name": "alpha", "url": format!("ws://{daemon}")},
+        ]}})
+        .to_string(),
+    )
+    .unwrap();
+    let manager = ag::config::manager();
+    let mut config = ag::config::load(Some(&fixture.config)).unwrap();
+    config.paratenic.enabled = false;
+    config.pi_daemon.settings = Some(pi_settings.display().to_string());
+    // The node's speech feed is a file here; its pi-daemon is the fake.
+    config.hosts[0].local = true;
+    config.hosts[0].paratenic.culture_host = Some("alpha".into());
+    manager.save(&fixture.config, &config).unwrap();
+    let feed = fixture.temp.path().join("speech.jsonl");
+    let said = |text: &str, agent: &str, session: &str| {
+        let line = json!({"version": 1, "timestamp": "2026-10-11T10:00:00Z", "kind": "tts", "agent": agent, "session": session, "host": "alpha", "cwd": "/work", "text": text});
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&feed)
+            .unwrap();
+        writeln!(file, "{line}").unwrap();
+    };
+    said("first", "pi-daemon-mobile-app", "chord-a1");
+    said("from a terminal", "terminal agent", "0d3c-pi-session");
+    said("no title yet", "pi-daemon-untitled", "chord-b2");
+
+    let (_dash, url, bind) = start_dash(&fixture, &[]);
+    let cookie = session_cookie(&bind, &url);
+    let auth = [("Cookie", cookie.as_str())];
+    let listed = || {
+        let (code, _, body) = http(&bind, "GET", "/api/tts", &auth, None);
+        assert_eq!(code, 200);
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let agents = |tts: &Value| -> Vec<(String, String)> {
+        tts["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                let text = |name: &str| e["record"][name].as_str().unwrap_or_default().to_owned();
+                (text("text"), text("agent"))
+            })
+            .collect()
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let wait = |want: &[(String, String)]| {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let tts = listed();
+            if agents(&tts) == want {
+                return tts;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{:?}\n{}",
+                agents(&tts),
+                http(&bind, "GET", "/api/state?part=loops", &auth, None).2
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    // The session the catalogue names takes its title; a terminal Pi (not in
+    // the catalogue) and a session without a title keep the recorded name.
+    let before = wait(&[
+        pair("first", "release"),
+        pair("from a terminal", "terminal agent"),
+        pair("no title yet", "pi-daemon-untitled"),
+    ]);
+    let cursor = before["event_id"].as_str().unwrap().to_owned();
+
+    // `/name`: the title changes in the catalogue; the next read applies it
+    // to speech already listed and to speech that arrives afterwards.
+    fake.lock().unwrap().chord_sessions[0]["title"] = json!("release train");
+    let refresh = [("Cookie", cookie.as_str()), ("X-Ag-Dash", "1")];
+    let body = json!({"what": ["loops"]}).to_string();
+    assert_eq!(
+        http(&bind, "POST", "/api/refresh", &refresh, Some(&body)).0,
+        202
+    );
+    wait(&[
+        pair("first", "release train"),
+        pair("from a terminal", "terminal agent"),
+        pair("no title yet", "pi-daemon-untitled"),
+    ]);
+    said("second", "pi-daemon-mobile-app", "chord-a1");
+    wait(&[
+        pair("first", "release train"),
+        pair("from a terminal", "terminal agent"),
+        pair("no title yet", "pi-daemon-untitled"),
+        pair("second", "release train"),
+    ]);
+    // A browser that was connected is told which session changed, once.
+    let (code, _, stream) = http_bytes(
+        &bind,
+        &format!("/api/tts/events?after={cursor}"),
+        &auth,
+        &["\"second\""],
+    );
+    assert_eq!(code, 200);
+    let stream = String::from_utf8_lossy(&stream);
+    let renamed: Vec<Value> = stream
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .filter(|entry| entry["type"] == "renamed")
+        .collect();
+    assert_eq!(renamed.len(), 1, "{stream}");
+    assert_eq!(renamed[0]["node"]["host"], "alpha");
+    assert_eq!(renamed[0]["names"], json!({"chord-a1": "release train"}));
+    // The names are not part of what the loops read reports.
+    let (_, _, state) = http(&bind, "GET", "/api/state?part=loops", &auth, None);
+    assert!(!state.contains("titles"), "{state}");
+}
+
 // ---- TUI over a real pseudo-terminal -------------------------------------
 
 #[test]

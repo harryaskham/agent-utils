@@ -1,10 +1,14 @@
 //! Visual-QA harness: run N fake Paratenic hosts with demo agents.
 //! `cargo run --example fake_paratenic -- 3` prints one JSON line of URLs.
+//! A line `rename SESSION TITLE` on stdin renames a `--switchboard` session in
+//! its catalogue, as `/name` does.
 #[path = "../tests/support/fake_ahp.rs"]
 mod fake_ahp;
 
-/// Demo nodes for the switchboard: `[{name, url}]`.
-fn switchboard_nodes() -> Vec<serde_json::Value> {
+type State = std::sync::Arc<std::sync::Mutex<fake_ahp::Fake>>;
+
+/// Demo nodes for the switchboard: `[{name, url}]`, and each node's state.
+fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
     use serde_json::json;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -111,14 +115,17 @@ fn switchboard_nodes() -> Vec<serde_json::Value> {
     nodes
         .into_iter()
         .map(|(name, fake)| {
-            let (address, _) = fake_ahp::fake_host_with(fake_ahp::Fake {
+            let (address, state) = fake_ahp::fake_host_with(fake_ahp::Fake {
                 pi_daemon: true,
                 bridge: Some(false),
                 ..fake
             });
-            json!({"name": name, "url": format!("ws://{address}")})
+            (
+                json!({"name": name, "url": format!("ws://{address}")}),
+                state,
+            )
         })
-        .collect()
+        .unzip()
 }
 
 fn main() {
@@ -146,15 +153,30 @@ fn main() {
     // `--switchboard`: three pi-daemons with speaking and listening sessions
     // (`/chord`: saved /tts and /narrate settings, a live call), for the
     // dash's Switchboard tab. Their speech commands change what they report.
-    let switchboard: Vec<serde_json::Value> = if std::env::args().any(|a| a == "--switchboard") {
+    let (switchboard, states) = if std::env::args().any(|a| a == "--switchboard") {
         switchboard_nodes()
     } else {
-        vec![]
+        (vec![], vec![])
     };
     println!(
         "{}",
         serde_json::json!({"urls": urls, "pi_daemon": pi_daemon, "switchboard": switchboard, "token": fake_ahp::TOKEN})
     );
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let mut words = line.splitn(3, ' ');
+        let (Some("rename"), Some(session), Some(title)) =
+            (words.next(), words.next(), words.next())
+        else {
+            continue;
+        };
+        for state in &states {
+            for row in &mut state.lock().unwrap().chord_sessions {
+                if row["id"] == session {
+                    row["title"] = title.trim().into();
+                }
+            }
+        }
+    }
     loop {
         std::thread::park();
     }

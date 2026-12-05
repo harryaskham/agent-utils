@@ -95,6 +95,10 @@ pub struct NodeLoops {
     /// Sessions left out: inactive longer than the window, or beyond the cap.
     pub skipped: usize,
     pub observed_at: String,
+    /// Every session the catalogue listed, as (id, title): the read's
+    /// by-product, by which `ag dash` names speech. Not part of the output.
+    #[serde(skip)]
+    pub titles: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -194,10 +198,16 @@ pub fn loops_from_document(doc: &Value, now: u64) -> Vec<LoopItem> {
     items
 }
 
-async fn read_node(
-    endpoint: &Endpoint,
-    now: u64,
-) -> Result<(Vec<SessionLoops>, usize, usize, usize)> {
+/// What one node's catalogue and documents gave.
+struct NodeRead {
+    sessions: Vec<SessionLoops>,
+    read: usize,
+    unreadable: usize,
+    skipped: usize,
+    titles: Vec<(String, String)>,
+}
+
+async fn read_node(endpoint: &Endpoint, now: u64) -> Result<NodeRead> {
     let mut chord = Chord::connect(endpoint).await?;
     let result = async {
         let mut rows: Vec<Value> = vec![];
@@ -226,6 +236,15 @@ async fn read_node(
             }
         }
         let total = rows.len();
+        // What each session is called now (`/name` renames the title).
+        let titles = rows
+            .iter()
+            .filter_map(|row| {
+                let id = row.get("id").and_then(Value::as_str)?;
+                let title = row.get("title").and_then(Value::as_str)?.trim();
+                (!id.is_empty() && !title.is_empty()).then(|| (id.to_owned(), title.to_owned()))
+            })
+            .collect();
         let candidates: Vec<&Value> = rows
             .iter()
             .filter(|row| {
@@ -280,7 +299,13 @@ async fn read_node(
                 loops,
             });
         }
-        Ok((sessions, read, unreadable, skipped))
+        Ok(NodeRead {
+            sessions,
+            read,
+            unreadable,
+            skipped,
+            titles,
+        })
     }
     .await;
     chord.close().await;
@@ -299,12 +324,13 @@ pub async fn node_loops(host: &Host, endpoint: Option<&Endpoint>, now: u64) -> N
         return node;
     };
     match tokio::time::timeout(NODE_TIMEOUT, read_node(endpoint, now)).await {
-        Ok(Ok((sessions, read, unreadable, skipped))) => {
+        Ok(Ok(found)) => {
             node.state = "ok".into();
-            node.sessions = sessions;
-            node.read = read;
-            node.unreadable = unreadable;
-            node.skipped = skipped;
+            node.sessions = found.sessions;
+            node.read = found.read;
+            node.unreadable = found.unreadable;
+            node.skipped = found.skipped;
+            node.titles = found.titles;
         }
         Ok(Err(error)) => {
             let message = error.to_string();
