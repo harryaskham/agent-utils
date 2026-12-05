@@ -34,9 +34,11 @@ function withVoiceEnv({ PI_RT_VOICE, OPENAI_TTS_VOICE, TTS_VOICE }, fn) {
 test("normalizeRealtimeModelId trims, strips provider prefix, and falls back", () => {
   assert.equal(normalizeRealtimeModelId(""), DEFAULT_MODEL);
   assert.equal(normalizeRealtimeModelId(null), DEFAULT_MODEL);
-  assert.equal(normalizeRealtimeModelId("  gpt-realtime  "), "gpt-realtime");
+  // gpt-realtime (1.x) is retired (5 Dec 2026): a setting or session naming it gets the default.
+  assert.equal(normalizeRealtimeModelId("  gpt-realtime  "), DEFAULT_MODEL);
   assert.equal(normalizeRealtimeModelId("gpt-realtime-2"), "gpt-realtime-2");
-  assert.equal(normalizeRealtimeModelId("openai/gpt-realtime"), "gpt-realtime");
+  assert.equal(normalizeRealtimeModelId("openai/gpt-realtime"), DEFAULT_MODEL);
+  assert.equal(normalizeRealtimeModelId("openai-realtime/gpt-realtime-2"), "gpt-realtime-2");
   // unknown id (with or without provider prefix) -> default.
   assert.equal(normalizeRealtimeModelId("provider/unknown-model"), DEFAULT_MODEL);
   assert.equal(normalizeRealtimeModelId("gpt-4o"), DEFAULT_MODEL);

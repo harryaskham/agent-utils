@@ -5,7 +5,10 @@
 import { env } from "./realtime-helpers.js";
 
 export const DEFAULT_MODEL = "gpt-realtime-2";
-export const SUPPORTED_REALTIME_MODELS = new Set(["gpt-realtime-2", "gpt-realtime"]);
+// gpt-realtime (1.x) is retired: its sandbox deployment and LiteLLM route went on 5 Dec 2026,
+// and the openai-realtime provider goes through OPENAI_BASE_URL (LiteLLM). A setting or session
+// that still names it gets gpt-realtime-2 (normalizeRealtimeModelId).
+export const SUPPORTED_REALTIME_MODELS = new Set(["gpt-realtime-2"]);
 
 // `gpt-realtime-2` is the stable alias our deployments point at the GPT Realtime
 // 2.x family (currently 2.1). 2.x brought a 256k context window, adjustable
@@ -15,7 +18,6 @@ export const SUPPORTED_REALTIME_MODELS = new Set(["gpt-realtime-2", "gpt-realtim
 export const DEFAULT_REALTIME_CONTEXT_WINDOW = 256_000;
 export const REALTIME_MODEL_CONTEXT_WINDOWS = {
   "gpt-realtime-2": 256_000,
-  "gpt-realtime": 128_000,
 };
 // Only the 2.x family accepts response.reasoning; sending it to gpt-realtime
 // earns an "unknown parameter" error and a wasted round-trip.

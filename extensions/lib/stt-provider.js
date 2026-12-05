@@ -1,5 +1,5 @@
 // One provider resolver for /stt, /ptt, choice freeform and cascade input.
-import { DEFAULT_STT_BATCH_MODEL, transcribeAudioDirect, transcribeMaiAudioDirect, pcmToWav } from "./realtime-stt-batch.js";
+import { DEFAULT_STT_BATCH_MODEL, currentSttModel, transcribeAudioDirect, transcribeMaiAudioDirect, pcmToWav } from "./realtime-stt-batch.js";
 import { transcribeDaemonAudio } from "./speech-daemon.js";
 import { azureAuthSettings } from "./azure-speech-auth.js";
 import { selectAudioProvider, withAudioConnection } from "./audio-providers.js";
@@ -20,7 +20,8 @@ export function resolveSttSettings(env = process.env, persisted = {}, inheritedT
   const azure = ["azure", "auto"].includes(provider) ? azureAuthSettings({ env, persisted, inherited: inheritedTts, kind: "stt" }) : {};
   return {
     ...selection, ...azure, ...(audioProviders ? { audioProviders } : {}),
-    model: env.PI_RT_LOCAL_VAD_MODEL || env.PI_STT_MODEL || persisted.model || (provider === "daemon" ? undefined : provider === "openai" ? env.OPENAI_STT_MODEL || "gpt-4o-mini-transcribe" : DEFAULT_STT_BATCH_MODEL),
+    // A retired model (mai-transcribe-2 …) in settings or the environment: its replacement.
+    model: currentSttModel(env.PI_RT_LOCAL_VAD_MODEL || env.PI_STT_MODEL || persisted.model || (provider === "daemon" ? undefined : provider === "openai" ? env.OPENAI_STT_MODEL || "gpt-4o-mini-transcribe" : DEFAULT_STT_BATCH_MODEL)),
     endpoint: env.PI_STT_ENDPOINT || persisted.endpoint || (["azure", "auto"].includes(provider) ? persisted.providers?.azure?.endpoint : undefined),
     daemonUrl: env.PI_STT_DAEMON_URL || env.STT_DAEMON_URL || persisted.daemonUrl,
     daemonProvider: env.PI_STT_DAEMON_PROVIDER || persisted.daemonProvider,

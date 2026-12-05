@@ -2429,15 +2429,6 @@ function registerRealtimeProvider(pi, session) {
       contextWindow: realtimeModelContextWindow("gpt-realtime-2"),
       maxTokens: 4096,
     },
-    {
-      id: "gpt-realtime",
-      name: "GPT Realtime",
-      reasoning: false,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: realtimeModelContextWindow("gpt-realtime"),
-      maxTokens: 4096,
-    },
   ];
   // Register during extension factory startup so model-pattern resolution,
   // scoped-model checks, and `--list-models` can see openai-realtime models

@@ -250,7 +250,7 @@ defaults to `mai-transcribe-2.5` and is overridden with `PI_RT_LOCAL_VAD_MODEL`
 transcription endpoint). The request is bounded by `PI_RT_LOCAL_VAD_TIMEOUT_MS`
 (default 30000; `0` disables) so a stalled endpoint surfaces a clear error and
 returns to listening instead of hanging. `/rt doctor` shows the active local-vad
-model and thresholds.
+model and thresholds. Retired models (`mai-transcribe-2`, `mai-transcribe-1.5`) named in settings or a command transcribe with `mai-transcribe-2.5`, since their deployments are gone.
 
 Transcripts are sent to the model **without** the untrusted-audio safety preamble
 by default (bd-678c58) — it is noise in a personal single-operator voice loop. Set
@@ -874,7 +874,9 @@ export PI_RT_SEND_REASONING=0          # never send response.reasoning
 ```
 
 `response.reasoning` is only attached for models that support it (`gpt-realtime-2`
-and later point releases); `gpt-realtime` never receives it. If an endpoint
+and later point releases). `gpt-realtime` (1.x) is retired: its sandbox deployment
+and LiteLLM route went on 5 Dec 2026, and a setting or session that names it
+connects with `gpt-realtime-2`. If an endpoint
 rejects the parameter anyway, the extension retries the response once without it
 and latches `reasoningRejected` (shown as `reason:low!` in the status line).
 

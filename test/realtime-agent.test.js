@@ -2540,7 +2540,7 @@ test("/rt stt local-vad surfaces the first transcribe failure to the operator (b
 
 test("/rt and local-STT value commands are runtime-only and preserve settings.json", async () => {
   const settingsPath = join(isolatedAgentSettingsDir, "settings.json");
-  const startup = JSON.stringify({ agentUtils: { realtime: { voice: "marin", speed: 1 }, stt: { energyThreshold: 0.01, model: "mai-transcribe-2" } }, unrelated: 11 }, null, 2) + "\n";
+  const startup = JSON.stringify({ agentUtils: { realtime: { voice: "marin", speed: 1 }, stt: { energyThreshold: 0.01, model: "mai-transcribe-2.5" } }, unrelated: 11 }, null, 2) + "\n";
   writeFileSync(settingsPath, startup);
   const previousEnergy = process.env.PI_RT_LOCAL_VAD_ENERGY_THRESHOLD;
   try {
