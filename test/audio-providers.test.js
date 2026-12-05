@@ -85,7 +85,7 @@ test("MAI resource aliases normalize without changing non-Azure proxy prefixes",
 test("named STT / PTT dispatch resolves Entra and preserves a deployment override", async () => {
   settings(named); set("azure-work", { "stt.deployment": "custom-transcribe" });
   const b = broker(), seen = [];
-  const s = resolveSttSettings({}, { provider: "azure-work", model: "mai-transcribe-2" }, {}, scope.audioProviders);
+  const s = resolveSttSettings({}, { provider: "azure-work", model: "mai-transcribe-2.5" }, {}, scope.audioProviders);
   const text = await transcribeSpeech(pcm, request({ ...s, azureTokenBroker: b, fetchImpl: async (url, init) => { seen.push({ url, init }); return Response.json({ text: "ok" }); } }));
   assert.equal(text, "ok"); assert.deepEqual(b.calls, ["az-token"]);
   assert.equal(seen[0].url, "https://work.services.ai.azure.com/mai/v1/audio/transcriptions");
@@ -97,7 +97,7 @@ test("named STT / PTT dispatch resolves Entra and preserves a deployment overrid
 test("auto chooses configured Azure for MAI and does not leak that endpoint into OpenAI", async () => {
   settings({ azure: named["azure-work"] }); const urls = [];
   const fetchImpl = async (url) => { urls.push(String(url)); return Response.json({ text: "ok" }); };
-  await transcribeSpeech(pcm, request({ provider: "auto", model: "mai-transcribe-2", azureTokenBroker: broker(), fetchImpl }));
+  await transcribeSpeech(pcm, request({ provider: "auto", model: "mai-transcribe-2.5", azureTokenBroker: broker(), fetchImpl }));
   await transcribeSpeech(pcm, request({ provider: "auto", model: "whisper-1", fetchImpl }));
   assert.deepEqual(urls, ["https://work.services.ai.azure.com/mai/v1/audio/transcriptions", "https://api.openai.com/v1/audio/transcriptions"]);
 });

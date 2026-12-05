@@ -147,7 +147,9 @@ function fakeRes({ ok = true, status = 200, json, text, contentType = "applicati
 test("MAI-Transcribe 2.5 goes to its sandbox deployment, as 2 and 1.5 do", async () => {
   for (const [model, deployment] of [
     ["mai-transcribe-2.5", "harryaskham-sandbox-ais-mai-transcribe-2-5"],
-    ["mai-transcribe-2", "harryaskham-sandbox-ais-mai-transcribe-2"],
+    // Retired models go to their replacement's deployment (2 on 5 Dec, 1.5 on 29 Nov).
+    ["mai-transcribe-2", "harryaskham-sandbox-ais-mai-transcribe-2-5"],
+    ["mai-transcribe-1.5", "harryaskham-sandbox-ais-mai-transcribe-2-5"],
     ["mai-transcribe-9", "harryaskham-sandbox-ais-eus-mai-transcribe-9"],
   ]) {
     let sent;
@@ -160,12 +162,12 @@ test("MAI-Transcribe 2.5 goes to its sandbox deployment, as 2 and 1.5 do", async
 test("transcribeMaiAudioDirect posts multipart file + model to East US and derives the deployment (bd-34ba98)", async () => {
   let request;
   const fetchImpl = async (url, init) => { request = { url, init }; return fakeRes({ json: { text: "new model" } }); };
-  const text = await transcribeMaiAudioDirect({ pcm: Buffer.from([0, 0]), model: "mai-transcribe-2", endpoint: "https://resource.cognitiveservices.azure.com", auth: "key", env: {}, apiKey: "secret", language: "en", fetchImpl });
+  const text = await transcribeMaiAudioDirect({ pcm: Buffer.from([0, 0]), model: "mai-transcribe-2.5", endpoint: "https://resource.cognitiveservices.azure.com", auth: "key", env: {}, apiKey: "secret", language: "en", fetchImpl });
   assert.equal(text, "new model");
   assert.equal(request.url, "https://resource.services.ai.azure.com/mai/v1/audio/transcriptions");
   assert.ok(request.init.body instanceof FormData, "multipart/form-data body");
   assert.equal(request.init.headers["Content-Type"], undefined, "fetch sets the multipart boundary");
-  assert.equal(request.init.body.get("model"), "harryaskham-sandbox-ais-mai-transcribe-2");
+  assert.equal(request.init.body.get("model"), "harryaskham-sandbox-ais-mai-transcribe-2-5");
   assert.equal(request.init.body.get("language"), "en");
   assert.equal(request.init.body.get("audio_url"), null, "no JSON/base64 audio_url");
   const file = request.init.body.get("file");
@@ -194,6 +196,7 @@ test("transcribeAudioDirect POSTs one WAV to /v1/audio/transcriptions and return
     fetchImpl,
   });
   assert.equal(out, "hello world");
+  assert.equal(captured.opts.body.get("model"), "mai-transcribe-2.5", "a retired model goes as its replacement");
   assert.equal(captured.url, "http://proxy:4000/v1/audio/transcriptions");
   assert.equal(captured.opts.method, "POST");
   assert.equal(captured.opts.headers.Authorization, "Bearer sk-xyz");
@@ -231,8 +234,10 @@ test("the default STT model is MAI-Transcribe 2.5 for /stt, /ptt, /call and casc
   assert.equal(DEFAULT_STT_BATCH_MODEL, "mai-transcribe-2.5");
   assert.equal(resolveSttSettings({}, {}).model, "mai-transcribe-2.5");
   assert.equal(resolveSttSettings({}, { provider: "azure" }).model, "mai-transcribe-2.5");
-  // Settings and the environment still choose another.
-  assert.equal(resolveSttSettings({}, { model: "mai-transcribe-2" }).model, "mai-transcribe-2");
+  // Settings and the environment still choose another; a retired model becomes its replacement.
+  assert.equal(resolveSttSettings({}, { model: "gpt-4o-transcribe" }).model, "gpt-4o-transcribe");
+  assert.equal(resolveSttSettings({}, { model: "mai-transcribe-2" }).model, "mai-transcribe-2.5");
+  assert.equal(resolveSttSettings({ PI_STT_MODEL: "mai-transcribe-1.5" }, {}).model, "mai-transcribe-2.5");
   assert.equal(resolveSttSettings({ PI_STT_MODEL: "x" }, {}).model, "x");
   assert.equal(resolveSttSettings({}, { provider: "openai" }).model, "gpt-4o-mini-transcribe");
 });

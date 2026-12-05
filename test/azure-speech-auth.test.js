@@ -200,7 +200,7 @@ test("all speech surfaces carry nested Azure auth, preserving voice and settings
       await makeCascadeTtsSynth({ env: {}, persisted, fetchImpl: async (url, init) => { request = { url, init }; return new Response(pcm); } })("cascade", { azureTokenBroker: broker });
       assert.equal(request.url, azure.endpoint + "/cognitiveservices/v1"); assert.equal(request.init.headers.Authorization, "Bearer fixture-token");
     } finally { broker.dispose(); }
-    const stt = resolveSttSettings({}, { model: "mai-transcribe-2", providers: { azure: { az: "stt-az", endpoint: "https://stt.invalid" } } }, persisted);
+    const stt = resolveSttSettings({}, { model: "mai-transcribe-2.5", providers: { azure: { az: "stt-az", endpoint: "https://stt.invalid" } } }, persisted);
     assert.equal(stt.auth, "entra"); assert.equal(stt.az, "stt-az"); assert.equal(stt.endpoint, "https://stt.invalid");
     assert.equal(stt.resourceId, undefined);
   } finally { read.dispose(); agent.dispose(); choice.dispose(); }
@@ -209,7 +209,7 @@ test("all speech surfaces carry nested Azure auth, preserving voice and settings
 test("STT inherits Azure auth from shared settings, never TTS endpoint/resource ID", async t => {
   const root = await mkdtemp(join(tmpdir(), "speech-entra-settings-")); t.after(() => rm(root, { recursive: true, force: true }));
   const settings = join(root, "settings.json");
-  const original = JSON.stringify({ agentUtils: { tts: { providers: { azure: { ...azure, resourceId } } }, stt: { model: "mai-transcribe-2", providers: { azure: { az: "stt-broker" } } } } });
+  const original = JSON.stringify({ agentUtils: { tts: { providers: { azure: { ...azure, resourceId } } }, stt: { model: "mai-transcribe-2.5", providers: { azure: { az: "stt-broker" } } } } });
   await writeFile(settings, original);
   const stt = readPersistedSttSettings(settings);
   assert.equal(stt.providers.azure.auth, "entra"); assert.equal(stt.providers.azure.az, "stt-broker"); assert.equal(stt.providers.azure.endpoint, undefined); assert.equal(stt.providers.azure.resourceId, undefined);

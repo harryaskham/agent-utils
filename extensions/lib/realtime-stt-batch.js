@@ -32,8 +32,23 @@ export const DEFAULT_STT_BATCH_MODEL = "mai-transcribe-2.5";
  */
 export const MAI_TRANSCRIBE_DEPLOYMENTS = Object.freeze({
   "mai-transcribe-2.5": "harryaskham-sandbox-ais-mai-transcribe-2-5",
-  "mai-transcribe-2": "harryaskham-sandbox-ais-mai-transcribe-2",
 });
+
+/**
+ * Retired MAI-Transcribe models and the model that replaces each. Their deployments and LiteLLM
+ * routes are gone (1.5 on 29 Nov, 2 on 5 Dec 2026), so a setting or command that still names one
+ * transcribes with the replacement instead of failing.
+ */
+export const RETIRED_STT_MODELS = Object.freeze({
+  "mai-transcribe-1": "mai-transcribe-2.5",
+  "mai-transcribe-1.5": "mai-transcribe-2.5",
+  "mai-transcribe-2": "mai-transcribe-2.5",
+});
+
+/** The model to transcribe with: a retired one's replacement, else the model itself. */
+export function currentSttModel(model) {
+  return RETIRED_STT_MODELS[String(model ?? "").trim().toLowerCase()] ?? model;
+}
 
 /// Default bound on how long the one-shot `stt` subprocess may run before it is
 /// killed and the transcription rejected (bd-adde03).
@@ -170,6 +185,7 @@ export async function transcribeMaiAudioDirect({
   try { parsed = new URL(root); } catch { throw new Error("transcribe: invalid Azure endpoint"); }
   if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error("transcribe: Azure endpoint must be HTTP(S) without credentials, query or fragment");
   const resource = parsed.hostname.split(".")[0];
+  model = currentSttModel(model);
   const knownDeployment = MAI_TRANSCRIBE_DEPLOYMENTS[model];
   const selectedDeployment = String(deployment || knownDeployment || `${resource}-${String(model).replaceAll(".", "-")}`);
   const audio = wav ?? pcmToWav(pcm);
@@ -229,7 +245,7 @@ export async function transcribeAudioDirect({
 
   const form = new FormDataImpl();
   form.append("file", new BlobImpl([audio], { type: "audio/wav" }), "audio.wav");
-  form.append("model", String(model));
+  form.append("model", String(currentSttModel(model)));
   form.append("response_format", "json");
   if (language) form.append("language", String(language));
   if (prompt) form.append("prompt", String(prompt));
