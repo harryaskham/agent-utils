@@ -200,6 +200,23 @@ try{
     await page.locator('#tab-tts').click();await page.locator('.speech').first().waitFor();await shot(page,'tts-dark-1440x900');
     await page.locator('#tab-switchboard').click();await page.locator('#sb-agents .sba').nth(5).waitFor();await sleep(600);await shot(page,'switchboard-dark-1440x900');
   });
+  await check('speech under what each session is called now',async()=>{
+    await page.locator('#tab-tts').click();await page.locator('.speech').first().waitFor();
+    const names=()=>page.locator('.speech-agent').allTextContents();
+    // Recorded as `pi-daemon-<directory>`; listed by the session's title.
+    await until(async()=>(await names()).includes('gallery')&&!(await names()).some(n=>n.startsWith('pi-daemon-')),20000,'session titles');
+    const lines=(await names()).filter(n=>n==='gallery').length,first=await page.locator('.speech').first().getAttribute('data-id');
+    // `/name`: at the next read of the catalogue the listed lines follow, in place.
+    fixture.rename('chord-h1','wall');
+    await until(async()=>{
+      await fetch(origin+'/api/refresh',{method:'POST',headers:{'content-type':'application/json','x-ag-dash':'1'},body:JSON.stringify({what:['loops']})});
+      await sleep(400);const now=await names();
+      return now.filter(n=>n==='wall').length===lines&&!now.includes('gallery');
+    },20000,'the new name');
+    assert.equal(await page.locator('.speech').first().getAttribute('data-id'),first,'the rows were not redrawn');
+    const served=await(await get('/api/tts')).json();
+    assert.ok(served.records.some(e=>e.record.session==='chord-h1')&&served.records.filter(e=>e.record.session==='chord-h1').every(e=>e.record.agent==='wall'));
+  });
   await page.context().close();
 
   // ---- phone -----------------------------------------------------------------

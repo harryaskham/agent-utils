@@ -468,7 +468,15 @@ fn refresh_loops(dash: &Shared, force: bool) {
     lock(dash).loops_refreshing = true;
     let dash = dash.clone();
     tokio::spawn(async move {
-        let fleet = crate::loops::fleet_loops(dash.targets.clone()).await;
+        let mut fleet = crate::loops::fleet_loops(dash.targets.clone()).await;
+        // The catalogues just listed say what each session is called now:
+        // speech is shown under that name, not the one it was recorded with.
+        for node in &mut fleet.nodes {
+            let titles = std::mem::take(&mut node.titles);
+            if node.state == "ok" {
+                dash.tts.rename(&node.host, &titles);
+            }
+        }
         {
             let mut snapshot = lock(&dash);
             snapshot.loops = Some(fleet);

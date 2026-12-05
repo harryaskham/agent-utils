@@ -31,6 +31,10 @@ Explicit `kitty_image_preview_show` calls also preserve the shown image, includi
 
 A read-only probe of `ms-mac` found that its SSH/login PATH already included the Nix profile locations, but `ag` was not installed there. Login initialization cannot deploy a missing executable: each target needs the updated Collective package installed, or an explicit `hosts[].command` pointing to an installed binary. Running `cltv-run ag` on the collector alone does not install its peers. The transport now reports that distinction explicitly and never builds or switches a remote system automatically.
 
+## Speech under the session's current name (ag 0.11.1)
+
+The dash's TTS view (and the Android app, which reads the same stream) listed a pi-daemon session's speech as `pi-daemon-<directory>`, the name its producer records, whatever the session was called. It now lists it under the session's current title, taken from each node's pi-daemon catalogue at the dash's regular read (five minutes by default). After `/name`, lines already listed and lines that follow take the new name at that read. [Details](../ag/README.md#streaming-speech-ag-05).
+
 ## The dash, redrawn (ag 0.11)
 
 `ag dash` and the three viewers it frames (`ag image`, `ag audio`, `ag canvas`) now share one design layer: the same tokens, type (Atkinson Hyperlegible Next and Mono, embedded), icons and controls, composed into every page at build time. One theme, the system's until chosen, is shared by the dash and the viewers. A 2 px rail at the left edge carries state everywhere: amber for a question waiting, green for what is playing or selected, violet for a call.

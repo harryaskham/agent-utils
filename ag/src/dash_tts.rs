@@ -1,6 +1,11 @@
 //! Bounded, process-owned projection of the same collector as `ag tts`.
 //! Browsers subscribe to a journal, never to SSH/file readers. A watch channel
 //! only wakes readers: a slow consumer is reset explicitly, not backpressure.
+//!
+//! A record names its agent as its producer did when it spoke: a pi-daemon
+//! session by its directory, whatever the session is called now. The journal
+//! shows each session under its current title instead ([`Feed::rename`], from
+//! the node's catalogue), so `/name` reaches speech already listed too.
 use crate::{
     config::{Config, Host},
     model::{FleetEvent, TailEvent},
@@ -8,7 +13,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -19,6 +24,11 @@ pub const MAX_EVENTS: usize = 500;
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_TEXT: usize = 16 * 1024;
 pub const MAX_CLIENTS: usize = 32;
+/// Session names kept for one node, and the bytes of an id or a name.
+pub const MAX_NAMES: usize = 4096;
+const MAX_NAME: usize = 200;
+/// Sessions one `renamed` entry names.
+const MAX_RENAMED: usize = 128;
 
 fn clipped(value: &str, max: usize) -> String {
     let mut end = value.len().min(max);
@@ -52,8 +62,18 @@ pub struct Speech {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventData {
-    Speech { record: Speech, node: NodeStatus },
-    Status { node: NodeStatus },
+    Speech {
+        record: Speech,
+        node: NodeStatus,
+    },
+    Status {
+        node: NodeStatus,
+    },
+    /// Sessions of `node` (by id) whose listed speech is now under these names.
+    Renamed {
+        node: NodeStatus,
+        names: BTreeMap<String, String>,
+    },
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Entry {
@@ -96,6 +116,8 @@ struct Journal {
     evicted: u64,
     speech: u64,
     nodes: BTreeMap<String, NodeStatus>,
+    /// What each node's sessions are called now, by session id.
+    names: BTreeMap<String, HashMap<String, String>>,
 }
 pub struct Feed {
     enabled: bool,
@@ -135,6 +157,7 @@ impl Feed {
                         )
                     })
                     .collect(),
+                names: BTreeMap::new(),
             }),
             changed: watch::channel(0).0,
             clients: Arc::new(Semaphore::new(MAX_CLIENTS)),
@@ -218,7 +241,17 @@ impl Feed {
             return;
         }
         let now = crate::doctor::now_ms();
-        let mut j = self.lock();
+        let mut guard = self.lock();
+        let j = &mut *guard;
+        // What the session is called now, where the node's catalogue lists it.
+        let named = match &event.event {
+            TailEvent::Speech { record, .. } => record
+                .session
+                .as_deref()
+                .and_then(|session| j.names.get(&event.host)?.get(session))
+                .cloned(),
+            _ => None,
+        };
         // Only configured hosts belong in the projection. Never grow a map
         // from peer-supplied identities (FleetEvent.host is transport-owned).
         let Some(node) = j.nodes.get_mut(&event.host) else {
@@ -235,7 +268,7 @@ impl Feed {
                     record: Speech {
                         timestamp: clipped(&record.timestamp, 128),
                         kind: clipped(&record.kind, 64),
-                        agent: optional(record.agent),
+                        agent: named.or_else(|| optional(record.agent)),
                         session: optional(record.session),
                         cwd: optional(record.cwd),
                         truncated: record.text.len() > MAX_TEXT,
@@ -259,6 +292,12 @@ impl Feed {
         if matches!(data, EventData::Speech { .. }) {
             j.speech += 1;
         }
+        let seq = self.append(j, data, now);
+        drop(guard);
+        self.changed.send_replace(seq);
+    }
+    /// Add an entry at the journal's end, keeping it within its bounds.
+    fn append(&self, j: &mut Journal, data: EventData, now: u64) -> u64 {
         j.seq += 1;
         let seq = j.seq;
         let entry = Arc::new(Entry {
@@ -273,13 +312,85 @@ impl Feed {
             .into();
         j.bytes += json.len();
         j.entries.push_back(Encoded { entry, json });
+        Self::bound(j);
+        seq
+    }
+    fn bound(j: &mut Journal) {
         while j.entries.len() > MAX_EVENTS || j.bytes > MAX_BYTES {
             if let Some(old) = j.entries.pop_front() {
                 j.bytes -= old.json.len();
                 j.evicted += 1;
             }
         }
-        drop(j);
+    }
+    /// What `host`'s sessions are called now: `(session id, title)` from its
+    /// pi-daemon's catalogue. Speech arriving later is listed under these
+    /// names; retained speech of a session whose name differs is relabelled in
+    /// place (same ids, so nothing is replayed) and a `renamed` entry tells
+    /// connected browsers which sessions changed. A session the catalogue no
+    /// longer lists keeps the name it has.
+    pub fn rename(&self, host: &str, titles: &[(String, String)]) {
+        if !self.enabled {
+            return;
+        }
+        let now = crate::doctor::now_ms();
+        let mut guard = self.lock();
+        let j = &mut *guard;
+        let Some(node) = j.nodes.get(host).cloned() else {
+            return;
+        };
+        let names: HashMap<String, String> = titles
+            .iter()
+            .filter(|(id, title)| !id.is_empty() && !title.trim().is_empty())
+            .take(MAX_NAMES)
+            .map(|(id, title)| (clipped(id, MAX_NAME), clipped(title.trim(), MAX_NAME)))
+            .collect();
+        let mut changed = BTreeMap::new();
+        for encoded in j.entries.iter_mut() {
+            let EventData::Speech { record, node: at } = &encoded.entry.data else {
+                continue;
+            };
+            let Some((session, title)) = record
+                .session
+                .as_ref()
+                .filter(|_| at.host == host)
+                .and_then(|session| Some((session, names.get(session)?)))
+            else {
+                continue;
+            };
+            if record.agent.as_ref() == Some(title) {
+                continue;
+            }
+            changed.insert(session.clone(), title.clone());
+            let mut entry = (*encoded.entry).clone();
+            if let EventData::Speech { record, .. } = &mut entry.data {
+                record.agent = Some(title.clone());
+            }
+            let json: Arc<str> = serde_json::to_string(&entry)
+                .expect("speech view serializes")
+                .into();
+            j.bytes = j.bytes - encoded.json.len() + json.len();
+            *encoded = Encoded {
+                entry: Arc::new(entry),
+                json,
+            };
+        }
+        j.names.insert(host.to_owned(), names);
+        if changed.is_empty() {
+            return;
+        }
+        let mut seq = j.seq;
+        let mut changed = changed.into_iter().peekable();
+        while changed.peek().is_some() {
+            let names = changed.by_ref().take(MAX_RENAMED).collect();
+            let data = EventData::Renamed {
+                node: node.clone(),
+                names,
+            };
+            seq = self.append(j, data, now);
+        }
+        Self::bound(j);
+        drop(guard);
         self.changed.send_replace(seq);
     }
     pub async fn run(
@@ -375,6 +486,121 @@ mod tests {
         };
         assert_eq!(reset.reason, "restarted");
         assert_eq!(reset.records.len(), 2);
+    }
+    fn said(text: &str, agent: &str, session: &str) -> FleetEvent {
+        let mut event = speech(text);
+        if let TailEvent::Speech { record, .. } = &mut event.event {
+            record.agent = Some(agent.into());
+            record.session = Some(session.into());
+        }
+        event
+    }
+    fn agents(feed: &Feed) -> Vec<(String, String)> {
+        feed.snapshot()
+            .records
+            .iter()
+            .map(|e| match &e.data {
+                EventData::Speech { record, .. } => (
+                    record.text.clone(),
+                    record.agent.clone().unwrap_or_default(),
+                ),
+                _ => unreachable!("a snapshot is speech"),
+            })
+            .collect()
+    }
+    fn pair(a: &str, b: &str) -> (String, String) {
+        (a.into(), b.into())
+    }
+    #[test]
+    fn speech_is_listed_under_what_its_session_is_called_now() {
+        let feed = Feed::new(true, &[Host::local()]);
+        feed.publish(said("one", "pi-daemon-work", "chord-1"));
+        feed.publish(said("two", "tui agent", "pi-uuid"));
+        let start = feed.summary().event_id;
+        // The catalogue lists the first session; the other keeps its own name.
+        feed.rename(
+            "local",
+            &[pair("chord-1", "release"), pair("chord-9", "idle")],
+        );
+        assert_eq!(
+            agents(&feed),
+            [pair("one", "release"), pair("two", "tui agent")]
+        );
+        // Connected browsers are told once, by session; nothing is replayed.
+        let Delivery::Event { id, json } = feed.next(Some(&start)).unwrap() else {
+            panic!()
+        };
+        let told: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(told["type"], "renamed");
+        assert_eq!(told["node"]["host"], "local");
+        assert_eq!(told["names"], serde_json::json!({"chord-1": "release"}));
+        assert!(feed.next(Some(&id)).is_none());
+        // Later speech arrives already named; the same names say nothing new.
+        feed.publish(said("three", "pi-daemon-work", "chord-1"));
+        feed.rename("local", &[pair("chord-1", "release")]);
+        let Delivery::Event { id, json } = feed.next(Some(&id)).unwrap() else {
+            panic!()
+        };
+        assert!(json.contains("three") && json.contains(r#""agent":"release""#));
+        assert!(feed.next(Some(&id)).is_none());
+        // `/name`: every listed line of the session follows.
+        feed.rename("local", &[pair("chord-1", "release 2")]);
+        assert_eq!(
+            agents(&feed),
+            [
+                pair("one", "release 2"),
+                pair("two", "tui agent"),
+                pair("three", "release 2")
+            ]
+        );
+        // A session the catalogue dropped keeps its name; no title, no change.
+        feed.rename("local", &[pair("chord-1", "  ")]);
+        feed.rename("local", &[]);
+        assert_eq!(agents(&feed)[0], pair("one", "release 2"));
+        // Another node's sessions, or an unknown node's, name nothing here.
+        feed.rename("elsewhere", &[pair("pi-uuid", "wrong")]);
+        assert_eq!(agents(&feed)[1], pair("two", "tui agent"));
+        // The retained bytes are those of the entries as they now read.
+        let j = feed.lock();
+        assert_eq!(
+            j.bytes,
+            j.entries.iter().map(|e| e.json.len()).sum::<usize>()
+        );
+        assert!(
+            j.entries
+                .iter()
+                .all(|e| { serde_json::to_string(&e.entry).unwrap() == *e.json })
+        );
+    }
+    #[test]
+    fn renames_are_bounded() {
+        let feed = Feed::new(true, &[Host::local()]);
+        for i in 0..300 {
+            feed.publish(said("x", "old", &format!("chord-{i}")));
+        }
+        let start = feed.summary().event_id;
+        let titles: Vec<_> = (0..300)
+            .map(|i| pair(&format!("chord-{i}"), &"n".repeat(4000)))
+            .collect();
+        feed.rename("local", &titles);
+        let mut after = start;
+        let mut named = 0;
+        while let Some(Delivery::Event { id, json }) = feed.next(Some(&after)) {
+            assert!(json.len() < 128 * 1024, "{}", json.len());
+            let told: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let names = told["names"].as_object().unwrap();
+            assert!(names.len() <= MAX_RENAMED);
+            assert!(
+                names
+                    .values()
+                    .all(|n| n.as_str().unwrap().len() == MAX_NAME)
+            );
+            named += names.len();
+            after = id;
+        }
+        assert_eq!(named, 300);
+        let summary = feed.summary();
+        assert!(summary.retained_events <= MAX_EVENTS && summary.retained_bytes <= MAX_BYTES);
     }
     #[test]
     fn slow_readers_reset_and_memory_is_bounded_by_count_and_bytes() {

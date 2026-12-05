@@ -71,11 +71,25 @@ function accept(entry){
   // a new process/expired cursor replaces the entire view via snapshot.
   if(entry.id===cursor)return;
   cursor=entry.id;nodes.set(entry.node.host,entry.node);
+  if(entry.type==='renamed'){rename(entry);return}
   if(entry.type==='speech'){
     records.push(entry);if(records.length>MAX)records.splice(0,records.length-MAX);
     if(!following)pending=Math.min(MAX,pending+1);
   }
   schedule();
+}
+// Sessions that are now called something else: their listed speech follows,
+// in place, so a paused view keeps its position and its rows.
+function rename(entry){
+  const names=entry.names||{},changed=new Map();
+  for(const e of records){
+    const name=e.node.host===entry.node.host&&e.record.session?names[e.record.session]:undefined;
+    if(name&&e.record.agent!==name){e.record.agent=name;changed.set(e.id,name)}
+  }
+  for(const row of list.querySelectorAll('.speech')){
+    const name=changed.get(row.dataset.id);if(name)row.querySelector('.speech-agent').textContent=name;
+  }
+  statusBar();
 }
 function open(){
   if(source||!visible||document.hidden||!enabled)return;

@@ -1,6 +1,6 @@
 {
   "ok": true,
-  "version": "0.11.0",
+  "version": "0.11.1",
   "fixture": {
     "images": 151,
     "clips": 8
@@ -26,6 +26,7 @@
     "a newer sync arrives in place",
     "one theme, shared with the framed viewers and remembered",
     "canvases and audio in the same frame",
+    "speech under what each session is called now",
     "phone: views at the bottom edge, all in reach",
     "phone: one question at a time, nothing clipped",
     "phone: every view fits",
