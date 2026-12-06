@@ -262,7 +262,24 @@ classifier picks:
 
 The text is never edited. `/tts status` shows what the latest line got, for
 example `style:auto (rich, last: 3 segments · relieved, embarrassed · 1 with
-prosody · 2 pauses · 480 ms)`.
+prosody · 2 pauses · 480 ms)`. `/tts styles` lists the latest 12 lines of the
+session: each rich line by sentence, each other line with its one style or why
+it had none.
+
+```text
+style=auto, the last 2 lines (newest last):
+22:41:05 rich, 3 segments · 480 ms
+   1. relieved · pitch +4% · pause 500 ms: "Good news: the build is green again."
+   2. embarrassed · pause 250 ms: "Sorry, I deleted the wrong branch earlier."
+   3. plain: "Next, I'll update the docs."
+22:41:30 one style (rich: ssml --tag failed (classifier HTTP 500)): relieved 1.2 · 93%: "Phew, fixed."
+```
+
+Expect most of an agent's lines to be plain. The classifier gives factual
+sentences such as status reports no style, and no change of rate or pitch,
+with high confidence. They keep their pauses and an occasional stressed word.
+Lines with feeling ("Phew…", "Sorry…", "Oh no…") get styles. Voices that take
+no styles get pauses, rate, pitch and stress only.
 
 The plugin runs `ssml` twice, with the line on stdin:
 
@@ -276,7 +293,11 @@ delivery elements may appear in it: `lang`, `express-as`, `prosody`, `break`,
 embedding or audio element is refused. So the voice always comes from the
 agent's settings, and an agent's text can never change it. `ssml` uses its own
 classifier (`OPENAI_BASE_URL` and `OPENAI_API_KEY`, or the `SSML_CLASSIFIER_*`
-variables) from the session's environment. Tagging takes about 0.5–1 s, and a
+variables). In TUI Pi these come from Pi's environment. In pi-daemon they come
+from the session's variables (`ctx.env.all()`): the profile's `envFiles` and the
+session's own, as the agent's bash has them, since the worker's environment
+holds no keys. ANSI sequences and control characters that XML forbids are
+removed before tagging. Tagging takes about 0.5–1 s, and a
 repeated line reuses its plan.
 
 Rich delivery falls back without failing speech:

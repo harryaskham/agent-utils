@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { parseEnvStyleArgs, expandEnvReferences } from "./env-args.js";
-import { createStyleAutoResolver, isAutoStyle, resolveStyleAutoSettings } from "./tts-style-auto.js";
+import { createStyleAutoResolver, formatStyleHistory, isAutoStyle, resolveStyleAutoSettings } from "./tts-style-auto.js";
 import {
   applyAgentTtsConfig,
   assistantPlainText,
@@ -382,6 +382,7 @@ export function createDurableAgentAudio({
       if (current.durable) session.store = current.store;
       if (typeof ctx?.cwd === "string" && ctx.cwd) session.cwd = ctx.cwd;
       if (ctx?.modelRegistry && session.styleRef) session.styleRef.registry = ctx.modelRegistry;
+      if (typeof ctx?.env?.all === "function" && session.styleRef) session.styleRef.variables = ctx.env;
       refreshLabel(session, ctx);
       return session;
     }
@@ -406,10 +407,18 @@ export function createDurableAgentAudio({
       const routing = createRouting({ sessionId, env: sessionEnvValue });
       // style=auto: a classifier picks each line's style with the models of the latest event's
       // ctx (pi-daemon's info.modelRegistry with classify; tts-style-auto.js).
-      const styleRef = { registry: ctx?.modelRegistry, session: null };
+      // Rich delivery's ssml runs as the session's own tools would: with its variables (pi-daemon's
+      // ctx.env.all(): the profile's env files and the session's own), where the classifier's keys
+      // are; the worker's environment has none.
+      const styleRef = { registry: ctx?.modelRegistry, variables: typeof ctx?.env?.all === "function" ? ctx.env : undefined, session: null };
       const styleAuto = createStyleAutoResolver({
         settings: resolveStyleAutoSettings(persisted.tts?.styleAuto, sessionEnvValue),
-        env: sessionEnvValue,
+        env: async () => {
+          let variables = {};
+          try { variables = styleRef.variables ? sessionEnvValues(await styleRef.variables.all()) : {}; }
+          catch (error) { log(`agent-utils durable audio: session variables unavailable for ssml: ${error?.message || error}`); }
+          return { ...sessionEnvValue, ...variables };
+        },
         getRegistry: () => styleRef.registry,
         onIssue: (reason) => { if (styleRef.session) report(styleRef.session, "style=auto", new Error(`${reason.replace(/^style=auto: /, "")}; speaking in the voice's own manner`)); },
       });
@@ -812,6 +821,7 @@ export function createDurableAgentAudio({
         return reply(ctx, speechRoutingStatus(state));
       }
       if (simple === "status") return reply(ctx, ttsStatus(session, { check: true }));
+      if (simple === "styles") return reply(ctx, formatStyleHistory(session.styleAuto?.history() ?? []));
       if (/^overlay(?:\s|$)/.test(simple)) {
         // A client's speech output while its own voice input runs (pi-client's local /stt and
         // /ptt with sink=, pan= or an alias): `/tts overlay sink=… pan=… tts=on|off`, `/tts overlay off`.
@@ -938,7 +948,7 @@ export function createDurableAgentAudio({
 
   const commands = {
     tts: {
-      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|harry|key=value …]; style=auto lets a classifier pick each line's style; sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
+      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|styles|harry|key=value …]; style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
       run: runTts,
     },
     narrate: {

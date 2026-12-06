@@ -134,7 +134,7 @@ over an overlay. Streams carry the session's name in the mixer: `/tts:harbour`,
 API keys are used but never stored; `api_key=$OPENAI_API_KEY` stores the
 reference.
 
-`style=auto` works as in interactive Pi ([Speaking style chosen per line](tts-narration.md#speaking-style-chosen-per-line-styleauto)) when pi-daemon's `modelRegistry` offers `classify` (pi-daemon PR #547); on older hosts lines are spoken in the voice's own manner, with one warning in `/tts status`. Rich delivery (per sentence, through `ssml --tag`; [details](tts-narration.md#rich-delivery-per-sentence-through-ssml---tag)) runs on the daemon host with the session's environment, and needs no `classify` from pi-daemon.
+`style=auto` works as in interactive Pi ([Speaking style chosen per line](tts-narration.md#speaking-style-chosen-per-line-styleauto)) when pi-daemon's `modelRegistry` offers `classify` (pi-daemon PR #547); on older hosts lines are spoken in the voice's own manner, with one warning in `/tts status`. Rich delivery (per sentence, through `ssml --tag`; [details](tts-narration.md#rich-delivery-per-sentence-through-ssml---tag)) runs on the daemon host. Its `ssml` gets the session's variables (`ctx.env.all()`: the profile's `envFiles` and the session's own), where the classifier's keys are, and it needs no `classify` from pi-daemon. `/tts styles` lists what the session's latest lines got.
 
 Narration works as in interactive Pi when the host offers the profile's models
 (pi-daemon 1.12+ passes observers `modelRegistry`).

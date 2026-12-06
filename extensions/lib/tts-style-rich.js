@@ -26,6 +26,15 @@ const CACHE_LIMIT = 64;
 const MAX_TEXT = 4000;
 const MAX_STDOUT = 4 << 20;
 const MAX_STDERR = 16 << 10;
+/** Characters XML 1.0 forbids (ssml refuses them): C0 controls but tab, newline and return; U+FFFE/F. */
+const ILLEGAL_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g;
+/** ANSI escape sequences, as tool output narrated aloud may carry. */
+const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g;
+
+/** The line as ssml can tag it: no ANSI sequences or characters XML forbids. */
+export function taggableText(text) {
+  return String(text ?? "").replace(ANSI, "").replace(ILLEGAL_XML, " ").trim().slice(0, MAX_TEXT);
+}
 
 /** An error that says whether to fall back to one style per line (`fallback`) or speak plainly. */
 export class RichTagError extends Error {
@@ -115,6 +124,8 @@ function runCommand(spawnImpl, command, args, input, { env, signal }) {
  * The rich tagger. `tag(text, config, { signal })` resolves `{ fragment, plan, summary, ms }` or
  * rejects with a RichTagError; `availability()` is whether the installed ssml can tag ("ok", or
  * why not), probed once and again every 5 minutes while it cannot (a `cltv switch` brings it).
+ * `env` is ssml's environment, or a function (maybe async) giving it for each run: a pi-daemon
+ * session's variables, where its classifier's keys are (the worker's own has none).
  */
 export function createRichTagger({
   command = DEFAULT_SSML_COMMAND,
@@ -127,6 +138,10 @@ export function createRichTagger({
   let probedAt = 0;
   let state = "unprobed";
   const cache = new Map();
+  const environment = async () => {
+    if (typeof env !== "function") return env;
+    try { return (await env()) ?? process.env; } catch { return process.env; }
+  };
 
   async function availability() {
     if (state === "ok") return state;
@@ -136,7 +151,7 @@ export function createRichTagger({
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 5000);
       try {
-        const { code, stdout } = await runCommand(spawnImpl, command, ["--help"], "", { env, signal: controller.signal });
+        const { code, stdout } = await runCommand(spawnImpl, command, ["--help"], "", { env: await environment(), signal: controller.signal });
         if (code !== 0) state = `${command} --help failed`;
         else if (!["--tag", "--print-plan", "--fragment", "--plan"].every((flag) => stdout.includes(flag))) state = `${command} has no --tag yet (tools ssml-cli 0.3+)`;
         else state = "ok";
@@ -153,7 +168,7 @@ export function createRichTagger({
   }
 
   async function tag(text, config = {}, { signal } = {}) {
-    const body = String(text ?? "").trim().slice(0, MAX_TEXT);
+    const body = taggableText(text);
     if (!body) throw new RichTagError("nothing to tag");
     const speech = ssmlSpeechArgs(config);
     if (!speech) throw new RichTagError("no voice to tag for");
@@ -163,6 +178,7 @@ export function createRichTagger({
     const cached = cache.get(key);
     if (cached) { cache.delete(key); cache.set(key, cached); return { ...cached, cached: true }; }
     const started = now();
+    const childEnv = await environment();
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal?.addEventListener?.("abort", abort, { once: true });
@@ -170,11 +186,11 @@ export function createRichTagger({
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
     try {
       const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-      const tagged = await runCommand(spawnImpl, command, [...speech, "--tag", "--print-plan", "--classifier-timeout", String(seconds)], body, { env, signal: controller.signal });
+      const tagged = await runCommand(spawnImpl, command, [...speech, "--tag", "--print-plan", "--classifier-timeout", String(seconds)], body, { env: childEnv, signal: controller.signal });
       if (tagged.code !== 0) throw new RichTagError(`ssml --tag failed (${tagged.stderr.trim().split("\n").at(-1)?.replace(/^ssml:\s*/, "").slice(0, 200) || `exit ${tagged.code}`})`);
       let plan;
       try { plan = JSON.parse(tagged.stdout); } catch { throw new RichTagError("ssml --tag printed no plan"); }
-      const rendered = await runCommand(spawnImpl, command, [...speech, "--plan", "-", "--fragment"], JSON.stringify(plan), { env, signal: controller.signal });
+      const rendered = await runCommand(spawnImpl, command, [...speech, "--plan", "-", "--fragment"], JSON.stringify(plan), { env: childEnv, signal: controller.signal });
       if (rendered.code !== 0) throw new RichTagError(`ssml --plan failed (${rendered.stderr.trim().split("\n").at(-1)?.replace(/^ssml:\s*/, "").slice(0, 200) || `exit ${rendered.code}`})`);
       const fragment = rendered.stdout.trim();
       if (!fragment.startsWith("<lang")) throw new RichTagError("ssml --fragment printed no <lang> elements");
