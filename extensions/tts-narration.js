@@ -6,7 +6,7 @@
 // the next user turn without triggering or steering the active agent.
 
 import { expandEnvReferences, parseEnvStyleArgs } from "./lib/env-args.js";
-import { createStyleAutoResolver, isAutoStyle, resolveStyleAutoSettings } from "./lib/tts-style-auto.js";
+import { createStyleAutoResolver, formatStyleHistory, isAutoStyle, resolveStyleAutoSettings } from "./lib/tts-style-auto.js";
 import { runPiTextTurn } from "./lib/pi-inference.js";
 import {
   DEFAULT_NARRATION_MODEL,
@@ -394,7 +394,7 @@ export function createTtsNarrationExtension({
     });
 
     pi.registerCommand("tts", {
-      description: "Speak assistant messages. /tts [on|off|status|key=value]; /tts p0 … p3 plays on vsink_agent_tts_p0 … p3 (sink=); style=auto lets a classifier pick each line's style; /tts focus [on|off|status] toggles shared local Pulse focus routing; /tts solo [on|off|status] uses a session sink and cleans up only sinks it created. Daemon playback queues by default; focus/solo exclude daemon-owned output.",
+      description: "Speak assistant messages. /tts [on|off|status|styles|key=value]; /tts p0 … p3 plays on vsink_agent_tts_p0 … p3 (sink=); style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); /tts focus [on|off|status] toggles shared local Pulse focus routing; /tts solo [on|off|status] uses a session sink and cleans up only sinks it created. Daemon playback queues by default; focus/solo exclude daemon-owned output.",
       handler: async (args, ctx) => {
         const raw = String(args || "").trim();
         const simple = raw.toLowerCase();
@@ -435,6 +435,10 @@ export function createTtsNarrationExtension({
         }
         if (simple === "status") {
           ctx.ui.notify(ttsStatus(ttsEnabled, speechController, env, ttsEnabledSource, { prefix: ttsPrefix, suffix: ttsSuffix, styleAuto }), "info");
+          return;
+        }
+        if (simple === "styles") {
+          ctx.ui.notify(formatStyleHistory(styleAuto.history()), "info");
           return;
         }
         try {

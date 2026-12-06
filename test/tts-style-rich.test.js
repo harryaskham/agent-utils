@@ -7,10 +7,15 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 
-import { RichTagError, createRichTagger, ssmlSpeechArgs, summarizePlan } from "../extensions/lib/tts-style-rich.js";
-import { createStyleAutoResolver, resolveStyleAutoSettings } from "../extensions/lib/tts-style-auto.js";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { RichTagError, createRichTagger, ssmlSpeechArgs, summarizePlan, taggableText } from "../extensions/lib/tts-style-rich.js";
+import { createStyleAutoResolver, formatStyleHistory, resolveStyleAutoSettings } from "../extensions/lib/tts-style-auto.js";
 import { createAgentSpeechController } from "../extensions/lib/tts-narration.js";
 import { assertSpeechFragment, buildAzureSpeechSsml } from "../extensions/lib/tts.js";
+import { createDurableAgentAudio } from "../extensions/lib/durable-agent-audio.js";
 
 const MAI = { provider: "azure", voice: "en-US-Harper:MAI-Voice-2.1-Flash", lang: "en-GB", speed: 1.4 };
 const PLAN = { version: 1, segments: [{ text: "It works!", style: "excited", degree: 1.4, rate: 10, pause_ms: 250, emphasis: [{ text: "works", level: "moderate" }] }, { text: "Now the docs.", style: "calm" }], meta: { requests: 1 } };
@@ -189,7 +194,7 @@ test("the speech controller passes a rich line through inside the agent's voice;
   assert.deepEqual(synthesized.slice(-2), [{ fragment: FRAGMENT, style: undefined }, { fragment: undefined, style: undefined }]);
   await speech.speak("Phew, fixed.");
   assert.deepEqual(synthesized.at(-1), { fragment: undefined, style: "relieved" }, "Azure refused rich SSML: one style per line from then on");
-  assert.match(issues.at(-1), /Azure refused a rich line \(HTTP 400\)/);
+  assert.match(issues.at(-1), /Azure refused a rich line \(HTTP 400; 2 segments, styles excited, calm\)/);
 
   // The speech daemon builds its own SSML: one style per line there.
   const daemonSeen = [];
@@ -209,4 +214,109 @@ test("Azure SSML: a fragment goes inside the configured voice and embedding, wit
     assert.throws(() => assertSpeechFragment(bad), /azure-speech: (SSML fragment|empty SSML fragment)/, bad);
   }
   assert.equal(assertSpeechFragment(FRAGMENT), FRAGMENT);
+});
+
+test("the tagger strips what ssml refuses (ANSI sequences, XML-illegal controls) and takes its environment per run", async () => {
+  assert.equal(taggableText("\u001b[1;32mGreen\u001b[0m build\u0007 done.\u000c Next\ttab.\uffff"), "Green build  done.  Next\ttab.");
+  const fake = fakeSsml(ssml03());
+  let runs = 0;
+  const tagger = createRichTagger({ spawnImpl: fake.spawnImpl, env: async () => ({ PATH: "/bin", OPENAI_API_KEY: `key-${++runs}` }) });
+  await tagger.tag("\u001b[31mIt works!\u001b[0m Now the docs.", MAI);
+  assert.equal(fake.calls[1].stdin, "It works! Now the docs.");
+  assert.deepEqual(fake.calls.map((call) => call.env.OPENAI_API_KEY), ["key-1", "key-2", "key-2"], "the probe, then both runs of one line, each with the environment of its time");
+  // An environment that fails is the process's own.
+  const failing = fakeSsml(ssml03());
+  await createRichTagger({ spawnImpl: failing.spawnImpl, env: async () => { throw new Error("closed"); } }).tag("Hi.", MAI);
+  assert.equal(failing.calls[1].env, process.env);
+});
+
+test("/tts styles: what the latest lines got, each rich line by segment, fallbacks and refusals said", async () => {
+  let clock = Date.parse("2026-12-06T22:41:05Z");
+  const auto = createStyleAutoResolver({ settings: resolveStyleAutoSettings({}, {}), getRegistry: () => oneStyle(), now: () => clock, tagger: createRichTagger({ spawnImpl: fakeSsml(ssml03()).spawnImpl, now: () => clock }) });
+  const rich = await auto.resolve("It works! Now the docs.", MAI, { rich: true });
+  clock += 1000;
+  await auto.resolve("Phew, fixed.", MAI, { rich: false });
+  clock += 1000;
+  await auto.resolve("Hello there.", { voice: "en-US-Iris:MAI-Voice-2.1-Flash" }, { rich: false });
+  rich.reject();
+  const history = auto.history();
+  assert.equal(history.length, 3);
+  assert.equal(history[0].refused, true);
+  const text = formatStyleHistory(history, { clock: (at) => new Date(at).toISOString().slice(11, 19) });
+  assert.equal(text, [
+    "style=auto, the last 3 lines (newest last):",
+    "22:41:05 rich, 2 segments · 0 ms · refused by Azure (HTTP 400), spoken plainly",
+    '   1. excited 1.4 · rate +10% · pause 250 ms · stress "works": "It works!"',
+    '   2. calm: "Now the docs."',
+    '22:41:06 one style: relieved 1.2 · 90%: "Phew, fixed."',
+    '22:41:07 plain: voice en-US-Iris:MAI-Voice-2.1-Flash takes no styles: "Hello there."',
+  ].join("\n"));
+  assert.equal(formatStyleHistory([]), "style=auto: nothing spoken with it yet in this session.");
+
+  // A line after a failed tagging says why it got one style; history keeps the latest 12.
+  const failing = createStyleAutoResolver({ settings: resolveStyleAutoSettings({}, {}), getRegistry: () => oneStyle(), tagger: createRichTagger({ spawnImpl: fakeSsml(ssml03({ tag: () => ({ code: 1, stderr: "ssml: classifier HTTP 500" }) })).spawnImpl }) });
+  for (let i = 0; i < 14; i += 1) await failing.resolve(`Line ${i}.`, MAI, { rich: true });
+  assert.equal(failing.history().length, 12);
+  assert.match(formatStyleHistory(failing.history()).split("\n").at(-1), /one style \(rich: ssml --tag failed \(classifier HTTP 500\)\): relieved 1\.2 · 90%: "Line 13\."$/);
+});
+
+test("Durable: ssml runs with the session's variables (ctx.env.all()), and /tts styles shows the line", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "style-rich-"));
+  try {
+    // A fake ssml 0.3 that notes the key it was given.
+    const seen = join(tmp, "seen.txt");
+    const ssml = join(tmp, "ssml");
+    writeFileSync(ssml, `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(seen)}, (process.env.OPENAI_API_KEY || "-") + "\\n");
+if (args.includes("--help")) { process.stdout.write(${JSON.stringify(HELP_03)}); process.exit(0); }
+if (args.includes("--tag")) { process.stdout.write(${JSON.stringify(JSON.stringify(PLAN))}); process.exit(0); }
+process.stdout.write(${JSON.stringify(FRAGMENT)} + "\\n");
+`);
+    chmodSync(ssml, 0o755);
+    const env = {
+      PATH: process.env.PATH,
+      PI_TTS_MUTE_PATH: join(tmp, "mute.json"),
+      PI_TTS_FEED_PATH: join(tmp, "feed.jsonl"),
+      PI_TTS_QUEUE_DIR: join(tmp, "queue"),
+      PI_TTS_PROVIDER: "azure",
+      AZURE_SPEECH_API_KEY: "fixture-key",
+      AZURE_SPEECH_ENDPOINT: "https://example.invalid",
+      OPENAI_BASE_URL: "http://litellm.invalid/v1",
+    };
+    const synthesized = [];
+    const audio = createDurableAgentAudio({
+      env,
+      persistedSettings: { tts: { provider: "azure", voice: MAI.voice, styleAuto: { ssmlCommand: ssml } } },
+      createSpeech: ({ config, resolveStyle }) => createAgentSpeechController({
+        env,
+        initialConfig: config,
+        resolveStyle,
+        synthesize: async (_body, options) => { synthesized.push(options.ssmlFragment); return Buffer.alloc(4); },
+        player: { async play() { return { interrupted: false }; }, interrupt() {}, isPlaying: () => false },
+      }),
+      createChoiceSpeech: () => ({ async speak() { return {}; }, interrupt() {}, dispose() {} }),
+      which: () => "/bin/true",
+      log: () => {},
+    });
+    const data = new Map();
+    const state = { async get(key) { return data.get(key); }, async set(key, value) { data.set(key, value); } };
+    // pi-daemon's env access: the profile's env files and the session's own variables.
+    const sessionEnv = { get: () => ({}), set: () => {}, all: async () => ({ OPENAI_API_KEY: "session-key", OPENAI_BASE_URL: "http://litellm.invalid/v1" }) };
+    const ctx = { sessionId: "s1", conversationId: "c1", state, env: sessionEnv };
+    const notes = [];
+    await audio.commands.tts.run("on", { ...ctx, notify: (t) => notes.push(t) });
+    await audio.commands.tts.run("style=auto", { ...ctx, notify: (t) => notes.push(t) });
+    const end = (text, id) => Object.freeze({ type: "message_end", entry: { id, conversationId: "c1", kind: "message", model: [{ role: "assistant", content: [{ type: "text", text }], timestamp: Date.now() }] } });
+    await audio.observe(end("It works! Now the docs.", "m1"), Object.freeze(ctx));
+    await audio.idle();
+    assert.deepEqual(synthesized, [FRAGMENT]);
+    assert.deepEqual(readFileSync(seen, "utf8").trim().split("\n"), ["session-key", "session-key", "session-key"], "the worker has no key; the session's variables do");
+    await audio.commands.tts.run("styles", { ...ctx, notify: (t) => notes.push(t) });
+    assert.match(notes.at(-1), /^style=auto, the last line \(newest last\):\n\d\d:\d\d:\d\d rich, 2 segments · \d+ ms\n {3}1\. excited 1\.4 · rate \+10% · pause 250 ms · stress "works": "It works!"\n {3}2\. calm: "Now the docs\."$/);
+    await audio.dispose?.();
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

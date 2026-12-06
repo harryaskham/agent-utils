@@ -175,6 +175,64 @@ export function styleQuestions(criteria) {
   };
 }
 
+const HISTORY_LIMIT = 12;
+
+/** A line's start, for history: one line, at most 72 characters. */
+function snippet(text) {
+  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  return flat.length > 72 ? `${flat.slice(0, 71)}…` : flat;
+}
+
+/** A rich plan's segments as history keeps them: each one's delivery and the start of its text. */
+function planSegments(plan) {
+  return (Array.isArray(plan?.segments) ? plan.segments : []).map((segment) => ({
+    text: snippet(segment?.text).slice(0, 48),
+    ...(segment?.style ? { style: segment.style, degree: segment.degree ?? 1 } : {}),
+    ...(Number(segment?.rate) ? { rate: Number(segment.rate) } : {}),
+    ...(Number(segment?.pitch) ? { pitch: Number(segment.pitch) } : {}),
+    ...(segment?.volume != null && Number(segment.volume) !== 100 ? { volume: Number(segment.volume) } : {}),
+    ...(Number(segment?.pause_ms) > 0 ? { pause: Number(segment.pause_ms) } : {}),
+    ...(Array.isArray(segment?.emphasis) && segment.emphasis.length ? { stressed: segment.emphasis.map((item) => String(item?.text ?? "")).filter(Boolean) } : {}),
+  }));
+}
+
+const signed = (value, unit) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value)}${unit}`;
+
+/** One segment's delivery in words: `sad 1.4 · rate −10% · pitch −4% · pause 500 ms · stress "now"`. */
+function segmentDelivery(segment) {
+  const parts = [segment.style ? `${segment.style}${segment.degree && segment.degree !== 1 ? ` ${segment.degree}` : ""}` : "plain"];
+  if (segment.rate) parts.push(`rate ${signed(segment.rate, "%")}`);
+  if (segment.pitch) parts.push(`pitch ${signed(segment.pitch, "%")}`);
+  if (segment.volume != null) parts.push(`volume ${segment.volume}`);
+  if (segment.pause) parts.push(`pause ${segment.pause} ms`);
+  if (segment.stressed?.length) parts.push(`stress ${segment.stressed.map((word) => `"${word}"`).join(", ")}`);
+  return parts.join(" · ");
+}
+
+/**
+ * `/tts styles`: what style=auto gave the latest lines, newest last; each rich line with its
+ * segments. `clock(at)` formats a time (local HH:MM:SS by default).
+ */
+export function formatStyleHistory(history = [], { clock = (at) => new Date(at).toTimeString().slice(0, 8) } = {}) {
+  if (!history.length) return "style=auto: nothing spoken with it yet in this session.";
+  const lines = [`style=auto, the last ${history.length === 1 ? "line" : `${history.length} lines`} (newest last):`];
+  for (const entry of history) {
+    const when = clock(entry.at);
+    const refused = entry.refused ? " · refused by Azure (HTTP 400), spoken plainly" : "";
+    const fallback = entry.note ? ` (rich: ${entry.note})` : "";
+    if (entry.rich) {
+      lines.push(`${when} rich, ${entry.segments.length} segment${entry.segments.length === 1 ? "" : "s"} · ${entry.cached ? "cached" : `${entry.ms} ms`}${refused}`);
+      entry.segments.forEach((segment, index) => lines.push(`   ${index + 1}. ${segmentDelivery(segment)}: "${segment.text}"`));
+    } else if (entry.reason) {
+      lines.push(`${when} plain: ${entry.reason.replace(/^style=auto: /, "")}${fallback}: "${entry.text}"`);
+    } else {
+      const pick = entry.style ? `${entry.style} ${entry.styleDegree}` : `plain (${entry.label && entry.label !== "neutral" ? `${entry.label} below the confidence floor` : "neutral"})`;
+      lines.push(`${when} one style${fallback}: ${pick} · ${Math.round((entry.confidence ?? 0) * 100)}%${refused}: "${entry.text}"`);
+    }
+  }
+  return lines.join("\n");
+}
+
 /**
  * One resolver per speech controller. `resolve(text, config, { signal, registry, rich })` returns
  * `{ fragment }` (rich: the line's SSML delivery fragment, for a caller that can pass SSML
@@ -198,11 +256,20 @@ export function createStyleAutoResolver({
   let richNote = null;
   // Azure refused a rich line (HTTP 400): one style per line from then on in this process.
   let richRefused = false;
+  // What the latest lines got, newest last, for `/tts styles`.
+  const history = [];
+  const remember = (entry, body) => {
+    last = entry;
+    const record = { ...entry, text: snippet(body), note: richNote ?? undefined };
+    history.push(record);
+    while (history.length > HISTORY_LIMIT) history.shift();
+    return record;
+  };
   const issue = (key, reason) => {
     if (!issued.has(key)) { issued.add(key); try { onIssue(reason); } catch {} }
   };
-  const none = (reason) => {
-    last = { reason, at: now() };
+  const none = (reason, body) => {
+    remember({ reason, at: now() }, body);
     issue(reason, reason);
     return {};
   };
@@ -215,12 +282,14 @@ export function createStyleAutoResolver({
       try {
         const tagged = await tagger.tag(body, config, { signal });
         if (signal?.aborted) return {};
-        last = { rich: tagged.summary, ms: tagged.ms, cached: !!tagged.cached, at: now() };
+        const record = remember({ rich: tagged.summary, segments: planSegments(tagged.plan), ms: tagged.ms, cached: !!tagged.cached, at: now() }, body);
         return {
           fragment: tagged.fragment,
           reject() {
             richRefused = true;
-            issue("rich-refused", `style=auto: Azure refused a rich line (HTTP 400), so it was spoken plainly; one style per line from now on`);
+            record.refused = true;
+            const styles = tagged.summary.styles.length ? `styles ${tagged.summary.styles.join(", ")}` : "no styles";
+            issue("rich-refused", `style=auto: Azure refused a rich line (HTTP 400; ${tagged.summary.segments} segments, ${styles}), so it was spoken plainly; one style per line from now on`);
           },
         };
       } catch (error) {
@@ -228,19 +297,19 @@ export function createStyleAutoResolver({
         richNote = error?.message || String(error);
         // An ssml without --tag is expected while it rolls out: no notice, only status says so.
         if (error?.code !== "unavailable") issue(`rich:${error?.code ?? "failed"}`, `style=auto: rich delivery failed (${richNote})`);
-        if (error?.fallback === false) { last = { reason: `rich: ${richNote}`, at: now() }; return {}; }
+        if (error?.fallback === false) { const reason = `rich: ${richNote}`; richNote = null; remember({ reason, at: now() }, body); return {}; }
       }
     }
     const criteria = autoStyleCriteria(config, settings, rejected);
     // A voice with no styles is spoken as it is, without asking: no notice, it is not a fault.
-    if (!criteria) { last = { reason: `voice ${config.voice || "(provider default)"} takes no styles`, at: now() }; return {}; }
-    if (typeof registry?.classify !== "function") return none("style=auto: this host offers no classifier models (TUI Pi 1.6+, pi-daemon with modelRegistry.classify)");
+    if (!criteria) { remember({ reason: `voice ${config.voice || "(provider default)"} takes no styles`, at: now() }, body); return {}; }
+    if (typeof registry?.classify !== "function") return none("style=auto: this host offers no classifier models (TUI Pi 1.6+, pi-daemon with modelRegistry.classify)", body);
     let reference;
-    try { reference = parseModelReference(settings.model); } catch (error) { return none(error.message); }
+    try { reference = parseModelReference(settings.model); } catch (error) { return none(error.message, body); }
     const model = typeof registry.getModelOfType === "function"
       ? registry.getModelOfType("classifier", reference.provider, reference.id)
       : registry.findOfType?.("classifier", reference.provider, reference.id);
-    if (!model) return none(`style=auto: classifier ${settings.model} is not known here`);
+    if (!model) return none(`style=auto: classifier ${settings.model} is not known here`, body);
     const maxDegree = Number(config.styleDegree ?? config.styledegree);
     const key = JSON.stringify([settings.model, Object.keys(criteria), body]);
     let pick = cache.get(key);
@@ -258,7 +327,7 @@ export function createStyleAutoResolver({
           timeout,
         ]);
         if (signal?.aborted) return {};
-        if (result?.stopReason !== "stop") return none(`style=auto: ${settings.model} failed (${String(result?.errorMessage || result?.stopReason || "no answer").slice(0, 200)})`);
+        if (result?.stopReason !== "stop") return none(`style=auto: ${settings.model} failed (${String(result?.errorMessage || result?.stopReason || "no answer").slice(0, 200)})`, body);
         const answer = result.answers?.style;
         pick = {
           label: String(answer?.choice ?? ""),
@@ -268,7 +337,7 @@ export function createStyleAutoResolver({
         };
       } catch (error) {
         if (signal?.aborted) return {};
-        return none(`style=auto: ${settings.model} failed (${String(error?.message || error).slice(0, 200)})`);
+        return none(`style=auto: ${settings.model} failed (${String(error?.message || error).slice(0, 200)})`, body);
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener?.("abort", abort);
@@ -278,7 +347,7 @@ export function createStyleAutoResolver({
     }
     const styled = Object.hasOwn(criteria, pick.label) && pick.label !== "neutral" && pick.confidence >= settings.minConfidence;
     const styleDegree = styled ? degreeForIntensity(pick.intensity, maxDegree) : undefined;
-    last = { ...pick, style: styled ? pick.label : undefined, styleDegree, at: now() };
+    const record = remember({ ...pick, cached: undefined, style: styled ? pick.label : undefined, styleDegree, at: now() }, body);
     if (!styled) return {};
     const voice = String(config.voice || "").trim();
     return {
@@ -288,7 +357,10 @@ export function createStyleAutoResolver({
       // offer this voice that style again.
       reject() {
         rejected.add(`${voice}\0${pick.label}`);
-        none(`style=auto: ${voice} refused style ${pick.label} (HTTP 400), so that line was spoken plainly; scripts/refresh-tts-styles.py refreshes the voice list`);
+        record.refused = true;
+        const reason = `style=auto: ${voice} refused style ${pick.label} (HTTP 400), so that line was spoken plainly; scripts/refresh-tts-styles.py refreshes the voice list`;
+        last = { reason, at: now() };
+        issue(reason, reason);
       },
     };
   }
@@ -297,6 +369,8 @@ export function createStyleAutoResolver({
     resolve,
     settings,
     last: () => last,
+    /** What the latest lines got (up to 12), newest last. */
+    history: () => history.map((entry) => ({ ...entry })),
     /** For status lines: the latest pick (or why there was none). */
     describe() {
       const mode = !tagger ? "" : richRefused ? "one style per line: Azure refused rich SSML · " : richNote ? `one style per line: ${richNote} · ` : "";
