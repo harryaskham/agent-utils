@@ -409,6 +409,7 @@ export function createDurableAgentAudio({
       const styleRef = { registry: ctx?.modelRegistry, session: null };
       const styleAuto = createStyleAutoResolver({
         settings: resolveStyleAutoSettings(persisted.tts?.styleAuto, sessionEnvValue),
+        env: sessionEnvValue,
         getRegistry: () => styleRef.registry,
         onIssue: (reason) => { if (styleRef.session) report(styleRef.session, "style=auto", new Error(`${reason.replace(/^style=auto: /, "")}; speaking in the voice's own manner`)); },
       });

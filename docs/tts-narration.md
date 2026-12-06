@@ -248,6 +248,50 @@ kept in `extensions/lib/tts-voice-styles.json` and refreshed with
 | OpenAI-compatible voices | common emotions, sent as instructions |
 | Voices the list does not know | none, unless `styleAuto.styles` names them |
 
+#### Rich delivery: per sentence, through `ssml --tag`
+
+Where the plugin builds the line's SSML itself (provider `azure`), `auto` goes
+further when the installed `ssml` can tag (tools' ssml-cli 0.3 or later,
+`ssml --tag`). The line is split into sentences. For each sentence, a
+classifier picks:
+
+- a style and how strongly to use it;
+- the rate, pitch and volume, relative to the agent's own;
+- a pause after it;
+- a word to stress.
+
+The text is never edited. `/tts status` shows what the latest line got, for
+example `style:auto (rich, last: 3 segments · relieved, embarrassed · 1 with
+prosody · 2 pauses · 480 ms)`.
+
+The plugin runs `ssml` twice, with the line on stdin:
+
+1. `--tag --print-plan` gets the plan. This fails if any classifier request fails.
+2. `--plan - --fragment` renders the plan offline into `<lang>` elements.
+   These carry the agent's speed, pitch and volume in each sentence's prosody.
+
+The fragment is placed inside the plugin's own `<voice>` and embedding. Only
+delivery elements may appear in it: `lang`, `express-as`, `prosody`, `break`,
+`emphasis`, `say-as`, `sub`, `silence`, `s` and `p`. A voice, speak,
+embedding or audio element is refused. So the voice always comes from the
+agent's settings, and an agent's text can never change it. `ssml` uses its own
+classifier (`OPENAI_BASE_URL` and `OPENAI_API_KEY`, or the `SSML_CLASSIFIER_*`
+variables) from the session's environment. Tagging takes about 0.5–1 s, and a
+repeated line reuses its plan.
+
+Rich delivery falls back without failing speech:
+
+| When | The line is spoken |
+|---|---|
+| `ssml` is missing or has no `--tag` (it is checked again every 5 minutes) | with one style, as above; status says why, with no warning |
+| tagging fails (a classifier error, a bad plan) | with one style; one warning |
+| tagging takes longer than `richTimeoutMs` (6000) | in the voice's own manner, with no second wait for the one-style classifier |
+| Azure refuses the rich SSML (HTTP 400) | again plainly, and with one style per line from then on in that process; one warning |
+| the speech daemon or an OpenAI voice speaks it | with one style: those build their own SSML |
+
+`styleAuto.rich: false` (or `PI_TTS_STYLE_AUTO_RICH=0`) keeps one style per
+line. `styleAuto.ssmlCommand` (or `PI_TTS_SSML_COMMAND`) names another `ssml`.
+
 A neutral pick sends no style at all. If Azure still refuses a chosen style,
 the line is spoken again plainly. That voice is not offered that style again,
 and one warning names the pair.
@@ -272,7 +316,9 @@ confidence and how long it took.
         "model": "github-copilot/microsoft-decision-1",
         "timeoutMs": 2500,
         "minConfidence": 0.35,
-        "styles": ["happy", "relieved", "sad"]
+        "styles": ["happy", "relieved", "sad"],
+        "rich": true,
+        "richTimeoutMs": 6000
       }
     }
   }
