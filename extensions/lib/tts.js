@@ -91,6 +91,24 @@ export function normalizeStyleDegree(value) {
   return String(degree);
 }
 
+/**
+ * The elements a delivery fragment (`ssml --tag --fragment`, tts-style-auto.js) may hold: per-segment
+ * language, style, prosody, pauses, emphasis and readings. Never a voice, speak, embedding or audio
+ * element, so a fragment cannot change who speaks (Harry's rule: the agent's configured voice only).
+ */
+const FRAGMENT_ELEMENTS = new Set(["lang", "mstts:express-as", "prosody", "break", "emphasis", "say-as", "sub", "mstts:silence", "s", "p"]);
+
+/** `fragment` if it holds only delivery elements; otherwise throws. */
+export function assertSpeechFragment(fragment) {
+  const text = String(fragment ?? "");
+  if (!text.trim()) throw new Error("azure-speech: empty SSML fragment");
+  if (/<!|<\?/.test(text)) throw new Error("azure-speech: SSML fragment has a declaration or processing instruction");
+  for (const match of text.matchAll(/<\/?\s*([A-Za-z][\w:.-]*)/g)) {
+    if (!FRAGMENT_ELEMENTS.has(match[1].toLowerCase())) throw new Error(`azure-speech: SSML fragment may not hold <${match[1]}>`);
+  }
+  return text;
+}
+
 // Build SSML without silently rewriting any operator-provided setting. In
 // particular, voice=MAI-Voice-2 stays MAI-Voice-2 even when an embedding is set.
 // Optional wrappers are emitted only when their corresponding setting exists.
@@ -107,6 +125,10 @@ export function buildAzureSpeechSsml({
   pitch,
   volume,
   role,
+  // A delivery fragment (`ssml --tag --fragment`): the line already rendered with its own
+  // <lang>, styles, prosody (the speed, pitch and volume above included), pauses and emphasis.
+  // It goes inside this voice and embedding as it is; nothing else wraps it.
+  fragment,
 } = {}) {
   const body = String(text ?? "");
   const selectedVoice = String(voice ?? "").trim();
@@ -115,6 +137,12 @@ export function buildAzureSpeechSsml({
   const selectedLang = lang == null ? undefined : String(lang).trim() || undefined;
   const outerLang = selectedLang || DEFAULT_TTS_LANG;
   const selectedEmbedding = speakerProfileId ?? embedding;
+  if (fragment != null) {
+    let inner = assertSpeechFragment(fragment);
+    if (selectedEmbedding) inner = `<mstts:ttsembedding speakerProfileId='${xmlEscape(selectedEmbedding)}'>${inner}</mstts:ttsembedding>`;
+    return `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xmlns:mstts='http://www.w3.org/2001/mstts' xml:lang='${xmlEscape(outerLang)}'>`
+      + `<voice name='${xmlEscape(selectedVoice)}'>${inner}</voice></speak>`;
+  }
   // An unresolved style=auto is the voice's own manner (tts-style-auto.js).
   const selectedStyle = style == null || isAutoStyle(style) ? undefined : String(style).trim() || undefined;
   const selectedStyleDegree = selectedStyle
@@ -218,6 +246,7 @@ export async function synthesizeAzureSpeechDirect({
   role,
   instructions,
   model,
+  ssmlFragment,
   endpoint,
   baseUrl,
   apiKey,
@@ -263,6 +292,7 @@ export async function synthesizeAzureSpeechDirect({
     style: resolved.style,
     styleDegree: resolved.styleDegree,
     pitch, volume, role,
+    ...(ssmlFragment == null ? {} : { fragment: ssmlFragment }),
   });
 
   const timeout = timeoutMs == null ? resolveBatchTtsTimeoutMs(env) : Number(timeoutMs);

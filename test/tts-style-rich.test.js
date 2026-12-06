@@ -1,0 +1,212 @@
+// Rich style=auto: each line's delivery from `ssml --tag` (tools ssml-cli 0.3+), passed through
+// as an SSML fragment inside the agent's own voice; one style per line until ssml can tag, or
+// when tagging fails. A fake `ssml` stands in for the binary throughout.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+
+import { RichTagError, createRichTagger, ssmlSpeechArgs, summarizePlan } from "../extensions/lib/tts-style-rich.js";
+import { createStyleAutoResolver, resolveStyleAutoSettings } from "../extensions/lib/tts-style-auto.js";
+import { createAgentSpeechController } from "../extensions/lib/tts-narration.js";
+import { assertSpeechFragment, buildAzureSpeechSsml } from "../extensions/lib/tts.js";
+
+const MAI = { provider: "azure", voice: "en-US-Harper:MAI-Voice-2.1-Flash", lang: "en-GB", speed: 1.4 };
+const PLAN = { version: 1, segments: [{ text: "It works!", style: "excited", degree: 1.4, rate: 10, pause_ms: 250, emphasis: [{ text: "works", level: "moderate" }] }, { text: "Now the docs.", style: "calm" }], meta: { requests: 1 } };
+const FRAGMENT = "<lang xml:lang='en-GB'><mstts:express-as style='excited' styledegree='1.4'><prosody rate='+54.00%' pitch='+0.00%' volume='100.00'>It <emphasis level='moderate'>works</emphasis>!</prosody></mstts:express-as><break time='250ms'/><mstts:express-as style='calm'><prosody rate='+40.00%' pitch='+0.00%' volume='100.00'>Now the docs.</prosody></mstts:express-as></lang>";
+const HELP_03 = "Usage: ssml [OPTIONS] [TEXT]\n      --tag\n      --print-plan\n      --plan <FILE>\n      --fragment\n";
+const HELP_02 = "Usage: ssml [OPTIONS] [TEXT]\n      --style <STYLE>\n      --print-style\n";
+
+/** A fake `ssml`: `answer(args, stdin)` gives { code, stdout, stderr } (or throws, or never answers). */
+function fakeSsml(answer) {
+  const calls = [];
+  const spawnImpl = (command, args, options) => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.killed = false;
+    child.kill = () => { child.killed = true; setImmediate(() => child.emit("close", null)); return true; };
+    const input = [];
+    child.stdin.on("data", (chunk) => input.push(chunk));
+    child.stdin.on("end", async () => {
+      const call = { command, args, stdin: Buffer.concat(input).toString("utf8"), env: options.env };
+      calls.push(call);
+      let reply;
+      try { reply = await answer(args, call.stdin); } catch (error) { child.emit("error", error); return; }
+      if (reply === undefined || child.killed) return;
+      if (reply.stdout) child.stdout.write(reply.stdout);
+      if (reply.stderr) child.stderr.write(reply.stderr);
+      child.stdout.end();
+      child.stderr.end();
+      setImmediate(() => child.emit("close", reply.code ?? 0));
+    });
+    return child;
+  };
+  return { calls, spawnImpl };
+}
+
+/** ssml 0.3: help, then a plan for --tag --print-plan, then the fragment for --plan - --fragment. */
+const ssml03 = (overrides = {}) => async (args, stdin) => {
+  if (args.includes("--help")) return { stdout: HELP_03 };
+  if (args.includes("--tag")) return overrides.tag ? overrides.tag(stdin) : { stdout: JSON.stringify(PLAN) };
+  if (args.includes("--plan")) return overrides.render ? overrides.render(stdin) : { stdout: `${FRAGMENT}\n` };
+  return { code: 2, stderr: "unexpected" };
+};
+
+test("ssml's arguments name the agent's own voice, language, speed, pitch and volume", () => {
+  assert.deepEqual(ssmlSpeechArgs(MAI), ["--voice", "en-US-Harper:MAI-Voice-2.1-Flash", "--model", "MAI-Voice-2.1-Flash", "--lang", "en-GB", "--speed", "1.4"]);
+  assert.deepEqual(ssmlSpeechArgs({ voice: "en-US-Grant:MAI-Voice-2-Flash", pitch: -4, volume: 80 }), ["--voice", "en-US-Grant:MAI-Voice-2-Flash", "--model", "MAI-Voice-2-Flash", "--pitch", "-4", "--volume", "80"]);
+  assert.deepEqual(ssmlSpeechArgs({ voice: "en-US-Harper:MAI-Voice-9" }).slice(2, 4), ["--model", "MAI-Voice-2.1-Flash"], "an unknown suffix still names the voice as is");
+  assert.deepEqual(ssmlSpeechArgs({ voice: "MAI-Voice-2" }).slice(0, 4), ["--voice", "MAI-Voice-2", "--model", "MAI-Voice-2"]);
+  assert.deepEqual(ssmlSpeechArgs({ voice: "en-GB-SoniaNeural" }).slice(0, 4), ["--voice", "en-GB-SoniaNeural", "--model", "azure"]);
+  assert.equal(ssmlSpeechArgs({}), undefined);
+  assert.deepEqual(summarizePlan(PLAN), { segments: 2, styles: ["excited", "calm"], pauses: 1, emphasis: 1, prosody: 1 });
+});
+
+test("the tagger: plan with --tag --print-plan, then the fragment rendered offline with --plan -; cached", async () => {
+  const fake = fakeSsml(ssml03());
+  const env = { PATH: "/bin", OPENAI_API_KEY: "k" };
+  const tagger = createRichTagger({ env, spawnImpl: fake.spawnImpl, timeoutMs: 4000 });
+  const tagged = await tagger.tag("  It works! Now the docs.  ", MAI);
+  assert.equal(tagged.fragment, FRAGMENT);
+  assert.deepEqual(tagged.summary, summarizePlan(PLAN));
+  assert.deepEqual(fake.calls.map((call) => call.args.filter((arg) => arg.startsWith("--")).join(" ")), [
+    "--help",
+    "--voice --model --lang --speed --tag --print-plan --classifier-timeout",
+    "--voice --model --lang --speed --plan --fragment",
+  ]);
+  assert.equal(fake.calls[1].stdin, "It works! Now the docs.", "the line goes on stdin, never as an argument");
+  assert.equal(fake.calls[1].args.at(-1), "4");
+  assert.deepEqual(JSON.parse(fake.calls[2].stdin), PLAN);
+  assert.equal(fake.calls[2].args[fake.calls[2].args.indexOf("--plan") + 1], "-");
+  assert.equal(fake.calls[1].env, env, "the session's environment: PATH and the classifier's keys");
+  const again = await tagger.tag("It works! Now the docs.", MAI);
+  assert.equal(again.cached, true);
+  assert.equal(fake.calls.length, 3, "the same line in the same voice is not tagged twice");
+  assert.equal(tagger.state(), "ok");
+});
+
+test("the tagger falls back while ssml cannot tag: an older ssml, none, a failed batch, a bad render; slow means plain", async () => {
+  let clock = 0;
+  const old = fakeSsml(async (args) => (args.includes("--help") ? { stdout: HELP_02 } : { code: 2, stderr: "error: unexpected argument '--tag' found" }));
+  const tagger = createRichTagger({ spawnImpl: old.spawnImpl, now: () => clock });
+  await assert.rejects(tagger.tag("Hello.", MAI), (error) => error instanceof RichTagError && error.code === "unavailable" && error.fallback && /has no --tag yet/.test(error.message));
+  await assert.rejects(tagger.tag("Hello.", MAI), { code: "unavailable" });
+  assert.equal(old.calls.length, 1, "probed once; not again for five minutes");
+  clock += 5 * 60_000;
+  await assert.rejects(tagger.tag("Hello.", MAI), { code: "unavailable" });
+  assert.equal(old.calls.length, 2, "probed again: a cltv switch may have brought ssml 0.3");
+
+  const missing = fakeSsml(async () => { throw Object.assign(new Error("spawn ssml ENOENT"), { code: "ENOENT" }); });
+  await assert.rejects(createRichTagger({ spawnImpl: missing.spawnImpl }).tag("Hello.", MAI), (error) => error.code === "unavailable" && /ssml is not installed/.test(error.message));
+
+  const failing = fakeSsml(ssml03({ tag: () => ({ code: 1, stderr: "ssml: segments 1–2: classifier HTTP 401\n" }) }));
+  await assert.rejects(createRichTagger({ spawnImpl: failing.spawnImpl }).tag("Hello.", MAI), (error) => error.fallback === true && /ssml --tag failed \(segments 1–2: classifier HTTP 401\)/.test(error.message));
+  const badRender = fakeSsml(ssml03({ render: () => ({ stdout: "<speak>nope</speak>" }) }));
+  await assert.rejects(createRichTagger({ spawnImpl: badRender.spawnImpl }).tag("Hello.", MAI), /printed no <lang> elements/);
+
+  const slow = fakeSsml(ssml03({ tag: () => new Promise(() => {}) }));
+  await assert.rejects(createRichTagger({ spawnImpl: slow.spawnImpl, timeoutMs: 50 }).tag("Hello.", MAI), (error) => error.code === "timeout" && error.fallback === false);
+  const controller = new AbortController();
+  const pending = createRichTagger({ spawnImpl: slow.spawnImpl, timeoutMs: 5000 }).tag("Hello.", MAI, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(pending, { code: "aborted" });
+});
+
+/** A one-style classifier that always answers `choice`. */
+function oneStyle(choice = "relieved") {
+  const classifier = { provider: "github-copilot", id: "microsoft-decision-1" };
+  const calls = [];
+  return {
+    calls,
+    getModelOfType: (type, provider, id) => (provider === classifier.provider && id === classifier.id ? classifier : undefined),
+    async classify(_model, context) { calls.push(context.state.spoken_text); return { stopReason: "stop", answers: { style: { choice, confidence: 0.9 }, intensity: { score: 2 } } }; },
+  };
+}
+
+test("the resolver: rich where the caller passes SSML; one style per line otherwise, while unavailable, or after a failure", async () => {
+  const settings = resolveStyleAutoSettings({}, {});
+  const issues = [];
+  const reg = oneStyle();
+  const tagger = createRichTagger({ spawnImpl: fakeSsml(ssml03()).spawnImpl });
+  const auto = createStyleAutoResolver({ settings, getRegistry: () => reg, onIssue: (reason) => issues.push(reason), tagger });
+  assert.match(auto.describe(), /^auto \(rich, ssml --tag; github-copilot\/microsoft-decision-1; nothing spoken yet\)$/);
+  const rich = await auto.resolve("It works! Now the docs.", MAI, { rich: true });
+  assert.equal(rich.fragment, FRAGMENT);
+  assert.equal(rich.style, undefined);
+  assert.match(auto.describe(), /^auto \(rich, last: 2 segments · excited, calm · 1 with prosody · 1 pause · 1 stressed · \d+ ms\)$/);
+  assert.deepEqual(reg.calls, [], "no one-style classification for a rich line");
+  // A caller that cannot pass SSML through (the speech daemon, OpenAI): one style.
+  const one = await auto.resolve("Phew, fixed.", MAI, { rich: false });
+  assert.deepEqual([one.style, one.fragment], ["relieved", undefined]);
+
+  // ssml without --tag (rolling out): one style, no notice; status says why.
+  const old = createStyleAutoResolver({ settings, getRegistry: () => reg, onIssue: (reason) => issues.push(reason), tagger: createRichTagger({ spawnImpl: fakeSsml(async () => ({ stdout: HELP_02 })).spawnImpl }) });
+  assert.equal((await old.resolve("Phew, fixed.", MAI, { rich: true })).style, "relieved");
+  assert.match(old.describe(), /^auto \(one style per line: ssml has no --tag yet \(tools ssml-cli 0\.3\+\) · last: relieved /);
+  assert.deepEqual(issues, []);
+
+  // A failing tagger: one notice, then one style per line.
+  const failing = createStyleAutoResolver({ settings, getRegistry: () => reg, onIssue: (reason) => issues.push(reason), tagger: createRichTagger({ spawnImpl: fakeSsml(ssml03({ tag: () => ({ code: 1, stderr: "ssml: classifier HTTP 401" }) })).spawnImpl }) });
+  assert.equal((await failing.resolve("One.", MAI, { rich: true })).style, "relieved");
+  assert.equal((await failing.resolve("Two.", MAI, { rich: true })).style, "relieved");
+  assert.deepEqual(issues, ["style=auto: rich delivery failed (ssml --tag failed (classifier HTTP 401))"]);
+
+  // A slow tagger: that line in the voice's own manner, without waiting for a classifier too.
+  const slow = createStyleAutoResolver({ settings, getRegistry: () => reg, tagger: createRichTagger({ spawnImpl: fakeSsml(ssml03({ tag: () => new Promise(() => {}) })).spawnImpl, timeoutMs: 30 }) });
+  const before = reg.calls.length;
+  assert.deepEqual(await slow.resolve("Slow.", MAI, { rich: true }), {});
+  assert.equal(reg.calls.length, before);
+  assert.match(slow.describe(), /none: rich: ssml --tag timed out after 30 ms/);
+
+  // Settings' rich: false keeps one style per line, with no tagger at all.
+  const off = createStyleAutoResolver({ settings: resolveStyleAutoSettings({ rich: false }, {}), getRegistry: () => reg });
+  assert.equal((await off.resolve("Phew.", MAI, { rich: true })).style, "relieved");
+  assert.doesNotMatch(off.describe(), /rich|one style per line/);
+});
+
+test("the speech controller passes a rich line through inside the agent's voice; a refused one is spoken plainly, then one style", async () => {
+  const synthesized = [];
+  let refuse = false;
+  const synthesize = async (_body, options) => {
+    synthesized.push({ fragment: options.ssmlFragment, style: options.style });
+    if (refuse && options.ssmlFragment) throw new Error("azure-speech HTTP 400; response body omitted");
+    return Buffer.alloc(4);
+  };
+  const player = { async play() { return { interrupted: false }; }, interrupt() {}, isPlaying: () => false };
+  const issues = [];
+  const auto = createStyleAutoResolver({ settings: resolveStyleAutoSettings({}, {}), getRegistry: () => oneStyle(), onIssue: (reason) => issues.push(reason), tagger: createRichTagger({ spawnImpl: fakeSsml(ssml03()).spawnImpl }) });
+  const resolveStyle = (text, config, options) => auto.resolve(text, config, options);
+  const speech = createAgentSpeechController({ env: {}, initialConfig: { ...MAI, style: "auto", backend: "pulse" }, synthesize, player, resolveStyle });
+  await speech.speak("It works! Now the docs.");
+  assert.deepEqual(synthesized.at(-1), { fragment: FRAGMENT, style: undefined });
+  assert.equal(speech.getConfig().ssmlFragment, undefined, "a line's fragment never sticks to the settings");
+
+  refuse = true;
+  await speech.speak("It works! Now the docs.");
+  assert.deepEqual(synthesized.slice(-2), [{ fragment: FRAGMENT, style: undefined }, { fragment: undefined, style: undefined }]);
+  await speech.speak("Phew, fixed.");
+  assert.deepEqual(synthesized.at(-1), { fragment: undefined, style: "relieved" }, "Azure refused rich SSML: one style per line from then on");
+  assert.match(issues.at(-1), /Azure refused a rich line \(HTTP 400\)/);
+
+  // The speech daemon builds its own SSML: one style per line there.
+  const daemonSeen = [];
+  const daemon = createAgentSpeechController({
+    env: {}, initialConfig: { ...MAI, provider: "daemon", style: "auto", backend: "pulse" }, synthesize, player,
+    // Seen, then interrupted: no speech daemon is reached.
+    resolveStyle: async (text, config, options) => { daemonSeen.push(options.rich); daemon.interrupt(); return {}; },
+  });
+  assert.deepEqual(await daemon.speak("Hello."), { interrupted: true });
+  assert.deepEqual(daemonSeen, [false]);
+});
+
+test("Azure SSML: a fragment goes inside the configured voice and embedding, with nothing else around it; never a voice of its own", () => {
+  const ssml = buildAzureSpeechSsml({ text: "It works! Now the docs.", voice: MAI.voice, lang: "en-GB", speed: 1.4, embedding: "0daec43c", style: "joyful", fragment: FRAGMENT });
+  assert.equal(ssml, `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xmlns:mstts='http://www.w3.org/2001/mstts' xml:lang='en-GB'><voice name='en-US-Harper:MAI-Voice-2.1-Flash'><mstts:ttsembedding speakerProfileId='0daec43c'>${FRAGMENT}</mstts:ttsembedding></voice></speak>`);
+  for (const bad of ["<voice name='en-US-Ava'>x</voice>", "<lang xml:lang='en-GB'><mstts:ttsembedding speakerProfileId='x'>y</mstts:ttsembedding></lang>", "<speak>x</speak>", "<audio src='https://x'/>", "<?xml version='1.0'?>", "<!ENTITY x 'y'>", ""]) {
+    assert.throws(() => assertSpeechFragment(bad), /azure-speech: (SSML fragment|empty SSML fragment)/, bad);
+  }
+  assert.equal(assertSpeechFragment(FRAGMENT), FRAGMENT);
+});

@@ -9,8 +9,15 @@
 // a timeout, low confidence or a voice with no known styles, the line is spoken in the voice's
 // own manner (no express-as). An unresolved "auto" never reaches a provider (see
 // `withoutAutoStyle`).
+//
+// Rich (the default where the voice is synthesized directly on Azure): the line's delivery is
+// decided per sentence by `ssml --tag` (tts-style-rich.js): several styles, rate, pitch, volume,
+// pauses and stressed words, passed through inside the agent's own voice. Until the installed
+// ssml can tag, or when tagging fails, a line gets one style as above. `styleAuto.rich: false`
+// (PI_TTS_STYLE_AUTO_RICH=0) keeps one style per line.
 
 import { readFileSync } from "node:fs";
+import { DEFAULT_RICH_TIMEOUT_MS, DEFAULT_SSML_COMMAND, createRichTagger } from "./tts-style-rich.js";
 
 export const AUTO_STYLE = "auto";
 export const DEFAULT_STYLE_AUTO_MODEL = "github-copilot/microsoft-decision-1";
@@ -96,7 +103,15 @@ export function resolveStyleAutoSettings(persisted = {}, env = process.env) {
   } else if (value.styles && typeof value.styles === "object") {
     styles = Object.fromEntries(Object.entries(value.styles).filter(([name, meaning]) => name.trim() && typeof meaning === "string").map(([name, meaning]) => [name.trim(), meaning]));
   }
+  const flag = (raw, fallback) => {
+    if (raw == null || String(raw).trim() === "") return fallback;
+    const text = String(raw).trim().toLowerCase();
+    return ["1", "true", "yes", "on"].includes(text) ? true : ["0", "false", "no", "off"].includes(text) ? false : fallback;
+  };
   return {
+    rich: flag(env.PI_TTS_STYLE_AUTO_RICH ?? value.rich, true),
+    ssmlCommand: String(env.PI_TTS_SSML_COMMAND || value.ssmlCommand || DEFAULT_SSML_COMMAND).trim(),
+    richTimeoutMs: number(value.richTimeoutMs, DEFAULT_RICH_TIMEOUT_MS, 500, 30_000),
     model: String(env.PI_TTS_STYLE_AUTO_MODEL || value.model || DEFAULT_STYLE_AUTO_MODEL).trim(),
     timeoutMs: number(env.PI_TTS_STYLE_AUTO_TIMEOUT_MS ?? value.timeoutMs, DEFAULT_STYLE_AUTO_TIMEOUT_MS, 100, 30_000),
     minConfidence: number(value.minConfidence, DEFAULT_STYLE_AUTO_MIN_CONFIDENCE, 0, 1),
@@ -161,30 +176,61 @@ export function styleQuestions(criteria) {
 }
 
 /**
- * One resolver per speech controller. `resolve(text, config, { signal, registry })` returns
- * `{ style, styleDegree }` for the line, or `{}` for the voice's own manner; it never rejects.
- * `last()` is the latest pick or the reason there was none, for status lines.
+ * One resolver per speech controller. `resolve(text, config, { signal, registry, rich })` returns
+ * `{ fragment }` (rich: the line's SSML delivery fragment, for a caller that can pass SSML
+ * through, `rich: true`), `{ style, styleDegree }` for the line, or `{}` for the voice's own
+ * manner; it never rejects. `last()` is the latest pick or the reason there was none.
  */
 export function createStyleAutoResolver({
   settings = resolveStyleAutoSettings(),
   getRegistry = () => undefined,
   onIssue = () => {},
   now = Date.now,
+  env = process.env,
+  tagger = settings.rich ? createRichTagger({ command: settings.ssmlCommand, env, timeoutMs: settings.richTimeoutMs, now }) : undefined,
 } = {}) {
   const cache = new Map();
   const issued = new Set();
   // Voice and style pairs Azure refused (HTTP 400): never offered again in this process.
   const rejected = new Set();
   let last = null;
+  // Why the latest line was not rich, when it could have been (shown before the one-style pick).
+  let richNote = null;
+  // Azure refused a rich line (HTTP 400): one style per line from then on in this process.
+  let richRefused = false;
+  const issue = (key, reason) => {
+    if (!issued.has(key)) { issued.add(key); try { onIssue(reason); } catch {} }
+  };
   const none = (reason) => {
     last = { reason, at: now() };
-    if (!issued.has(reason)) { issued.add(reason); try { onIssue(reason); } catch {} }
+    issue(reason, reason);
     return {};
   };
 
-  async function resolve(text, config = {}, { signal, registry = getRegistry() } = {}) {
+  async function resolve(text, config = {}, { signal, registry = getRegistry(), rich = false } = {}) {
     const body = String(text ?? "").trim().slice(0, MAX_TEXT);
     if (!body) return {};
+    richNote = null;
+    if (rich && tagger && !richRefused) {
+      try {
+        const tagged = await tagger.tag(body, config, { signal });
+        if (signal?.aborted) return {};
+        last = { rich: tagged.summary, ms: tagged.ms, cached: !!tagged.cached, at: now() };
+        return {
+          fragment: tagged.fragment,
+          reject() {
+            richRefused = true;
+            issue("rich-refused", `style=auto: Azure refused a rich line (HTTP 400), so it was spoken plainly; one style per line from now on`);
+          },
+        };
+      } catch (error) {
+        if (signal?.aborted || error?.code === "aborted") return {};
+        richNote = error?.message || String(error);
+        // An ssml without --tag is expected while it rolls out: no notice, only status says so.
+        if (error?.code !== "unavailable") issue(`rich:${error?.code ?? "failed"}`, `style=auto: rich delivery failed (${richNote})`);
+        if (error?.fallback === false) { last = { reason: `rich: ${richNote}`, at: now() }; return {}; }
+      }
+    }
     const criteria = autoStyleCriteria(config, settings, rejected);
     // A voice with no styles is spoken as it is, without asking: no notice, it is not a fault.
     if (!criteria) { last = { reason: `voice ${config.voice || "(provider default)"} takes no styles`, at: now() }; return {}; }
@@ -253,9 +299,18 @@ export function createStyleAutoResolver({
     last: () => last,
     /** For status lines: the latest pick (or why there was none). */
     describe() {
-      if (!last) return `auto (${settings.model}; nothing spoken yet)`;
-      if (last.reason) return `auto (none: ${last.reason.replace(/^style=auto: /, "")})`;
-      return `auto (last: ${last.style ? `${last.style} ${last.styleDegree}` : `neutral${last.label && last.label !== "neutral" ? `, ${last.label} below ${settings.minConfidence}` : ""}`} · ${Math.round(last.confidence * 100)}% · ${last.ms} ms)`;
+      const mode = !tagger ? "" : richRefused ? "one style per line: Azure refused rich SSML · " : richNote ? `one style per line: ${richNote} · ` : "";
+      if (!last) return `auto (${tagger ? (tagger.state() === "unprobed" || tagger.state() === "ok" ? "rich, ssml --tag; " : `one style per line: ${tagger.state()}; `) : ""}${settings.model}; nothing spoken yet)`;
+      if (last.rich) {
+        const r = last.rich;
+        const parts = [`${r.segments} segment${r.segments === 1 ? "" : "s"}`, r.styles.length ? r.styles.join(", ") : "no styles"];
+        if (r.prosody) parts.push(`${r.prosody} with prosody`);
+        if (r.pauses) parts.push(`${r.pauses} pause${r.pauses === 1 ? "" : "s"}`);
+        if (r.emphasis) parts.push(`${r.emphasis} stressed`);
+        return `auto (rich, last: ${parts.join(" · ")} · ${last.cached ? "cached" : `${last.ms} ms`})`;
+      }
+      if (last.reason) return `auto (${mode}none: ${last.reason.replace(/^style=auto: /, "")})`;
+      return `auto (${mode}last: ${last.style ? `${last.style} ${last.styleDegree}` : `neutral${last.label && last.label !== "neutral" ? `, ${last.label} below ${settings.minConfidence}` : ""}`} · ${Math.round(last.confidence * 100)}% · ${last.ms} ms)`;
     },
   };
 }

@@ -105,6 +105,7 @@ export function createTtsNarrationExtension({
     let styleCtx;
     const styleAuto = createStyleAutoResolver({
       settings: resolveStyleAutoSettings(persistedTts.styleAuto, env),
+      env,
       getRegistry: () => styleRegistry,
       onIssue: (reason) => { try { styleCtx?.ui?.notify?.(`${reason}; speaking in the voice's own manner`, "warning"); } catch {} },
     });

@@ -22,7 +22,7 @@ export function ttsProviderDefaults(provider, env = {}) {
 
 export function ttsSynthesisOptions(config, extra = {}) {
   const result = {};
-  for (const key of ["provider", "providerName", "audioProviders", "voice", "model", "lang", "speed", "style", "styleDegree", "endpoint", "apiKey", "auth", "az", "resource", "tenant", "subscription", "resourceId", "instructions", "pitch", "volume", "role", "daemonUrl", "daemonProvider", "tokenFile", "daemonSink", "playback", "timeoutMs", "streamName", "pan", "panSource"]) {
+  for (const key of ["provider", "providerName", "audioProviders", "voice", "model", "lang", "speed", "style", "styleDegree", "endpoint", "apiKey", "auth", "az", "resource", "tenant", "subscription", "resourceId", "instructions", "pitch", "volume", "role", "daemonUrl", "daemonProvider", "tokenFile", "daemonSink", "playback", "timeoutMs", "streamName", "pan", "panSource", "ssmlFragment"]) {
     if (config[key] !== undefined) result[key] = config[key];
   }
   if (config.embedding !== undefined) result.speakerProfileId = config.embedding;
