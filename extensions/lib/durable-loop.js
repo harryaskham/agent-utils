@@ -113,6 +113,9 @@ export const LOOPS_DOC = {
   },
 };
 
+/** The most firings a cron's cap (`occurrences`) may name. */
+export const MAX_OCCURRENCES = 1_000_000;
+
 /** At most this many loops are live in one session. */
 export const MAX_LOOPS = 32;
 /**
@@ -179,9 +182,18 @@ export function nextScheduledAt(input, previousAt, at) {
 }
 
 /**
+ * How many more times a schedule fires once it has fired `fired` times: its cap (`occurrences`,
+ * a cron's) less those; undefined for a schedule without a cap.
+ */
+export function occurrencesLeft(input, fired) {
+  return Number.isInteger(input?.occurrences) && input.occurrences > 0 ? Math.max(0, input.occurrences - fired) : undefined;
+}
+
+/**
  * The schedule task (a Durable task definition as a plain object): a /loop, an /after or a
- * /cron. Input: `{ number, prompt, deliverAs, firstAt, startedAt, kind?, intervalSecs?, cron? }`
- * (`kind` "loop" when absent, as loops started before /after and /cron); checkpoint:
+ * /cron. Input: `{ number, prompt, deliverAs, firstAt, startedAt, kind?, intervalSecs?, cron?,
+ * occurrences? }` (`kind` "loop" when absent, as loops started before /after and /cron;
+ * `occurrences`: a cron ends with that firing, as an /after with its one); checkpoint:
  * `{ phase: "wait" | "deliver", nextAt, fired, lastAt? }`.
  *
  * With Durable's stored sleeps (pi-durable 1.4), `wait` sleeps until `nextAt` and wakes in
@@ -236,7 +248,9 @@ export function createLoopTask({ now = () => Date.now(), wait = sleep, timeZone 
       }
     }
     const at = now();
-    const nextAt = nextScheduledAt(task.input, checkpoint.nextAt, at);
+    // A capped cron's last firing ends it: no next time, as after an /after's one.
+    const left = occurrencesLeft(task.input, checkpoint.fired + 1);
+    const nextAt = left === 0 ? undefined : nextScheduledAt(task.input, checkpoint.nextAt, at);
     const sleeps = typeof runtime.sleepUntil === "function";
     await runtime.commit(async (tx) => {
       const doc = await tx.doc(LOOPS_DOC);
@@ -254,7 +268,11 @@ export function createLoopTask({ now = () => Date.now(), wait = sleep, timeZone 
         await forget(tx, runtime.taskId);
         return { status: "terminal", outcome: { status: "completed", result: { fired: checkpoint.fired + 1 } } };
       }
-      if (entry !== undefined && entry.kind !== undefined) entry.nextAt = nextAt;
+      if (entry !== undefined && entry.kind !== undefined) {
+        entry.nextAt = nextAt;
+        // What a list and an update read: how many firings are left.
+        if (left !== undefined) entry.occurrences = left;
+      }
       const next = { nextAt, fired: checkpoint.fired + 1, lastAt: at };
       return sleeps ? { status: "sleeping", until: nextAt, checkpoint: { phase: "deliver", ...next } } : { status: "running", checkpoint: { phase: "wait", ...next } };
     }, context);
@@ -384,9 +402,9 @@ export function loopOperations({ task, now = () => Date.now() }) {
     /**
      * Start a schedule: a loop (`intervalSecs`; the first prompt at once, as the TUI /loop), an
      * /after (`kind: "after"`, `delayMs`: once) or a /cron (`kind: "cron"`, `cron: { expression,
-     * timeZone }`). Its number.
+     * timeZone }`, and `occurrences` to end it after that many firings). Its number.
      */
-    async start(commit, conversationId, { prompt, intervalSecs, deliverAs, kind, delayMs, cron }) {
+    async start(commit, conversationId, { prompt, intervalSecs, deliverAs, kind, delayMs, cron, occurrences }) {
       return commit(async (tx) => {
         const doc = await tx.doc(LOOPS_DOC);
         if (live(doc).length >= MAX_LOOPS) throw new Error(`at most ${MAX_LOOPS} loops run at once; stop one first`);
@@ -395,15 +413,16 @@ export function loopOperations({ task, now = () => Date.now() }) {
         const at = now();
         const firstAt = kind === "after" ? at + delayMs : kind === "cron" ? nextCronAt(cron.expression, cron.timeZone, at) : at;
         if (firstAt === undefined) throw new Error(`the schedule "${cron?.expression}" never fires`);
+        const capped = kind === "cron" && occurrences !== undefined ? { occurrences } : {};
         const input =
           kind === "after" || kind === "cron"
-            ? { number, prompt, deliverAs, firstAt, startedAt: at, kind, ...(kind === "cron" ? { cron } : {}) }
+            ? { number, prompt, deliverAs, firstAt, startedAt: at, kind, ...(kind === "cron" ? { cron } : {}), ...capped }
             : { number, prompt, intervalSecs, deliverAs, firstAt, startedAt: at };
         const taskId = await tx.createTask(task, input, { ownership: { kind: "conversation" }, conversationId, background: true });
         doc.last = number;
         doc.loops[String(number)] =
           kind === "after" || kind === "cron"
-            ? { taskId: String(taskId), kind, prompt, deliverAs, startedAt: at, nextAt: firstAt, conversationId, ...(kind === "cron" ? { cron } : {}) }
+            ? { taskId: String(taskId), kind, prompt, deliverAs, startedAt: at, nextAt: firstAt, conversationId, ...(kind === "cron" ? { cron } : {}), ...capped }
             : { taskId: String(taskId), prompt, intervalSecs, deliverAs, startedAt: at, conversationId };
         return number;
       });
@@ -431,11 +450,13 @@ export function loopOperations({ task, now = () => Date.now() }) {
     },
     /**
      * Change a live cron, keeping its number: `changes` holds the new `expression`, `timeZone`,
-     * `prompt` or `deliverAs` (what is absent stays). A sleeping task cannot be woken, so a new
-     * task takes the number, sleeping until the next time of the schedule as it now is; the
-     * replaced task keeps a stopped entry of its own, and ends without delivering when a command
-     * aborts it or at its next tick. `{ status: "updated", number, cron, prompt, deliverAs, nextAt }`,
-     * or `"unchanged"` (the same fields), `"missing"`, or `"kind"` with what the number is.
+     * `prompt`, `deliverAs` or `occurrences` (what is absent stays). `occurrences` is how many
+     * more times it fires from now, 0 for no limit; left out, a capped cron keeps what it has
+     * left. A sleeping task cannot be woken, so a new task takes the number, sleeping until the
+     * next time of the schedule as it now is; the replaced task keeps a stopped entry of its
+     * own, and ends without delivering when a command aborts it or at its next tick.
+     * `{ status: "updated", number, cron, prompt, deliverAs, nextAt, occurrences? }`, or
+     * `"unchanged"` (the same fields), `"missing"`, or `"kind"` with what the number is.
      */
     async updateCron(commit, number, changes) {
       return commit(async (tx) => {
@@ -446,8 +467,11 @@ export function loopOperations({ task, now = () => Date.now() }) {
         const cron = { expression: String(changes.expression ?? entry.cron?.expression), timeZone: String(changes.timeZone ?? entry.cron?.timeZone ?? "UTC") };
         const prompt = String(changes.prompt ?? entry.prompt);
         const deliverAs = (changes.deliverAs ?? entry.deliverAs) === "steer" ? "steer" : "followUp";
-        const same = cron.expression === entry.cron?.expression && cron.timeZone === entry.cron?.timeZone && prompt === entry.prompt && deliverAs === entry.deliverAs;
-        if (same) return { status: "unchanged", number, cron, prompt, deliverAs, nextAt: Number(entry.nextAt) };
+        const kept = Number.isInteger(entry.occurrences) && entry.occurrences > 0 ? entry.occurrences : undefined;
+        const occurrences = changes.occurrences === undefined ? kept : changes.occurrences === 0 ? undefined : changes.occurrences;
+        const capped = occurrences === undefined ? {} : { occurrences };
+        const same = cron.expression === entry.cron?.expression && cron.timeZone === entry.cron?.timeZone && prompt === entry.prompt && deliverAs === entry.deliverAs && occurrences === kept;
+        if (same) return { status: "unchanged", number, cron, prompt, deliverAs, nextAt: Number(entry.nextAt), ...capped };
         const at = now();
         const nextAt = nextCronAt(cron.expression, cron.timeZone, at);
         if (nextAt === undefined) throw new Error(`the schedule "${cron.expression}" never fires`);
@@ -455,10 +479,10 @@ export function loopOperations({ task, now = () => Date.now() }) {
         const replaced = String(entry.taskId);
         const conversationId = entry.conversationId;
         const startedAt = Number(entry.startedAt) || at;
-        const taskId = await tx.createTask(task, { number, prompt, deliverAs, firstAt: nextAt, startedAt, kind: "cron", cron }, { ownership: { kind: "conversation" }, conversationId, background: true });
+        const taskId = await tx.createTask(task, { number, prompt, deliverAs, firstAt: nextAt, startedAt, kind: "cron", cron, ...capped }, { ownership: { kind: "conversation" }, conversationId, background: true });
         doc.loops[replacedKey(number, replaced)] = { taskId: replaced, kind: "cron", stopped: true, replacedBy: String(taskId) };
-        doc.loops[String(number)] = { taskId: String(taskId), kind: "cron", prompt, deliverAs, startedAt, nextAt, conversationId, cron };
-        return { status: "updated", number, cron, prompt, deliverAs, nextAt };
+        doc.loops[String(number)] = { taskId: String(taskId), kind: "cron", prompt, deliverAs, startedAt, nextAt, conversationId, cron, ...capped };
+        return { status: "updated", number, cron, prompt, deliverAs, nextAt, ...capped };
       });
     },
     /**
@@ -520,9 +544,15 @@ function describeLoop(loop, now) {
   if (loop.kind === "after") return `#${loop.number}: once, in ${formatRunning(Math.max(0, Number(loop.nextAt) - now))} — "${summarize(loop.prompt)}"`;
   if (loop.kind === "cron") {
     const next = Number(loop.nextAt);
-    return `#${loop.number}: cron ${loop.cron?.expression}${loop.cron?.timeZone ? ` (${loop.cron.timeZone})` : ""}${Number.isFinite(next) ? `, next in ${formatRunning(Math.max(0, next - now))}` : ""} — "${summarize(loop.prompt)}"`;
+    return `#${loop.number}: cron ${loop.cron?.expression}${loop.cron?.timeZone ? ` (${loop.cron.timeZone})` : ""}${Number.isFinite(next) ? `, next in ${formatRunning(Math.max(0, next - now))}` : ""}${leftNote(loop.occurrences)} — "${summarize(loop.prompt)}"`;
   }
   return `#${loop.number}: every ${formatInterval(loop.intervalSecs)}${loop.deliverAs === "steer" ? " (steer)" : ""} — "${summarize(loop.prompt)}" (running ${formatRunning(now - (loop.startedAt ?? now))})`;
+}
+
+/** `, once` or `, 3 more times`: what a capped cron has left; "" without a cap. */
+function leftNote(occurrences) {
+  if (!Number.isInteger(occurrences) || occurrences <= 0) return "";
+  return occurrences === 1 ? ", once" : `, ${occurrences} more times`;
 }
 
 function listText(loops, now) {
@@ -827,17 +857,31 @@ export function createCronTools({ task, now = () => Date.now(), defaultDelivery 
     return validTimeZone(name) && name !== "" ? { timeZone: name } : { problem: `Unknown time zone "${value}" (an IANA name, such as Europe/London).` };
   };
   const delivery = (steer) => (steer === true ? "steer" : steer === false ? "followUp" : undefined);
+  /** A cap on firings: a whole number from `least` up (a model may send it as text), or what is wrong with it. */
+  const cap = (value, least) => {
+    const count = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+    if (Number.isInteger(count) && count >= least && count <= MAX_OCCURRENCES) return { occurrences: count };
+    return { problem: `Invalid occurrences "${value}": a whole number${least === 0 ? ", 0 for no limit" : " of 1 or more"}.` };
+  };
   // `0 9 * * 1-5 (Europe/London), next Mon 23 Nov 2026 09:00 GMT — "…"`: a cron, without its id.
   const describe = (cron, max = 200) =>
-    `${cron.cron?.expression} (${cron.cron?.timeZone}), next ${Number.isFinite(Number(cron.nextAt)) ? formatWhen(Number(cron.nextAt), cron.cron?.timeZone) : "unknown"}${cron.deliverAs === "steer" ? ", steers" : ""} — "${summarize(cron.prompt, max)}"`;
-  const details = (cron) => ({ id: cron.number, schedule: cron.cron?.expression, timeZone: cron.cron?.timeZone, prompt: cron.prompt, deliverAs: cron.deliverAs, nextAt: Number(cron.nextAt) });
+    `${cron.cron?.expression} (${cron.cron?.timeZone}), next ${Number.isFinite(Number(cron.nextAt)) ? formatWhen(Number(cron.nextAt), cron.cron?.timeZone) : "unknown"}${leftNote(cron.occurrences)}${cron.deliverAs === "steer" ? ", steers" : ""} — "${summarize(cron.prompt, max)}"`;
+  const details = (cron) => ({
+    id: cron.number,
+    schedule: cron.cron?.expression,
+    timeZone: cron.cron?.timeZone,
+    prompt: cron.prompt,
+    deliverAs: cron.deliverAs,
+    nextAt: Number(cron.nextAt),
+    ...(Number.isInteger(cron.occurrences) && cron.occurrences > 0 ? { occurrences: cron.occurrences } : {}),
+  });
   const crons = async (api, context) => (await ops.list(commitOf(api, context))).filter((entry) => entry.kind === "cron");
 
   return [
     {
       name: "create_cron",
       description:
-        "Create a cron: a prompt sent to this conversation at each time of a cron schedule (a time of day, days of the week or month). It runs as a durable background task, survives restarts, and is listed, changed and deleted by id with list_crons, update_cron and delete_cron.",
+        "Create a cron: a prompt sent to this conversation at each time of a cron schedule (a time of day, days of the week or month), or only a number of times (occurrences: 1 for a one-off at a date and time). It runs as a durable background task, survives restarts, and is listed, changed and deleted by id with list_crons, update_cron and delete_cron.",
       parameters: {
         type: "object",
         properties: {
@@ -845,6 +889,7 @@ export function createCronTools({ task, now = () => Date.now(), defaultDelivery 
           prompt: { type: "string", description: "Prompt to send at each time. One that starts with / or ! runs as a command." },
           timeZone: { type: "string", description: `${ZONE} Default: the host's.` },
           steer: { type: "boolean", description: "While the agent is busy, steer it at once instead of waiting until its work ends." },
+          occurrences: { type: "number", description: "Send the prompt this many times, then end the cron; 1 makes a one-off. Default: no limit, so a schedule that names a date comes round every year." },
         },
         required: ["schedule", "prompt"],
         additionalProperties: false,
@@ -858,14 +903,16 @@ export function createCronTools({ task, now = () => Date.now(), defaultDelivery 
         if (prompt === "") return refuse("Cron prompt cannot be empty.");
         const cron = { expression: parsed.expression, timeZone: zoned.timeZone };
         const deliverAs = delivery(args.steer) ?? (defaultDelivery === "steer" ? "steer" : "followUp");
+        const capped = args.occurrences === undefined || args.occurrences === null ? {} : cap(args.occurrences, 1);
+        if (capped.problem) return refuse(capped.problem);
         let number;
         try {
-          number = await ops.start(commitOf(api, context), api.conversationId, { prompt, kind: "cron", cron, deliverAs });
+          number = await ops.start(commitOf(api, context), api.conversationId, { prompt, kind: "cron", cron, deliverAs, ...capped });
         } catch (error) {
           return refuse(error?.message ?? String(error));
         }
         const nextAt = nextCronAt(cron.expression, cron.timeZone, now());
-        const made = { number, cron, prompt, deliverAs, nextAt };
+        const made = { number, cron, prompt, deliverAs, nextAt, ...capped };
         const note = cacheNote(cronGapMs(cron.expression, cron.timeZone, now()), await promptCacheKept(api, api.conversationId, context));
         return text(`Cron #${number} created: ${describe(made, 60)}. Change it with update_cron, delete it with delete_cron {"id": ${number}}.${note}`, details(made));
       },
@@ -881,7 +928,7 @@ export function createCronTools({ task, now = () => Date.now(), defaultDelivery 
     },
     {
       name: "update_cron",
-      description: "Change a cron's schedule, time zone, prompt or delivery, keeping its id. What is left out stays as it is.",
+      description: "Change a cron's schedule, time zone, prompt, delivery or number of occurrences, keeping its id. What is left out stays as it is.",
       parameters: {
         type: "object",
         properties: {
@@ -890,6 +937,7 @@ export function createCronTools({ task, now = () => Date.now(), defaultDelivery 
           prompt: { type: "string", description: "The new prompt." },
           timeZone: { type: "string", description: ZONE },
           steer: { type: "boolean", description: "true: steer the agent while it is busy; false: wait until its work ends." },
+          occurrences: { type: "number", description: "How many more times it sends its prompt from now, then ends; 0 removes the limit." },
         },
         required: ["id"],
         additionalProperties: false,
@@ -913,7 +961,12 @@ export function createCronTools({ task, now = () => Date.now(), defaultDelivery 
           if (changes.prompt === "") return refuse("Cron prompt cannot be empty.");
         }
         if (delivery(args.steer) !== undefined) changes.deliverAs = delivery(args.steer);
-        if (Object.keys(changes).length === 0) return refuse("Nothing to change: give a schedule, timeZone, prompt or steer.");
+        if (args.occurrences !== undefined && args.occurrences !== null) {
+          const capped = cap(args.occurrences, 0);
+          if (capped.problem) return refuse(capped.problem);
+          changes.occurrences = capped.occurrences;
+        }
+        if (Object.keys(changes).length === 0) return refuse("Nothing to change: give a schedule, timeZone, prompt, steer or occurrences.");
         let result;
         try {
           result = await ops.updateCron(commitOf(api, context), number, changes);
@@ -922,7 +975,7 @@ export function createCronTools({ task, now = () => Date.now(), defaultDelivery 
         }
         if (result.status === "missing") return refuse(`No cron #${number}. list_crons shows this session's crons.`);
         if (result.status === "kind") return refuse(notACron(number, result.kind));
-        return text(`Cron #${number} ${result.status === "unchanged" ? "already has that schedule, prompt and delivery" : "updated"}: ${describe(result, 60)}.`, details(result));
+        return text(`Cron #${number} ${result.status === "unchanged" ? "is already as asked" : "updated"}: ${describe(result, 60)}.`, details(result));
       },
     },
     {

@@ -137,7 +137,7 @@ test("the agent creates, lists, updates and deletes its own crons, sharing numbe
   assert.equal(store.registry().loops["2"].nextAt, Date.parse("2026-11-23T06:30:00Z"));
   // The same again changes nothing, and starts no task.
   const same = await tools.update_cron.execute({ id: 2, schedule: "30 7 * * *", steer: false }, api, {});
-  assert.match(texts(same), /^Cron #2 already has that schedule, prompt and delivery: 30 7 \* \* \* \(Europe\/Berlin\)/);
+  assert.match(texts(same), /^Cron #2 is already as asked: 30 7 \* \* \* \(Europe\/Berlin\)/);
   assert.equal(store.tasks.length, 5);
 
   // Every reader sees one #2: the tools, /cron list, the pi-client line and chips.
@@ -191,6 +191,98 @@ test("the agent creates, lists, updates and deletes its own crons, sharing numbe
   assert.deepEqual([texts(all), all.details], ["Deleted 2 cron(s): #1, #4.", { deleted: [1, 4] }]);
   assert.equal(texts(await tools.delete_cron.execute({ all: true }, api, {})), "No crons to delete.");
   assert.match(texts(await tools.list_loops.execute({}, api, {})), /^#3: every 30m — "Watch the queue"/, "the loop goes on");
+});
+
+test("a cron with occurrences sends its prompt that many times and ends; one occurrence is a one-off that does not come round next year", async () => {
+  const { store, task, tools, api, ctx, notices, commands } = setup();
+  const fire = async (record, fired, at) => {
+    const tick = runtime(store, record.id);
+    await task.definition.phases.deliver({ input: record.input, state: { checkpoint: { phase: "deliver", nextAt: at, fired } } }, tick.value, {});
+    return tick;
+  };
+
+  // A one-off at a date and time: the schedule names 7 December 14:30, which comes every year.
+  const once = await tools.create_cron.execute({ schedule: "30 14 7 12 *", prompt: "Ring the dentist", occurrences: 1 }, api, {});
+  const december = Date.parse("2026-12-07T14:30:00Z");
+  assert.equal(texts(once), 'Cron #1 created: 30 14 7 12 * (UTC), next Mon 7 Dec 2026 14:30 UTC, once — "Ring the dentist". Change it with update_cron, delete it with delete_cron {"id": 1}.');
+  assert.deepEqual(once.details, { id: 1, schedule: "30 14 7 12 *", timeZone: "UTC", prompt: "Ring the dentist", deliverAs: "followUp", nextAt: december, occurrences: 1 });
+  assert.deepEqual(store.tasks[0].record.input, { number: 1, prompt: "Ring the dentist", deliverAs: "followUp", firstAt: december, startedAt: NOW, kind: "cron", cron: { expression: "30 14 7 12 *", timeZone: "UTC" }, occurrences: 1 });
+  assert.equal(store.registry().loops["1"].occurrences, 1);
+  assert.equal(texts(await tools.list_crons.execute({}, api, {})), '#1: 30 14 7 12 * (UTC), next Mon 7 Dec 2026 14:30 UTC, once — "Ring the dentist"');
+  await commands.cron.run("list", ctx);
+  assert.match(notices.at(-1), /^#1: cron 30 14 7 12 \* \(UTC\), next in \d+h, once — "Ring the dentist"$/);
+  // It fires: the prompt is sent, and the task ends with its entry instead of sleeping until next December.
+  const rung = await fire(store.tasks[0].record, 0, december);
+  assert.deepEqual(rung.submitted.map((submission) => [submission.content, submission.requestId]), [["[2026-11-22 17:00:00 UTC] Ring the dentist", "loop:1:1"]]);
+  assert.deepEqual(rung.commits, [{ status: "terminal", outcome: { status: "completed", result: { fired: 1 } } }]);
+  assert.deepEqual(store.registry().loops, {});
+  assert.equal(texts(await tools.list_crons.execute({}, api, {})), "No crons.");
+
+  // Three occurrences: each firing counts down in the entry, the third ends it. A model may send the number as text.
+  const thrice = await tools.create_cron.execute({ schedule: "@hourly", prompt: "Check the build", occurrences: "3" }, api, {});
+  assert.match(texts(thrice), /^Cron #2 created: @hourly \(UTC\), next Sun 22 Nov 2026 18:00 UTC, 3 more times — /);
+  const build = store.tasks[1].record;
+  assert.equal(build.input.occurrences, 3);
+  const first = await fire(build, 0, build.input.firstAt);
+  assert.equal(first.commits[0].status, "sleeping");
+  assert.deepEqual(first.commits[0].checkpoint, { phase: "deliver", nextAt: first.commits[0].until, fired: 1, lastAt: NOW });
+  assert.equal(store.registry().loops["2"].occurrences, 2);
+  assert.match(texts(await tools.list_crons.execute({}, api, {})), /, 2 more times — "Check the build"$/);
+  assert.deepEqual((await tools.list_crons.execute({}, api, {})).details.crons.map((cron) => cron.occurrences), [2]);
+  const second = await fire(build, 1, first.commits[0].until);
+  assert.equal(second.commits[0].status, "sleeping");
+  assert.equal(store.registry().loops["2"].occurrences, 1);
+  assert.match(texts(await tools.list_crons.execute({}, api, {})), /, once — "Check the build"$/);
+  const third = await fire(build, 2, second.commits[0].until);
+  assert.deepEqual(third.commits, [{ status: "terminal", outcome: { status: "completed", result: { fired: 3 } } }]);
+  assert.deepEqual([first, second, third].map((tick) => tick.submitted.length), [1, 1, 1]);
+  assert.deepEqual(store.registry().loops, {});
+
+  // An update that names no occurrences keeps what is left; one that does counts from now; 0 removes the limit.
+  await tools.create_cron.execute({ schedule: "@daily", prompt: "Water the plants", occurrences: 4 }, api, {});
+  const plants = store.tasks[2].record;
+  await fire(plants, 0, plants.input.firstAt);
+  assert.equal(store.registry().loops["3"].occurrences, 3);
+  const reworded = await tools.update_cron.execute({ id: 3, prompt: "Water the ferns" }, api, {});
+  assert.match(texts(reworded), /^Cron #3 updated: @daily \(UTC\), next Mon 23 Nov 2026 00:00 UTC, 3 more times — "Water the ferns"\.$/);
+  assert.equal(reworded.details.occurrences, 3);
+  assert.deepEqual([store.tasks.at(-1).record.input.occurrences, store.registry().loops["3"].occurrences], [3, 3]);
+  assert.match(texts(await tools.update_cron.execute({ id: 3, occurrences: 3 }, api, {})), /^Cron #3 is already as asked: /);
+  const more = await tools.update_cron.execute({ id: 3, occurrences: 7 }, api, {});
+  assert.match(texts(more), /, 7 more times — "Water the ferns"\.$/);
+  assert.deepEqual([store.tasks.at(-1).record.input.occurrences, store.registry().loops["3"].occurrences], [7, 7]);
+  const unlimited = await tools.update_cron.execute({ id: 3, occurrences: 0 }, api, {});
+  assert.equal(texts(unlimited), 'Cron #3 updated: @daily (UTC), next Mon 23 Nov 2026 00:00 UTC — "Water the ferns".');
+  assert.equal(unlimited.details.occurrences, undefined);
+  assert.equal("occurrences" in store.tasks.at(-1).record.input, false);
+  assert.equal("occurrences" in store.registry().loops["3"], false);
+  // Without a limit it goes on as every cron did: a firing sleeps until the next, and counts nothing down.
+  const daily = await fire(store.tasks.at(-1).record, 0, store.tasks.at(-1).record.input.firstAt);
+  assert.equal(daily.commits[0].status, "sleeping");
+  assert.equal("occurrences" in store.registry().loops["3"], false);
+  // A limit put on a cron that had none.
+  assert.match(texts(await tools.update_cron.execute({ id: 3, occurrences: 1 }, api, {})), /, once — "Water the ferns"\.$/);
+
+  // What is no count says so, and makes nothing.
+  const tasks = store.tasks.length;
+  for (const [tool, args, problem] of [
+    ["create_cron", { schedule: "@daily", prompt: "x", occurrences: 0 }, /^Invalid occurrences "0": a whole number of 1 or more\.$/],
+    ["create_cron", { schedule: "@daily", prompt: "x", occurrences: 1.5 }, /^Invalid occurrences "1\.5": a whole number of 1 or more\.$/],
+    ["create_cron", { schedule: "@daily", prompt: "x", occurrences: "many" }, /^Invalid occurrences "many"/],
+    ["create_cron", { schedule: "@daily", prompt: "x", occurrences: -1 }, /^Invalid occurrences "-1"/],
+    ["create_cron", { schedule: "@daily", prompt: "x", occurrences: 1e9 }, /^Invalid occurrences "1000000000"/],
+    ["update_cron", { id: 3, occurrences: -1 }, /^Invalid occurrences "-1": a whole number, 0 for no limit\.$/],
+    ["update_cron", { id: 3, occurrences: "" }, /^Invalid occurrences ""/],
+  ]) {
+    const refused = await tools[tool].execute(args, api, {});
+    assert.equal(refused.isError, true, JSON.stringify(args));
+    assert.match(texts(refused), problem);
+  }
+  assert.equal(store.tasks.length, tasks);
+  // The two declarations name it; a cron made without it is the task and the entry it always was (the first test).
+  assert.equal(tools.create_cron.parameters.properties.occurrences.type, "number");
+  assert.equal(tools.update_cron.parameters.properties.occurrences.type, "number");
+  assert.deepEqual(tools.create_cron.parameters.required, ["schedule", "prompt"]);
 });
 
 test("a replaced cron's task ends without delivering and leaves its number to the new task", async () => {
