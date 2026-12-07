@@ -73,6 +73,20 @@ export function questionContext(context, choices) {
   return [clip(context, MAX_TEXT), ...summaries].filter(Boolean).join("\n") || undefined;
 }
 
+/**
+ * The question document's fields for a host that shows each choice's summary under that choice
+ * (pi-daemon bd-f254b2; AHP options' `description`): `summaries` by shown label, and with them
+ * `callerContext`, the caller's own context alone. `context` keeps both folded together for hosts
+ * and clients that do not read these; a host that reads `summaries` shows `callerContext` (or no
+ * context) instead of it, so nothing shows twice. Empty when no choice has a summary.
+ */
+export function questionSummaries(context, choices) {
+  const summaries = Object.fromEntries(choices.filter((choice) => choice.summary).map((choice) => [choice.shown, choice.summary]));
+  if (Object.keys(summaries).length === 0) return {};
+  const own = clip(context, MAX_TEXT);
+  return { summaries, ...(own ? { callerContext: own } : {}) };
+}
+
 /** What a settled question means: the choice picked (by its shown label), or nothing. */
 export function choiceResult(choices, state) {
   if (state?.status === "answered") {
@@ -99,7 +113,9 @@ async function recordQuestion(tx, taskId, { question, choices, context, blocking
     doc.choices = choices.map((choice) => choice.shown);
     // The choices are suggestions: /answer may answer in words.
     doc.freeText = true;
-    if (context) doc.context = context;
+    const folded = questionContext(context, choices);
+    if (folded) doc.context = folded;
+    Object.assign(doc, questionSummaries(context, choices));
     if (blocking === false) doc.blocking = false;
   }
   return { status: doc.status, question: doc.question, ...(doc.answer === undefined ? {} : { answer: doc.answer }) };
@@ -438,7 +454,7 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
       } catch (error) {
         return { ...text(`interactive_choice: ${error.message}`), isError: true };
       }
-      const recorded = await api.commit((tx) => recordQuestion(tx, api.taskId, { question: args.question, choices, context: questionContext(args.context, choices) }), context);
+      const recorded = await api.commit((tx) => recordQuestion(tx, api.taskId, { question: args.question, choices, context: args.context }), context);
       if (recorded.status !== "pending") {
         const result = choiceResult(choices, recorded);
         return text(resultText(result), result);
@@ -468,7 +484,7 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
     // Task-scoped documents are addressed by the task's (numeric) id; the records keep it as text.
     const background = clip(item.context, MAX_TEXT);
     const taskId = await tx.createTask(asyncTask, { question, choices, ...(key ? { key } : {}), ...(background ? { context: background } : {}) }, { ownership: { kind: "conversation" }, conversationId, background: true });
-    await recordQuestion(tx, taskId, { question, choices, context: questionContext(item.context, choices), blocking: false });
+    await recordQuestion(tx, taskId, { question, choices, context: item.context, blocking: false });
     const doc = await tx.doc(ASYNC_DOC);
     const id = String(taskId);
     doc.records[id] = { id, ...(key ? { key } : {}), question, choices: choices.map((choice) => choice.shown), status: "pending", askedAt: now() };
