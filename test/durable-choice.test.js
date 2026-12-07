@@ -13,6 +13,11 @@ test("choices get ids and distinct shown labels; a settled question maps back to
   assert.deepEqual(questionSummaries("Background.", choices), { summaries: { Ship: "go now" }, callerContext: "Background." });
   assert.deepEqual(questionSummaries(undefined, choices), { summaries: { Ship: "go now" } });
   assert.deepEqual(questionSummaries("Background.", normalizeChoices([{ label: "a" }, { label: "b" }])), {});
+  // A context keeps its lines and indentation (Culture-Suplex, 7 Dec); other space runs and blank runs fold.
+  const lines = "  Two lanes are free.\r\nPick  the\tone you want built first.\n\n\n\n- red: slow\n  - green: fast  \n\t- blue";
+  assert.equal(questionContext(lines, choices), "Two lanes are free.\nPick the one you want built first.\n\n- red: slow\n  - green: fast\n  - blue\nShip: go now");
+  assert.equal(questionSummaries(lines, choices).callerContext, "Two lanes are free.\nPick the one you want built first.\n\n- red: slow\n  - green: fast\n  - blue");
+  assert.equal(questionContext("x".repeat(5000), []).length, 4000);
   assert.deepEqual(choiceResult(choices, { status: "answered", answer: "Ship" }), { status: "selected", index: 0, id: "1", label: "yes", value: 1 });
   assert.deepEqual(choiceResult(choices, { status: "answered", answer: "free" }), { status: "freeform", text: "free" });
   assert.deepEqual(choiceResult(choices, { status: "cancelled" }), { status: "cancelled" });

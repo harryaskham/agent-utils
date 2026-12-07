@@ -44,6 +44,23 @@ const MAX_TEXT = 4_000;
 const MAX_LABEL = 200;
 
 const clip = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+/**
+ * A question's background keeps the caller's lines (a list, paragraphs) and their indentation:
+ * other runs of spaces and tabs become one space, a run of blank lines one blank line.
+ */
+const clipLines = (value, max) => String(value ?? "")
+  .replace(/\r\n?/g, "\n")
+  .split("\n")
+  .map((line) => {
+    const [, indent, rest] = /^([ \t]*)(.*)$/.exec(line);
+    const text = rest.replace(/[^\S\n]+/g, " ").trimEnd();
+    return text ? indent.replace(/\t/g, "  ") + text : "";
+  })
+  .join("\n")
+  .replace(/\n{3,}/g, "\n\n")
+  .trim()
+  .slice(0, max)
+  .trimEnd();
 
 /** A tool's choices with ids, and each one's label as shown (its headline, else its label). */
 export function normalizeChoices(choices) {
@@ -70,7 +87,7 @@ export function normalizeChoices(choices) {
 /** The question's background as pi-daemon shows it: the caller's context, then each choice's summary. */
 export function questionContext(context, choices) {
   const summaries = choices.filter((choice) => choice.summary).map((choice) => `${choice.shown}: ${choice.summary}`);
-  return [clip(context, MAX_TEXT), ...summaries].filter(Boolean).join("\n") || undefined;
+  return [clipLines(context, MAX_TEXT), ...summaries].filter(Boolean).join("\n") || undefined;
 }
 
 /**
@@ -83,7 +100,7 @@ export function questionContext(context, choices) {
 export function questionSummaries(context, choices) {
   const summaries = Object.fromEntries(choices.filter((choice) => choice.summary).map((choice) => [choice.shown, choice.summary]));
   if (Object.keys(summaries).length === 0) return {};
-  const own = clip(context, MAX_TEXT);
+  const own = clipLines(context, MAX_TEXT);
   return { summaries, ...(own ? { callerContext: own } : {}) };
 }
 
@@ -482,7 +499,7 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
     if (!question) throw new Error("a question needs text");
     const key = item.key ? clip(item.key, 120) : undefined;
     // Task-scoped documents are addressed by the task's (numeric) id; the records keep it as text.
-    const background = clip(item.context, MAX_TEXT);
+    const background = clipLines(item.context, MAX_TEXT);
     const taskId = await tx.createTask(asyncTask, { question, choices, ...(key ? { key } : {}), ...(background ? { context: background } : {}) }, { ownership: { kind: "conversation" }, conversationId, background: true });
     await recordQuestion(tx, taskId, { question, choices, context: item.context, blocking: false });
     const doc = await tx.doc(ASYNC_DOC);
