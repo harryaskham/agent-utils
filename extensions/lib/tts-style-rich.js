@@ -71,10 +71,25 @@ export function ssmlSpeechArgs(config = {}) {
   return args;
 }
 
+/** ssml's style scopes (0.4+): one style for the whole line (its default), per paragraph, per sentence. */
+export const STYLE_SCOPES = ["text", "paragraph", "sentence"];
+
+/**
+ * A segment's style as ssml renders it: its own, else the plan's (0.4+ puts a line-wide style
+ * there); "none" opts out. Undefined for plain delivery.
+ */
+export function segmentStyle(plan, segment) {
+  const own = typeof segment?.style === "string" && segment.style ? segment.style : undefined;
+  const style = own ?? (typeof plan?.style === "string" && plan.style ? plan.style : undefined);
+  if (!style || style === "none") return undefined;
+  const degree = own ? segment.degree : segment?.degree ?? plan?.degree;
+  return { style, degree: Number.isFinite(Number(degree)) && degree != null ? Number(degree) : 1 };
+}
+
 /** What a plan did, for status lines: segments, the styles used, pauses and stressed words. */
 export function summarizePlan(plan) {
   const segments = Array.isArray(plan?.segments) ? plan.segments : [];
-  const styles = [...new Set(segments.map((segment) => segment?.style).filter((style) => typeof style === "string" && style))];
+  const styles = [...new Set(segments.map((segment) => segmentStyle(plan, segment)?.style).filter(Boolean))];
   return {
     segments: segments.length,
     styles,
@@ -131,12 +146,16 @@ export function createRichTagger({
   command = DEFAULT_SSML_COMMAND,
   env = process.env,
   timeoutMs = DEFAULT_RICH_TIMEOUT_MS,
+  // --style-scope (ssml 0.4+); unset keeps ssml's own default (one style for the whole line).
+  styleScope,
   spawnImpl = nodeSpawn,
   now = Date.now,
 } = {}) {
   let probe;
   let probedAt = 0;
   let state = "unprobed";
+  // Whether the installed ssml takes --style-scope (0.4+); an older one would refuse it (exit 2).
+  let scopes = false;
   const cache = new Map();
   const environment = async () => {
     if (typeof env !== "function") return env;
@@ -154,7 +173,7 @@ export function createRichTagger({
         const { code, stdout } = await runCommand(spawnImpl, command, ["--help"], "", { env: await environment(), signal: controller.signal });
         if (code !== 0) state = `${command} --help failed`;
         else if (!["--tag", "--print-plan", "--fragment", "--plan"].every((flag) => stdout.includes(flag))) state = `${command} has no --tag yet (tools ssml-cli 0.3+)`;
-        else state = "ok";
+        else { state = "ok"; scopes = stdout.includes("--style-scope"); }
       } catch (error) {
         state = error?.code === "ENOENT" ? `${command} is not installed` : `${command} --help failed (${String(error?.message || error).slice(0, 120)})`;
       } finally {
@@ -174,7 +193,8 @@ export function createRichTagger({
     if (!speech) throw new RichTagError("no voice to tag for");
     const ready = await availability();
     if (ready !== "ok") throw new RichTagError(ready, { code: "unavailable" });
-    const key = JSON.stringify([speech, body]);
+    const scope = scopes && STYLE_SCOPES.includes(styleScope) ? ["--style-scope", styleScope] : [];
+    const key = JSON.stringify([speech, scope, body]);
     const cached = cache.get(key);
     if (cached) { cache.delete(key); cache.set(key, cached); return { ...cached, cached: true }; }
     const started = now();
@@ -186,7 +206,7 @@ export function createRichTagger({
     const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
     try {
       const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-      const tagged = await runCommand(spawnImpl, command, [...speech, "--tag", "--print-plan", "--classifier-timeout", String(seconds)], body, { env: childEnv, signal: controller.signal });
+      const tagged = await runCommand(spawnImpl, command, [...speech, "--tag", ...scope, "--print-plan", "--classifier-timeout", String(seconds)], body, { env: childEnv, signal: controller.signal });
       if (tagged.code !== 0) throw new RichTagError(`ssml --tag failed (${tagged.stderr.trim().split("\n").at(-1)?.replace(/^ssml:\s*/, "").slice(0, 200) || `exit ${tagged.code}`})`);
       let plan;
       try { plan = JSON.parse(tagged.stdout); } catch { throw new RichTagError("ssml --tag printed no plan"); }

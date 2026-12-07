@@ -252,13 +252,20 @@ kept in `extensions/lib/tts-voice-styles.json` and refreshed with
 
 Where the plugin builds the line's SSML itself (provider `azure`), `auto` goes
 further when the installed `ssml` can tag (tools' ssml-cli 0.3 or later,
-`ssml --tag`). The line is split into sentences. For each sentence, a
-classifier picks:
+`ssml --tag`). The line is split into sentences, and a classifier picks:
 
-- a style and how strongly to use it;
-- the rate, pitch and volume, relative to the agent's own;
-- a pause after it;
-- a word to stress.
+- a style and how strongly to use it. ssml 0.4 picks one for the whole line,
+  because MAI voices restart their delivery at each change of style, which
+  can be heard as a seam. 0.3 picks one per sentence;
+- for each sentence, the rate, pitch and volume, relative to the agent's own;
+- a pause after each sentence;
+- a word to stress in each sentence.
+
+`styleAuto.styleScope` (or `PI_TTS_STYLE_SCOPE`) asks ssml 0.4 for more
+variety: `paragraph` gives one style per paragraph, and `sentence` one per
+sentence, kept unless the mood clearly changes. `text` is ssml's default.
+The plugin passes the scope only to an `ssml` whose `--help` lists
+`--style-scope`.
 
 The text is never edited. `/tts status` shows what the latest line got, for
 example `style:auto (rich, last: 3 segments · relieved, embarrassed · 1 with
@@ -267,13 +274,19 @@ session: each rich line by sentence, each other line with its one style or why
 it had none.
 
 ```text
-style=auto, the last 2 lines (newest last):
-22:41:05 rich, 3 segments · 480 ms
-   1. relieved · pitch +4% · pause 500 ms: "Good news: the build is green again."
-   2. embarrassed · pause 250 ms: "Sorry, I deleted the wrong branch earlier."
-   3. plain: "Next, I'll update the docs."
+style=auto, the last 3 lines (newest last):
+22:41:05 rich, 3 segments, relieved 1.2 throughout · 480 ms
+   1. pitch +4% · pause 500 ms: "Good news: the build is green again."
+   2. pause 250 ms: "Sorry, I deleted the wrong branch earlier."
+   3. as the line: "Next, I'll update the docs."
+22:41:20 rich, 2 segments · 510 ms
+   1. excited 1.4 · pause 250 ms: "It works!"
+   2. sad · rate −10%: "I am so sleepy."
 22:41:30 one style (rich: ssml --tag failed (classifier HTTP 500)): relieved 1.2 · 93%: "Phew, fixed."
 ```
+
+A line with one style throughout says so in its heading (ssml 0.4's default
+scope). Otherwise each sentence names its own style.
 
 Expect most of an agent's lines to be plain. The classifier gives factual
 sentences such as status reports no style, and no change of rate or pitch,
@@ -310,8 +323,8 @@ Rich delivery falls back without failing speech:
 | Azure refuses the rich SSML (HTTP 400) | again plainly, and with one style per line from then on in that process; one warning |
 | the speech daemon or an OpenAI voice speaks it | with one style: those build their own SSML |
 
-`styleAuto.rich: false` (or `PI_TTS_STYLE_AUTO_RICH=0`) keeps one style per
-line. `styleAuto.ssmlCommand` (or `PI_TTS_SSML_COMMAND`) names another `ssml`.
+`styleAuto.rich: false` (or `PI_TTS_STYLE_AUTO_RICH=0`) uses the earlier
+one-style classifier instead of `ssml --tag`. `styleAuto.ssmlCommand` (or `PI_TTS_SSML_COMMAND`) names another `ssml`.
 
 A neutral pick sends no style at all. If Azure still refuses a chosen style,
 the line is spoken again plainly. That voice is not offered that style again,
@@ -339,7 +352,8 @@ confidence and how long it took.
         "minConfidence": 0.35,
         "styles": ["happy", "relieved", "sad"],
         "rich": true,
-        "richTimeoutMs": 6000
+        "richTimeoutMs": 6000,
+        "styleScope": "text"
       }
     }
   }
