@@ -3,12 +3,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { ASYNC_DOC, ASYNC_TASK, INPUT_DOC, choiceResult, createAsyncChoiceTask, createChoiceCommands, createChoiceTools, normalizeChoices, questionContext, resultText } from "../extensions/lib/durable-choice.js";
+import { ASYNC_DOC, ASYNC_TASK, INPUT_DOC, choiceResult, createAsyncChoiceTask, createChoiceCommands, createChoiceTools, normalizeChoices, questionContext, questionSummaries, resultText } from "../extensions/lib/durable-choice.js";
 
 test("choices get ids and distinct shown labels; a settled question maps back to the choice", () => {
   const choices = normalizeChoices([{ label: "yes", headline: "Ship", summary: "go now", value: 1 }, { label: "no" }, { label: "maybe", headline: "Ship" }]);
   assert.deepEqual(choices.map((choice) => [choice.id, choice.shown]), [["1", "Ship"], ["2", "no"], ["3", "Ship (3)"]]);
   assert.equal(questionContext("Background.", choices), "Background.\nShip: go now");
+  // Apart, for hosts that show a summary under its choice (pi-daemon bd-f254b2).
+  assert.deepEqual(questionSummaries("Background.", choices), { summaries: { Ship: "go now" }, callerContext: "Background." });
+  assert.deepEqual(questionSummaries(undefined, choices), { summaries: { Ship: "go now" } });
+  assert.deepEqual(questionSummaries("Background.", normalizeChoices([{ label: "a" }, { label: "b" }])), {});
   assert.deepEqual(choiceResult(choices, { status: "answered", answer: "Ship" }), { status: "selected", index: 0, id: "1", label: "yes", value: 1 });
   assert.deepEqual(choiceResult(choices, { status: "answered", answer: "free" }), { status: "freeform", text: "free" });
   assert.deepEqual(choiceResult(choices, { status: "cancelled" }), { status: "cancelled" });
@@ -42,7 +46,7 @@ test("async_choice posts non-blocking questions on background tasks; status and 
   const store = durable();
   const tools = Object.fromEntries(createChoiceTools({ now: () => 5 }).map((tool) => [tool.name, tool]));
   const api = { conversationId: 1, commit: (change) => store.commit(change) };
-  const posted = await tools.async_choice.execute({ questions: [{ question: "Ship it?", key: "ship", choices: [{ label: "yes" }, { label: "no" }] }, { question: "Rename?", choices: [{ label: "a" }, { label: "b" }] }] }, api, {});
+  const posted = await tools.async_choice.execute({ questions: [{ question: "Ship it?", key: "ship", choices: [{ label: "yes" }, { label: "no" }] }, { question: "Rename?", context: "The old name clashes.", choices: [{ label: "a", summary: "short" }, { label: "b" }] }] }, api, {});
   assert.match(posted.content[0].text, /^Posted 2 async questions \(2 pending\)/);
   // pi-durable 1.2 renamed a tool result's `content` to `output`: both, for either host.
   assert.deepEqual(posted.output, posted.content);
@@ -52,6 +56,8 @@ test("async_choice posts non-blocking questions on background tasks; status and 
   ]);
   const [first, second] = posted.details.ids;
   assert.deepEqual(store.question(Number(first)), { status: "pending", question: "Ship it?", choices: ["yes", "no"], freeText: true, blocking: false });
+  // Summaries folded into context for every host, and apart for those that show them under their choice.
+  assert.deepEqual(store.question(Number(second)), { status: "pending", question: "Rename?", choices: ["a", "b"], freeText: true, context: "The old name clashes.\na: short", summaries: { a: "short" }, callerContext: "The old name clashes.", blocking: false });
 
   const status = await tools.async_choice_status.execute({ ids: ["ship"] }, api, {});
   assert.match(status.content[0].text, new RegExp(`^- ${first} \\[key=ship\\]: pending`));
