@@ -18,7 +18,7 @@ AHP clients such as Culture's choice inbox. When the session has a Cacophony ide
 agent's `session.env`, or a visiting registration), each question is mirrored to Cacophony too,
 both ways: the first answer wins.
 
-A choice's `summary` is written twice. It is folded into the question's `context` as
+A question's `context` keeps the caller's line breaks and indentation, so a list or several paragraphs arrive as written. Other runs of spaces become one space, and runs of blank lines one blank line. A choice's `summary` is written twice. It is folded into the question's `context` as
 `label: summary` lines after the caller's own context, which every host shows. It is also
 written apart: `summaries`, keyed by each choice's shown label, and `callerContext`, the
 caller's context alone. A host that reads `summaries` shows each one under its own choice
