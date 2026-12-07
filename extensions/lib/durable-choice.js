@@ -433,6 +433,9 @@ export function createChoiceCommands() {
     answer: {
       description: "Answer an agent's question (interactive_choice, async_choice) in your own words: /answer ID TEXT, ID as /choices lists it. pi-client's /choices sends '✎ Your own answer' through it.",
       async run(args, ctx) {
+        // Not kept as a chat entry (pi-daemon #598, bd-b132bf): the answer reaches the chat as the
+        // question's own answer (and an async one as its steer), so an entry would say it twice.
+        ctx.keep?.(false);
         if (typeof ctx.harness?.commit !== "function") throw new Error("it needs pi-daemon 1.10 or later (module commands with the Durable harness)");
         const match = /^\s*#?(\d+)\s+([\s\S]*\S)\s*$/.exec(String(args ?? ""));
         if (!match) throw new Error("usage: /answer ID TEXT (the question's id, as /choices lists it)");

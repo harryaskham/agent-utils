@@ -178,8 +178,10 @@ test("/answer ID TEXT answers a choice question in words; one that takes its cho
   assert.equal(store.question(id).freeText, true, "its choices are suggestions");
   const { answer } = createChoiceCommands();
   const notices = [];
+  const kept = [];
   const ctx = (extra = {}) => ({
     context: {},
+    keep: (value) => kept.push(value),
     notify: (text) => notices.push(text),
     harness: {
       commit: (change) => store.commit(change),
@@ -189,6 +191,7 @@ test("/answer ID TEXT answers a choice question in words; one that takes its cho
     },
   });
   await answer.run(`${id} Bella the cat`, ctx());
+  assert.deepEqual(kept, [false], "not kept as a chat entry: the answer reaches the chat itself (pi-daemon #598)");
   assert.deepEqual(store.question(id), { ...store.question(id), status: "answered", answer: "Bella the cat" });
   assert.equal(notices.at(-1), `Answered question ${id}: Bella the cat`);
   // The async task then reports it as an answer in words.

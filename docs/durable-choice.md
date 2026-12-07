@@ -25,6 +25,12 @@ caller's context alone. A host that reads `summaries` shows each one under its o
 (an AHP option's `description`) and shows `callerContext` as the context, so nothing shows
 twice (pi-daemon bd-f254b2).
 
+`/answer`, which pi-client's `/choices` sends for an answer picked, is not kept as a chat entry
+on a host that keeps idle command runs (pi-daemon #598): the answer reaches the chat on its own.
+The same goes for the commands other client parts send for a person: `/ptt talk`, `send` and
+`cancel` (each push-to-talk press), `/tts overlay` (local voice input starting and stopping) and
+`/git lane apply` (a fork's lane record). A command typed by hand is kept.
+
 ## The client part: `choice-client.js`
 
 List it in pi-client's `client.extensions`. Questions that wait without blocking show behind a
