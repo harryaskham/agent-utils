@@ -17,7 +17,7 @@
 // (PI_TTS_STYLE_AUTO_RICH=0) keeps one style per line.
 
 import { readFileSync } from "node:fs";
-import { DEFAULT_RICH_TIMEOUT_MS, DEFAULT_SSML_COMMAND, createRichTagger } from "./tts-style-rich.js";
+import { DEFAULT_RICH_TIMEOUT_MS, DEFAULT_SSML_COMMAND, STYLE_SCOPES, createRichTagger, segmentStyle } from "./tts-style-rich.js";
 
 export const AUTO_STYLE = "auto";
 export const DEFAULT_STYLE_AUTO_MODEL = "github-copilot/microsoft-decision-1";
@@ -112,6 +112,7 @@ export function resolveStyleAutoSettings(persisted = {}, env = process.env) {
     rich: flag(env.PI_TTS_STYLE_AUTO_RICH ?? value.rich, true),
     ssmlCommand: String(env.PI_TTS_SSML_COMMAND || value.ssmlCommand || DEFAULT_SSML_COMMAND).trim(),
     richTimeoutMs: number(value.richTimeoutMs, DEFAULT_RICH_TIMEOUT_MS, 500, 30_000),
+    ...withScope([env.PI_TTS_STYLE_SCOPE, value.styleScope].map((scope) => String(scope ?? "").trim().toLowerCase()).find((scope) => STYLE_SCOPES.includes(scope))),
     model: String(env.PI_TTS_STYLE_AUTO_MODEL || value.model || DEFAULT_STYLE_AUTO_MODEL).trim(),
     timeoutMs: number(env.PI_TTS_STYLE_AUTO_TIMEOUT_MS ?? value.timeoutMs, DEFAULT_STYLE_AUTO_TIMEOUT_MS, 100, 30_000),
     minConfidence: number(value.minConfidence, DEFAULT_STYLE_AUTO_MIN_CONFIDENCE, 0, 1),
@@ -177,6 +178,9 @@ export function styleQuestions(criteria) {
 
 const HISTORY_LIMIT = 12;
 
+/** `{ styleScope }` when one is set: ssml's own default (the whole line) otherwise. */
+const withScope = (styleScope) => (styleScope ? { styleScope } : {});
+
 /** A line's start, for history: one line, at most 72 characters. */
 function snippet(text) {
   const flat = String(text ?? "").replace(/\s+/g, " ").trim();
@@ -187,7 +191,7 @@ function snippet(text) {
 function planSegments(plan) {
   return (Array.isArray(plan?.segments) ? plan.segments : []).map((segment) => ({
     text: snippet(segment?.text).slice(0, 48),
-    ...(segment?.style ? { style: segment.style, degree: segment.degree ?? 1 } : {}),
+    ...(segmentStyle(plan, segment) ?? {}),
     ...(Number(segment?.rate) ? { rate: Number(segment.rate) } : {}),
     ...(Number(segment?.pitch) ? { pitch: Number(segment.pitch) } : {}),
     ...(segment?.volume != null && Number(segment.volume) !== 100 ? { volume: Number(segment.volume) } : {}),
@@ -199,14 +203,16 @@ function planSegments(plan) {
 const signed = (value, unit) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value)}${unit}`;
 
 /** One segment's delivery in words: `sad 1.4 · rate −10% · pitch −4% · pause 500 ms · stress "now"`. */
-function segmentDelivery(segment) {
-  const parts = [segment.style ? `${segment.style}${segment.degree && segment.degree !== 1 ? ` ${segment.degree}` : ""}` : "plain"];
+const styleName = ({ style, degree }) => `${style}${degree && degree !== 1 ? ` ${degree}` : ""}`;
+
+function segmentDelivery(segment, { throughout = false } = {}) {
+  const parts = throughout ? [] : [segment.style ? styleName(segment) : "plain"];
   if (segment.rate) parts.push(`rate ${signed(segment.rate, "%")}`);
   if (segment.pitch) parts.push(`pitch ${signed(segment.pitch, "%")}`);
   if (segment.volume != null) parts.push(`volume ${segment.volume}`);
   if (segment.pause) parts.push(`pause ${segment.pause} ms`);
   if (segment.stressed?.length) parts.push(`stress ${segment.stressed.map((word) => `"${word}"`).join(", ")}`);
-  return parts.join(" · ");
+  return parts.join(" · ") || "as the line";
 }
 
 /**
@@ -221,8 +227,12 @@ export function formatStyleHistory(history = [], { clock = (at) => new Date(at).
     const refused = entry.refused ? " · refused by Azure (HTTP 400), spoken plainly" : "";
     const fallback = entry.note ? ` (rich: ${entry.note})` : "";
     if (entry.rich) {
-      lines.push(`${when} rich, ${entry.segments.length} segment${entry.segments.length === 1 ? "" : "s"} · ${entry.cached ? "cached" : `${entry.ms} ms`}${refused}`);
-      entry.segments.forEach((segment, index) => lines.push(`   ${index + 1}. ${segmentDelivery(segment)}: "${segment.text}"`));
+      // One style for the whole line (ssml 0.4's default scope): said once, in the heading.
+      const first = entry.segments[0];
+      const throughout = entry.segments.length > 0 && entry.segments.every((segment) => segment.style === first.style && segment.degree === first.degree);
+      const whole = throughout ? `, ${first.style ? `${styleName(first)} throughout` : "no style"}` : "";
+      lines.push(`${when} rich, ${entry.segments.length} segment${entry.segments.length === 1 ? "" : "s"}${whole} · ${entry.cached ? "cached" : `${entry.ms} ms`}${refused}`);
+      entry.segments.forEach((segment, index) => lines.push(`   ${index + 1}. ${segmentDelivery(segment, { throughout })}: "${segment.text}"`));
     } else if (entry.reason) {
       lines.push(`${when} plain: ${entry.reason.replace(/^style=auto: /, "")}${fallback}: "${entry.text}"`);
     } else {
@@ -245,7 +255,7 @@ export function createStyleAutoResolver({
   onIssue = () => {},
   now = Date.now,
   env = process.env,
-  tagger = settings.rich ? createRichTagger({ command: settings.ssmlCommand, env, timeoutMs: settings.richTimeoutMs, now }) : undefined,
+  tagger = settings.rich ? createRichTagger({ command: settings.ssmlCommand, env, timeoutMs: settings.richTimeoutMs, styleScope: settings.styleScope, now }) : undefined,
 } = {}) {
   const cache = new Map();
   const issued = new Set();

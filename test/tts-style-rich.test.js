@@ -21,6 +21,9 @@ const MAI = { provider: "azure", voice: "en-US-Harper:MAI-Voice-2.1-Flash", lang
 const PLAN = { version: 1, segments: [{ text: "It works!", style: "excited", degree: 1.4, rate: 10, pause_ms: 250, emphasis: [{ text: "works", level: "moderate" }] }, { text: "Now the docs.", style: "calm" }], meta: { requests: 1 } };
 const FRAGMENT = "<lang xml:lang='en-GB'><mstts:express-as style='excited' styledegree='1.4'><prosody rate='+54.00%' pitch='+0.00%' volume='100.00'>It <emphasis level='moderate'>works</emphasis>!</prosody></mstts:express-as><break time='250ms'/><mstts:express-as style='calm'><prosody rate='+40.00%' pitch='+0.00%' volume='100.00'>Now the docs.</prosody></mstts:express-as></lang>";
 const HELP_03 = "Usage: ssml [OPTIONS] [TEXT]\n      --tag\n      --print-plan\n      --plan <FILE>\n      --fragment\n";
+const HELP_04 = `${HELP_03}      --style-scope <SCOPE>\n`;
+/** ssml 0.4: one style for the whole line, at plan level; a segment may opt out with "none". */
+const PLAN_04 = { version: 1, style: "relieved", degree: 1.2, segments: [{ text: "It works!", pitch: 4, pause_ms: 250 }, { text: "Now the docs.", emphasis: [{ text: "docs", level: "moderate" }] }], meta: { style_scope: "text" } };
 const HELP_02 = "Usage: ssml [OPTIONS] [TEXT]\n      --style <STYLE>\n      --print-style\n";
 
 /** A fake `ssml`: `answer(args, stdin)` gives { code, stdout, stderr } (or throws, or never answers). */
@@ -319,4 +322,43 @@ process.stdout.write(${JSON.stringify(FRAGMENT)} + "\\n");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("ssml 0.4: a line-wide style at plan level counts for every segment; --style-scope only where ssml takes it", async () => {
+  assert.deepEqual(summarizePlan(PLAN_04), { segments: 2, styles: ["relieved"], pauses: 1, emphasis: 1, prosody: 1 });
+  const optOut = { ...PLAN_04, segments: [PLAN_04.segments[0], { ...PLAN_04.segments[1], style: "none" }, { text: "Oh no!", style: "sad", degree: 1.6 }] };
+  assert.deepEqual(summarizePlan(optOut).styles, ["relieved", "sad"]);
+
+  const clock = Date.parse("2026-12-07T00:50:00Z");
+  const history = (plan) => {
+    const auto = createStyleAutoResolver({ settings: resolveStyleAutoSettings({}, {}), getRegistry: () => oneStyle(), now: () => clock, tagger: createRichTagger({ spawnImpl: fakeSsml(ssml03({ tag: () => ({ stdout: JSON.stringify(plan) }) })).spawnImpl, now: () => clock }) });
+    return auto.resolve("It works! Now the docs.", MAI, { rich: true }).then(() => formatStyleHistory(auto.history(), { clock: (at) => new Date(at).toISOString().slice(11, 19) }));
+  };
+  assert.equal(await history(PLAN_04), [
+    "style=auto, the last line (newest last):",
+    "00:50:00 rich, 2 segments, relieved 1.2 throughout · 0 ms",
+    "   1. pitch +4% · pause 250 ms: \"It works!\"",
+    "   2. stress \"docs\": \"Now the docs.\"",
+  ].join("\n"));
+  assert.equal((await history(optOut)).split("\n").slice(2).join("\n"), [
+    "   1. relieved 1.2 · pitch +4% · pause 250 ms: \"It works!\"",
+    "   2. plain · stress \"docs\": \"Now the docs.\"",
+    "   3. sad 1.6: \"Oh no!\"",
+  ].join("\n"));
+  const flat = { ...PLAN_04, style: undefined, degree: undefined, segments: [{ text: "Plain." }] };
+  assert.match(await history(flat), /rich, 1 segment, no style · 0 ms\n {3}1\. as the line: "Plain\."/);
+
+  // --style-scope: settings or PI_TTS_STYLE_SCOPE; passed only to an ssml whose help lists it.
+  assert.equal(resolveStyleAutoSettings({ styleScope: "Sentence" }, {}).styleScope, "sentence");
+  assert.equal(resolveStyleAutoSettings({ styleScope: "paragraph" }, { PI_TTS_STYLE_SCOPE: "text" }).styleScope, "text");
+  assert.equal(Object.hasOwn(resolveStyleAutoSettings({ styleScope: "word" }, {}), "styleScope"), false);
+  const tagArgs = async (help, styleScope) => {
+    const fake = fakeSsml(async (args) => (args.includes("--help") ? { stdout: help } : ssml03()(args)));
+    await createRichTagger({ spawnImpl: fake.spawnImpl, styleScope }).tag("Hi there.", MAI);
+    return fake.calls.find((call) => call.args.includes("--tag")).args;
+  };
+  const scoped = await tagArgs(HELP_04, "sentence");
+  assert.deepEqual(scoped.slice(scoped.indexOf("--tag"), scoped.indexOf("--tag") + 3), ["--tag", "--style-scope", "sentence"]);
+  assert.equal((await tagArgs(HELP_03, "sentence")).includes("--style-scope"), false, "ssml 0.3 would refuse it");
+  assert.equal((await tagArgs(HELP_04, undefined)).includes("--style-scope"), false, "unset: ssml's own default");
 });
