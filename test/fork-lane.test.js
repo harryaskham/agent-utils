@@ -346,7 +346,9 @@ function memoryState() {
 function commandCtx(cwd) {
   const writes = [];
   const notices = [];
+  const kept = [];
   const ctx = {
+    keep: (value) => kept.push(value),
     sessionId: "s",
     conversationId: 1,
     context: {},
@@ -357,7 +359,7 @@ function commandCtx(cwd) {
     notify: (text) => notices.push(text),
     harness: { conversation: async () => ({ submit: async (draft) => (writes.push(draft), { status: async () => ({ status: "done" }) }) }) },
   };
-  return { ctx, writes, notices };
+  return { ctx, writes, notices, kept };
 }
 
 async function gitRepo(t) {
@@ -432,6 +434,7 @@ test("/git fork: a session in this directory with a lane; /git lane apply in it,
   const fork = commandCtx(root);
   const lane = { mode: "qa", focus: "harbour-qs", from: { title: "investigation", cwd: root }, cwd: root, shared: true, restricted: true, at: 3 };
   await git.run(`lane apply ${JSON.stringify(lane)}`, fork.ctx);
+  assert.deepEqual(fork.kept, [false], "a lane record is not kept as a chat entry (pi-daemon #598)");
   assert.equal(fork.writes.length, 1);
   assert.equal(fork.writes[0].entry.model[0].content[0].text, forkRoleNote(lane));
   assert.deepEqual(fork.writes[0].entry.data.piGit.lane, lane);

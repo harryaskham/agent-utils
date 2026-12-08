@@ -576,7 +576,9 @@ export function createGitCommands(refresher, { run = runGit, root, tmp, peerFor 
         // `--rebase[=BASE]` (bd-658ee5): the fork's branch on freshly fetched BASE.
         // `/git lane apply LANE`: a fork's lane, sent by the command that made it (bd-fd98a3).
         const applying = /^lane\s+apply\s+(\{[\s\S]*\})\s*$/.exec(String(args ?? "").trim());
-        if (applying) return applyLane(ctx, applying[1]);
+        // A fork's lane record, sent by the command that made the fork: not kept as a chat entry
+        // (pi-daemon #598, bd-b132bf; older hosts lack keep).
+        if (applying) { ctx.keep?.(false); return applyLane(ctx, applying[1]); }
         // Words split at whitespace outside quotes (`focus="a b"` is one).
         let words = splitWords(args);
         // `focus=TEXT` and `mode=work|qa` (bd-fd98a3): the fork's lane.

@@ -99,9 +99,12 @@ function durable(sessionId) {
 
 function commandContext(store, sessionId, name) {
   const notices = [];
+  const kept = [];
   return {
     notices,
+    kept,
     ctx: {
+      keep: (value) => kept.push(value),
       sessionId,
       getSessionName: async () => name,
       conversationId: `${sessionId}-c1`,
@@ -250,9 +253,12 @@ test("/call holds a call per session, each recording its own device= and server=
 test("/call talk is push-to-talk from any client: the microphone opens, then what was said is sent; cancel drops it", async () => {
   const voice = setup();
   const store = durable("s");
-  const { ctx, notices } = commandContext(store, "s");
+  const { ctx, notices, kept } = commandContext(store, "s");
 
+  await voice.commands.call.run("status", ctx);
+  assert.deepEqual(kept, [], "a typed status stays a chat entry (pi-daemon #598)");
   await voice.commands.call.run("talk", ctx);
+  assert.deepEqual(kept, [false], "a press is not kept as a chat entry (pi-daemon #598)");
   assert.equal(notices.at(-1), "🎙 talking: /call talk again to send");
   assert.equal(store.doc().call.mode, "ptt");
   const ended = voice.run(store);

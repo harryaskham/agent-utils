@@ -66,6 +66,7 @@ function fakeHost({ store = durableStore(), env = baseEnv(), speech, choices, wi
   const spoken = speech || [];
   const choiceLog = choices || [];
   const notifications = [];
+  const kept = [];
   const audio = createDurableAgentAudio({
     env,
     persistedSettings: {},
@@ -89,12 +90,13 @@ function fakeHost({ store = durableStore(), env = baseEnv(), speech, choices, wi
     spoken,
     choiceLog,
     notifications,
+    kept,
     async command(sessionId, line) {
       const [, name, args = ""] = /^\/(\S+)\s*(.*)$/s.exec(line);
       const command = audio.commands[name];
       assert.ok(command, `no /${name} command`);
       assert.equal(typeof command.description, "string");
-      return command.run(args, { ...ctx(sessionId), notify: (text) => notifications.push({ sessionId, text }) });
+      return command.run(args, { ...ctx(sessionId), keep: (value) => kept.push({ sessionId, line, value }), notify: (text) => notifications.push({ sessionId, text }) });
     },
     ctx,
     async emit(sessionId, event) {
@@ -374,6 +376,7 @@ test("/tts and /narrate write through the current store after the session's stor
   const host = fakeHost({ store });
   await host.command("s1", "/tts status");
   assert.match(host.notifications.at(-1).text, /^tts:off/);
+  assert.deepEqual(host.kept, [], "a typed /tts stays a chat entry (pi-daemon #598)");
 
   store.close("s1");
   await host.command("s1", "/tts on");
@@ -804,6 +807,7 @@ test("narration and spoken choices play on sinks of their own: the session's, el
 
     // A client's overlay (pi-client /ptt sink=…), then a live call over it.
     await host.command(session, "/tts overlay sink=vsink_ptt pan=0.2");
+    assert.deepEqual(host.kept.at(-1), { sessionId: session, line: "/tts overlay sink=vsink_ptt pan=0.2", value: false }, "not kept as a chat entry (pi-daemon #598)");
     assert.equal(host.notifications.at(-1).text, "overlay:sink:vsink_ptt · pan:0.20 · tts:on (until /tts overlay off)");
     assert.equal((await narrate("t5")).overrides.device, "vsink_ptt");
     setCallOutput(session, { sink: "vsink_agent_call", tts: true });

@@ -737,15 +737,20 @@ export function createVoiceCommands({ task, now = () => Date.now() } = {}) {
           return;
         }
         case "talk":
+          // A push-to-talk press (pi-client sends one each press), not something to keep in the
+          // chat: the spoken message is the entry (pi-daemon #598, bd-b132bf; older hosts lack keep).
+          ctx.keep?.(false);
           ctx.notify(await talk(ctx, kind, overlay));
           return;
         case "aliases":
           ctx.notify(aliasesText());
           return;
         case "send":
+          ctx.keep?.(false);
           ctx.notify((await ops.update(commit, (call) => Object.assign(call, { talking: false, discard: false }))) ? "sent" : `${surface}: nothing live`);
           return;
         case "cancel":
+          ctx.keep?.(false);
           if (!live) { ctx.notify(`${surface}: nothing live`); return; }
           await ops.update(commit, (call) => Object.assign(call, { talking: false, discard: call.talking === true, partial: null }));
           ctx.notify("cancelled: nothing sent");

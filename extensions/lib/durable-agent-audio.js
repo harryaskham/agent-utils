@@ -825,6 +825,8 @@ export function createDurableAgentAudio({
       if (/^overlay(?:\s|$)/.test(simple)) {
         // A client's speech output while its own voice input runs (pi-client's local /stt and
         // /ptt with sink=, pan= or an alias): `/tts overlay sink=… pan=… tts=on|off`, `/tts overlay off`.
+        // Sent by pi-client at each start and stop: not kept as a chat entry (pi-daemon #598).
+        ctx.keep?.(false);
         const parsed = parseEnvStyleArgs(raw.replace(/^overlay\s*/i, ""));
         const verb = String(parsed.positionals[0] ?? "").toLowerCase();
         if (parsed.positionals.length > 1 || (verb && verb !== "off")) throw new Error("Usage: /tts overlay sink=NAME pan=-1..1 tts=on|off, or /tts overlay off");
