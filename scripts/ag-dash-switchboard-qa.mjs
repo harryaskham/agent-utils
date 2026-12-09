@@ -40,7 +40,7 @@ try{
   const ssh=path.join(root,'ssh');await writeFile(ssh,"#!/bin/sh\necho 'Connection refused' >&2\nexit 255\n",{mode:0o700});
   const settings=path.join(root,'pi-settings.json');
   await writeFile(settings,JSON.stringify({client:{tokenFile:token,hosts:fixture.switchboard},
-    agentUtils:{tts:{enabled:{$boolCommand:'true'},server:SERVER,device:'vsink_tts'},narrate:{sink:'vsink_narrate'},choice:{sink:'vsink_tts'},voice:{aliases:{bt:'source=source.bt sink=vsink_call pan=0',phone:'source=source.phone sink=vsink_call'}}}}));
+    agentUtils:{tts:{enabled:{$boolCommand:'true'},server:SERVER,device:'vsink_tts',voices:['en-GB-SoniaNeural','en-US-AvaNeural','en-AU-NatashaNeural'],speed:1.2},narrate:{sink:'vsink_narrate',reasoningSummaries:true},choice:{sink:'vsink_tts'},voice:{aliases:{bt:'source=source.bt sink=vsink_call pan=0',phone:'source=source.phone sink=vsink_call'}}}}));
   const config=path.join(root,'config.json');
   await writeFile(config,JSON.stringify({hosts:fixture.switchboard.map(n=>({name:n.name,address:'fixture-offline'})),ssh_command:ssh,paratenic:{enabled:false},pi_daemon:{settings,bridge:false},switchboard:{pactl},
     paths:{tts_mute:path.join(root,'mute.json'),image_dir:path.join(root,'images'),tts_feed:path.join(root,'speech.jsonl')}}));
@@ -56,14 +56,17 @@ try{
 
   browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM?{executablePath:process.env.PLAYWRIGHT_CHROMIUM}:{})});
   const context=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'UTC',colorScheme:'dark'}),page=await context.newPage();
-  const pageErrors=[],sent=[];page.on('pageerror',error=>pageErrors.push(error.message));
+  const pageErrors=[],sent=[],bodies=[];page.on('pageerror',error=>pageErrors.push(error.message));
   page.on('console',m=>{if(m.type()==='error')pageErrors.push(m.text())});
   // Every command, before it leaves the browser: only the fixture's agents.
   await page.route('**/api/switchboard/**',async route=>{
     const request=route.request();if(request.method()!=='POST')return route.continue();
     const body=JSON.parse(request.postData()||'{}');
     for(const key of body.agents||[])assert.ok(fixtureHosts.has(key.split('/')[0]),'a command for an agent outside the fixture: '+key);
-    sent.push(`${new URL(request.url()).pathname.split('/').pop()} ${body.command||''} ${body.args||''} → ${(body.agents||[]).length}${body.exclusive?' exclusive':''}`.replace(/\s+/g,' '));
+    // A speech change is recorded by its settings' names: never what a prefix says.
+    const settings=['tts','narrate'].flatMap(g=>Object.keys(body[g]||{}).map(k=>g+'.'+k)).join(' ');
+    sent.push(`${new URL(request.url()).pathname.split('/').pop()} ${body.command||''} ${body.args||''} ${settings} → ${(body.agents||[]).length}${body.exclusive?' exclusive':''}`.replace(/\s+/g,' '));
+    bodies.push(body);
     return route.continue();
   });
   await page.goto(ready.url+'#switchboard');
@@ -198,6 +201,80 @@ try{
   board=await read();assert.equal(sink(of(board,'notes').narrate),'off','undone: the silent are silent again');
   await page.locator('#sb-clear').click();
 
+  // Speech: how the selection sounds. A row says what is the session's own.
+  assert.equal(await row('gallery').locator('.sp').textContent(),'Sonia · narrate both');
+  assert.equal(await row('ideas').locator('.sp').textContent(),'Ava · prefix · choices off');
+  assert.equal(await row('planner').locator('.sp').count(),0,'nothing of its own: nothing said');
+  const panel=page.locator('#sb-speech'),field=(group,label)=>panel.locator(`.${group} .sf`,{has:page.locator('.label',{hasText:new RegExp('^'+label)})});
+  const apply=panel.locator('.se-apply .primary');
+  // One that speaks and one whose /tts is off: the silent one stays silent.
+  await row('ideas').locator('.nm').click();
+  await row('web-client').locator('.nm').click({modifiers:['Control']});
+  assert.equal(sink(of(await read(),'web-client').tts),'off');
+  await page.locator('#sb-do-speech').click();
+  assert.equal(await panel.isVisible(),true);
+  assert.equal(await field('tts','Voice').locator('.label span').textContent(),'mixed');
+  assert.equal(await field('tts','Questions').locator('.label span').textContent(),'mixed');
+  assert.equal(await field('tts','Speed').locator('.label span').textContent(),'1.2','the fleet\'s own, where neither chose');
+  assert.equal(await field('nar','Tool batches').locator('.label span').textContent(),'before');
+  assert.equal(await apply.isDisabled(),true,'nothing to apply yet');
+  assert.equal(await field('tts','Suffix').locator('.line button').isHidden(),true,'no suffix to drop');
+  assert.equal(await field('tts','Prefix').locator('.line button').isVisible(),true);
+  // What cannot be sent is marked, and holds Apply back.
+  await field('tts','Voice').locator('input').fill('$HOME');
+  assert.equal(await field('tts','Voice').locator('input.bad').count(),1);
+  assert.equal(await apply.isDisabled(),true);
+  await field('tts','Voice').locator('input').fill('en-AU-NatashaNeural');
+  await field('tts','Speed').locator('input').fill('1.2');
+  await field('tts','Style').locator('input').fill('auto');
+  await field('tts','Prefix').locator('input').fill('Build agent: ');
+  await field('tts','Questions').locator('button',{hasText:'Spoken'}).click();
+  await field('nar','Tool batches').locator('button',{hasText:'after'}).click();
+  await field('nar','Reasoning summaries').locator('button',{hasText:'Off'}).click();
+  assert.equal(await apply.textContent(),'Apply to 2 agents');
+  assert.equal(await panel.locator('.what').textContent(),'voice · speed · style · prefix · choices · narrate phases · narrate reasoning summaries');
+  await sleep(300);await page.screenshot({path:path.join(out,'switchboard-speech.png')});
+  await apply.click();await settle();
+  assert.equal(await panel.isHidden(),true);
+  assert.match(await note(),/^Speech · \d+ sent$/);
+  assert.deepEqual(bodies.at(-1),{agents:[of(board,'ideas').key,of(board,'web-client').key],
+    tts:{voice:'en-AU-NatashaNeural',speed:1.2,style:'auto',prefix:'Build agent: ',choices:true},narrate:{phases:'after',reasoning_summaries:false}});
+  board=await read();
+  for(const title of['ideas','web-client']){
+    assert.deepEqual(of(board,title).speech,{tts:{voice:'en-AU-NatashaNeural',speed:1.2,style:'auto',prefix:'Build agent: ',choices:true},narrate:{phases:'after',reasoning_summaries:false}},title);
+    assert.equal(await row(title).locator('.sp').textContent(),'Natasha · auto · prefix · narrate after no summaries','1.2 is the fleet\'s speed: not said');
+  }
+  assert.equal(sink(of(board,'ideas').tts),'vsink_focus','it still speaks where it spoke');
+  assert.equal(sink(of(board,'web-client').tts),'off','the silent one is silent still');
+  assert.equal(of(board,'web-client').narrate.on,true);
+  // The prefix again, dropped for both; Escape closes without sending.
+  await page.locator('#sb-do-speech').click();
+  assert.equal(await field('tts','Voice').locator('.label span').textContent(),'Natasha');
+  assert.equal(await field('tts','Prefix').locator('.label span').textContent(),'Build agent: ');
+  await field('tts','Prefix').locator('.line button').click();
+  assert.equal(await field('tts','Prefix').locator('input').getAttribute('placeholder'),'None');
+  await apply.click();await settle();
+  assert.deepEqual(bodies.at(-1).tts,{prefix:''});
+  assert.equal(of(await read(),'ideas').speech.tts.prefix,undefined);
+  await page.locator('#sb-do-speech').click();
+  await field('tts','Speed').locator('input').fill('2');
+  const closedAt=sent.length;
+  await page.keyboard.press('Escape');
+  assert.equal(await panel.isHidden(),true);assert.equal(sent.length,closedAt,'a closed panel sent something');
+  assert.deepEqual(await chosen(),['ideas','web-client'],'the selection stands');
+  // More than eight agents: Apply is pressed twice.
+  await page.keyboard.press('Control+a');
+  await page.locator('#sb-do-speech').click();
+  await field('nar','Tool batches').locator('button',{hasText:'before'}).click();
+  await apply.click();
+  assert.equal(await apply.textContent(),'Confirm: 15 agents');assert.equal(sent.length,closedAt,'nothing is sent on the first press');
+  await apply.click();await settle();
+  assert.equal(sent.at(-1),'set narrate.phases → 15');
+  board=await read();
+  assert.ok(board.agents.every(a=>a.speech.narrate.phases==='before'),'everyone narrates before');
+  assert.equal(sink(of(board,'notes').narrate),'off','and whoever did not narrate does not');
+  await page.locator('#sb-clear').click();
+
   // Probe: assumed routes become the sessions' own word. Repin renumbers.
   const assumed=(await read()).agents.filter(a=>a.tts.basis==='assumed'||a.narrate.basis==='assumed').length;
   assert.ok(assumed>0&&assumed<=8);
@@ -219,6 +296,14 @@ try{
     assert.ok(await page.locator('#sb-sinks .sbp').first().isVisible());
     await page.screenshot({path:path.join(out,`switchboard-light-${w}x${h}.png`)});
   }
+  // The speech panel on a phone: a sheet over the board, every control a finger wide.
+  await page.setViewportSize({width:390,height:844});await sleep(200);
+  await row('gallery').locator('.nm').click();
+  await page.locator('#sb-do-speech').click();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'the panel overflows a phone');
+  for(const box of await panel.locator('input,button').evaluateAll(nodes=>nodes.filter(n=>n.offsetParent).map(n=>n.getBoundingClientRect().height)))assert.ok(box>=34,'a control '+box+'px high');
+  await page.screenshot({path:path.join(out,'switchboard-speech-390x844.png')});
+  await page.keyboard.press('Escape');await page.locator('#sb-clear').click();
   // Tabs: leaving the tab closes its stream; the dash then stops reading.
   await page.setViewportSize({width:1440,height:900});
   await page.locator('#tab-health').click();
@@ -229,7 +314,7 @@ try{
   server.kill('SIGTERM');let timer;
   try{await Promise.race([exit,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('dash shutdown timed out')),6000)})])}finally{clearTimeout(timer)}
   await writeFile(path.join(out,'receipt.json'),JSON.stringify({ok:true,source:'isolated ag + fake pi-daemons + Chromium',commands:sent,pageErrors,cleanExit:server.exitCode===0,
-    states:['dark','light','390x844','1440x420','hover','selection','filter','cable','routed','undo','jack','off','sink-to-agent','menus','microphone','exclusive','mute','held','probe','repin']},null,2));
+    states:['dark','light','390x844','1440x420','hover','selection','filter','cable','routed','undo','jack','off','sink-to-agent','menus','microphone','exclusive','mute','held','speech','speech-390x844','probe','repin']},null,2));
   console.log(JSON.stringify({ok:true,evidence:out,commands:sent.length}));
 }catch(error){
   console.error(error);process.exitCode=1;

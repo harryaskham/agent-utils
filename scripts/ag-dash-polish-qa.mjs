@@ -224,7 +224,7 @@ try{
   await phone.goto(dash.ready.url);await phone.locator('.ritem').first().waitFor();
   await check('phone: views at the bottom edge, all in reach',async()=>{
     const bar=await phone.evaluate(()=>({top:document.getElementById('tabs').getBoundingClientRect().top,tabs:[...document.querySelectorAll('.tab')].filter(t=>!t.hidden).map(t=>{const r=t.getBoundingClientRect();return[Math.round(r.left),Math.round(r.right),Math.round(r.width)]})}));
-    assert.ok(bar.top>844-70,'the views sit at the bottom');assert.equal(bar.tabs.length,8);
+    assert.ok(bar.top>844-70,'the views sit at the bottom');assert.equal(bar.tabs.length,9);
     for(const[left,right,width]of bar.tabs){assert.ok(left>=0&&right<=390,'a view is off screen');assert.ok(width>=38,'a view is too small to press')}
     await fits(phone,'choices');await shot(phone,'choices-dark-390x844');
     // Nothing chosen yet: the page follows the system's scheme.
@@ -243,8 +243,8 @@ try{
     assert.equal(await phone.locator('#detail').isVisible(),false);
   });
   await check('phone: every view fits',async()=>{
-    for(const tab of['health','loops','tts','switchboard','audio','canvases']){
-      await phone.locator('#tab-'+tab).tap();await sleep(tab==='switchboard'||tab==='canvases'?1500:700);
+    for(const tab of['health','sessions','loops','tts','switchboard','audio','canvases']){
+      await phone.locator('#tab-'+tab).tap();await sleep(tab==='switchboard'||tab==='canvases'||tab==='sessions'?1500:700);
       await fits(phone,tab);await shot(phone,`${tab}-dark-390x844`);
       for(const f of phone.frames().slice(1))assert.ok(await f.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),tab+' frame scrolls sideways');
     }

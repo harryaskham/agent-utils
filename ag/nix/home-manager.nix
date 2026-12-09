@@ -51,7 +51,8 @@ let
   ++ lib.optional (!cfg.audio) "--no-audio"
   ++ lib.optional (!cfg.tts) "--no-tts"
   ++ lib.optional (!cfg.canvases) "--no-canvases"
-  ++ lib.optional (!cfg.switchboard) "--no-switchboard";
+  ++ lib.optional (!cfg.switchboard) "--no-switchboard"
+  ++ lib.optional (!cfg.sessions) "--no-sessions";
   # Use a store-owned launcher so systemd does not reinterpret %, $, quotes or
   # whitespace in user-specified arguments/environment. Never shell-eval config.
   launcher = pkgs.writeShellScript "ag-dash-start" ''
@@ -168,6 +169,11 @@ in
       type = lib.types.bool;
       default = true;
       description = "Serve the speech switchboard (the Switchboard tab): which pi-daemon sessions speak through which Pulse sinks and listen on which microphones, and /tts, /narrate and /call commands to change them, sent over each node's pi-daemon /chord. The fleet is read for it only while a browser shows the tab. Pulse is read with pactl (the package's own on Linux; switchboard.pactl in the ag config). False adds --no-switchboard.";
+    };
+    sessions = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Serve the sessions' settings (the Sessions tab): each pi-daemon session's model, thinking level, context, visual thoughts and Cacophony registration, with changes to them, messages for the selected agents, and stop, rename and archive, all sent over each node's pi-daemon /chord. The fleet is read for it only while a browser shows the tab. False adds --no-sessions; the Loops view then still stops loops and resumes goals.";
     };
     tts = lib.mkOption {
       type = lib.types.bool;

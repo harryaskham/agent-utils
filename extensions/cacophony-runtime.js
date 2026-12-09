@@ -10,7 +10,7 @@ import {
   ownCacophonyRuntimeSession,
   setCacophonyRuntimeIdentity,
 } from "./lib/cacophony-runtime.js";
-import { inferVisitingProject, registerInferringProject } from "./lib/cacophony-project.js";
+import { deregisterVisitor, inferVisitingProject, registerInferringProject } from "./lib/cacophony-project.js";
 
 export const CACO_VISITOR_ENTRY_TYPE = "agent-utils-cacophony-visitor";
 export const CACO_VISITOR_MESSAGE_TYPE = "agent-utils-cacophony-registration";
@@ -45,16 +45,28 @@ function execJson(execFileImpl, command, args, cwd) {
   });
 }
 
-function restoreVisitor(entries, project, sessionId, runtimeAgentId) {
-  let latest = null;
+/**
+ * What the session's receipts come to: the visitor to restore (`restored`), or that the
+ * operator deregistered it since (`deregistered`: nothing registers it but /caco-agent-register).
+ */
+function visitorReceipt(entries, project, sessionId, runtimeAgentId) {
+  let restored = null;
+  let deregistered = false;
   for (const entry of entries || []) {
     if (entry?.type !== "custom" || entry.customType !== CACO_VISITOR_ENTRY_TYPE) continue;
     const data = entry.data;
-    if (data?.status === "registered" && String(data.project || "").trim() &&
+    if (data?.sessionId !== sessionId) continue;
+    if (data.status === "deregistered") {
+      restored = null;
+      deregistered = true;
+    } else if (data.status === "registered" && String(data.project || "").trim() &&
         (!project || data.project === project) && String(data.agentId || "").trim() &&
-        data.sessionId === sessionId && (data.runtimeAgentId || "") === runtimeAgentId) latest = data;
+        (data.runtimeAgentId || "") === runtimeAgentId) {
+      restored = data;
+      deregistered = false;
+    }
   }
-  return latest;
+  return { restored, deregistered };
 }
 
 /** How long an automatic registration that failed waits before this session tries again. */
@@ -115,6 +127,13 @@ export function createCacophonyRuntimeExtension({ env = process.env, settings, s
       event.carry({ CACO_AGENT_ID: identity.agentId, CACO_PROJECT: identity.project });
     });
 
+    const receiptOf = (ctx, project, sessionId) => {
+      let entries = [];
+      try { entries = ctx.sessionManager?.getBranch?.() || []; } catch {}
+      return visitorReceipt(entries, project, sessionId, config.runtimeAgentId);
+    };
+    const deregisteredHere = (ctx) => receiptOf(ctx, config.project, cacophonySessionId(ctx)).deregistered;
+
     pi.registerCommand("caco-runtime", {
       description: "Show Agent Utils Cacophony identity/registration state.",
       handler: async (_args, ctx) => {
@@ -126,7 +145,9 @@ export function createCacophonyRuntimeExtension({ env = process.env, settings, s
             ? `${identity.visiting ? "visiting" : "managed"} ${identity.agentId} in ${identity.project} (${identity.source})`
             : registration
               ? "visiting registration in progress"
-              : `unregistered; auto-registration ${config.autoRegister ? `on (on the first run, in ${config.project || "the project this checkout's git remotes match"})` : "off"}; use /caco-agent-register`;
+              : deregisteredHere(ctx)
+                ? "deregistered; it stays unregistered until /caco-agent-register"
+                : `unregistered; auto-registration ${config.autoRegister ? `on (on the first run, in ${config.project || "the project this checkout's git remotes match"})` : "off"}; use /caco-agent-register`;
         ctx.ui?.notify?.(`caco-runtime: ${status}`, "info");
       },
     });
@@ -152,9 +173,7 @@ export function createCacophonyRuntimeExtension({ env = process.env, settings, s
         return;
       }
 
-      let entries = [];
-      try { entries = ctx.sessionManager?.getBranch?.() || []; } catch {}
-      const restored = restoreVisitor(entries, project, sessionId, config.runtimeAgentId);
+      const { restored, deregistered } = receiptOf(ctx, project, sessionId);
       if (restored) {
         setCacophonyRuntimeIdentity({ ...restored, source: "session", visiting: true }, sessionId, owner);
         if (manual) ctx.ui?.notify?.(`Restored visiting agent ${restored.agentId} in ${restored.project}.`, "info");
@@ -164,7 +183,8 @@ export function createCacophonyRuntimeExtension({ env = process.env, settings, s
       // Without a configured project, both infer the one the checkout's git remotes match
       // (registerInferringProject); automatically, a checkout matching none stays unregistered,
       // silently, and a failure waits AUTO_RETRY_MS before this session tries again.
-      if (!manual && !config.autoRegister) return;
+      // The operator deregistered this session: only /caco-agent-register registers it again.
+      if (!manual && (!config.autoRegister || deregistered)) return;
       const failureKey = `${sessionId}\0${ctx.cwd ?? ""}`;
       if (!manual) {
         const failed = autoFailed.get(failureKey);
@@ -238,6 +258,43 @@ export function createCacophonyRuntimeExtension({ env = process.env, settings, s
           return;
         }
         await ensureRegistration(ctx, { manual: true, project: match?.[1] });
+      },
+    });
+
+    // The operator's command only: no tool removes a registration.
+    pi.registerCommand("caco-agent-deregister", {
+      description: "Remove this session's Cacophony visiting registration; it then stays unregistered until /caco-agent-register.",
+      handler: async (args, ctx) => {
+        const say = (text, level = "info") => { try { ctx.ui?.notify?.(text, level); } catch {} };
+        if (String(args || "").trim()) return say("Usage: /caco-agent-deregister", "warning");
+        const owner = activate(ctx);
+        if (config.disabled || isPiCacoDisabled(env)) return say("Cacophony integration disabled by DISABLE_PI_CACO; there is no registration to remove.", "warning");
+        // A registration in flight finishes first: its visitor is then removed.
+        if (registration?.promise) await registration.promise.catch(() => null);
+        const sessionId = owner.sessionId;
+        if (!sessionId) return say("Cacophony deregistration requires the current Pi sessionManager.getSessionId().", "warning");
+        const identity = getCacophonyRuntimeIdentity(env, ctx);
+        // A managed agent (or an operator-set identity) is Cacophony's own to stop.
+        if (identity.agentId && !identity.visiting) return say("This session is a managed Cacophony agent: it is not deregistered here.", "warning");
+        const mark = (visitor = {}) => pi.appendEntry?.(CACO_VISITOR_ENTRY_TYPE, { version: 2, status: "deregistered", ...visitor, sessionId, runtimeAgentId: config.runtimeAgentId, deregisteredAt: now() });
+        if (!identity.agentId) {
+          if (receiptOf(ctx, config.project, sessionId).deregistered) return say("Not registered, and it stays so until /caco-agent-register.");
+          mark();
+          return say("Not registered; it now stays so (no automatic registration) until /caco-agent-register.");
+        }
+        let known;
+        try {
+          known = await deregisterVisitor({ run: (argv) => execJson(execFileImpl, config.command, argv, ctx.cwd), agentId: identity.agentId });
+        } catch (error) {
+          return say(`Cacophony deregistration failed: ${error?.message || String(error)}`, "warning");
+        }
+        if (active !== owner || !owner.isCurrent()) return;
+        mark({ agentId: identity.agentId, project: identity.project });
+        clearCacophonyRuntimeIdentity(sessionId, owner);
+        // The session's custody stays with this runtime, for a later /caco-agent-register.
+        owner.isCurrent = ownCacophonyRuntimeSession(sessionId, owner);
+        try { pi.events?.emit?.("agent-utils:cacophony-identity", { agentId: "", project: "", sessionId, visiting: false, deregistered: true }); } catch {}
+        say(`Deregistered ${identity.agentId} from ${identity.project}${known ? "" : " (Cacophony no longer knew it)"}; this session stays unregistered until /caco-agent-register.`);
       },
     });
 

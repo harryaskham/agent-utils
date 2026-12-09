@@ -7,7 +7,10 @@ use crate::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 use tokio_tungstenite::tungstenite::{
     Message, client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig,
 };
@@ -172,6 +175,57 @@ impl Chord {
                     .remove(&id)
                     .unwrap_or_else(|| Err(Error::Transport("no reply".into())))
             })
+            .collect())
+    }
+
+    /// The slash commands a session lists, by name (`session.commands`).
+    pub async fn commands(&mut self, session: &str) -> Result<HashSet<String>> {
+        Ok(self.command_kinds(session).await?.into_keys().collect())
+    }
+
+    /// The slash commands a session lists, each with its kind: `builtin`
+    /// (pi-daemon's own), `extension` (a module's), `skill` or `prompt`.
+    pub async fn command_kinds(&mut self, session: &str) -> Result<HashMap<String, String>> {
+        let listed = self
+            .call("session.commands", json!({ "sessionId": session }))
+            .await?;
+        Ok(listed
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let name = item.get("name").and_then(Value::as_str)?;
+                let kind = item.get("kind").and_then(Value::as_str).unwrap_or_default();
+                Some((name.to_owned(), kind.to_owned()))
+            })
+            .collect())
+    }
+
+    /// Submit a module's slash command (`/name args`) and return what it
+    /// answered. pi-daemon takes text that is not a command there as a prompt
+    /// for the agent, so the caller first checks [`Chord::commands`]; a reply
+    /// that is not a command's is an error saying it went as a message.
+    pub async fn run_command(
+        &mut self,
+        session: &str,
+        text: &str,
+        request_id: &str,
+    ) -> Result<Vec<String>> {
+        let params = json!({ "sessionId": session, "requestId": request_id, "content": text });
+        let result = self.call("conversation.submit", params).await?;
+        if result.get("command").and_then(Value::as_str).is_none() {
+            return Err(Error::Transport(format!(
+                "{text} is not a command there: it was sent as a message"
+            )));
+        }
+        Ok(result
+            .get("notices")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|n| crate::terminal_text(n).chars().take(2000).collect())
             .collect())
     }
 

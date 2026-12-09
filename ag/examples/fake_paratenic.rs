@@ -2,6 +2,8 @@
 //! `cargo run --example fake_paratenic -- 3` prints one JSON line of URLs.
 //! A line `rename SESSION TITLE` on stdin renames a `--switchboard` session in
 //! its catalogue, as `/name` does.
+//! The `--switchboard` nodes' sessions also have models, thinking levels,
+//! context use, visual thoughts and loops, for the dash's Sessions tab.
 #[path = "../tests/support/fake_ahp.rs"]
 mod fake_ahp;
 
@@ -14,14 +16,116 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
+    // What each session runs on, and how much it holds: `(model, thinking,
+    // tokens, where it compacts)` by session id.
+    let runs: &[(&str, &str, &str, u64, u64)] = &[
+        ("chord-h1", "claude-fable-5.2", "xhigh", 412_300, 500_000),
+        ("chord-h2", "claude-opus-5.5", "high", 96_400, 500_000),
+        ("chord-h3", "gpt-6-luna", "medium", 31_800, 240_000),
+        ("vega-ctrl", "claude-opus-5.5", "high", 188_000, 500_000),
+        ("chord-d1", "claude-fable-5.2", "xhigh", 268_900, 500_000),
+        ("chord-d2", "claude-opus-5.5", "xhigh", 281_500, 300_000),
+        ("chord-d3", "gpt-6.1-terra", "low", 12_200, 360_000),
+        ("chord-d4", "claude-opus-5.5", "max", 344_700, 500_000),
+        ("chord-d5", "gpt-6.1-terra", "high", 152_000, 360_000),
+        ("chord-d6", "claude-fable-5.2", "xhigh", 77_300, 500_000),
+        ("chord-d7", "gpt-6-luna", "off", 4_100, 240_000),
+        ("lyra-health-0", "gpt-6.1-terra", "medium", 60_500, 360_000),
+        ("chord-m1", "claude-fable-5.2", "xhigh", 455_000, 500_000),
+        ("chord-m2", "claude-opus-5.5", "high", 0, 500_000),
+        ("chord-m3", "gpt-6-luna", "medium", 143_600, 240_000),
+    ];
     let row = |id: &str, title: &str, profile: &str, age_s: u64, working: bool| {
-        json!({"id": id, "name": null, "title": title, "profile": profile, "cwd": format!("/work/{title}"),
-               "activeAt": now - age_s * 1000, "liveWork": working, "isArchived": false})
+        let run = runs.iter().find(|run| run.0 == id);
+        // A Cacophony agent's checkout names its project.
+        let cwd = match profile {
+            "cacophony" => format!("/home/u/.cacophony/agents/fleet/{id}/checkout"),
+            _ => format!("/work/{title}"),
+        };
+        json!({"id": id, "name": null, "title": title, "profile": profile, "cwd": cwd,
+               "activeAt": now - age_s * 1000, "liveWork": working, "isArchived": false,
+               "model": run.map(|run| format!("github-copilot/{}", run.1)),
+               "thinkingLevel": run.map(|run| run.2)})
+    };
+    let models = || {
+        let model = |id: &str, name: &str, levels: &[&str], window: u64| json!({"provider": "github-copilot", "modelId": id, "name": name, "thinkingLevels": levels, "contextWindow": window});
+        vec![
+            model(
+                "claude-fable-5.2",
+                "Claude Fable 5.2",
+                &["off", "low", "medium", "high", "xhigh"],
+                1_000_000,
+            ),
+            model(
+                "claude-opus-5.5",
+                "Claude Opus 5.5",
+                &["off", "low", "medium", "high", "xhigh", "max"],
+                1_000_000,
+            ),
+            model(
+                "gpt-6.1-terra",
+                "GPT-6.1 Terra",
+                &["off", "minimal", "low", "medium", "high", "xhigh"],
+                400_000,
+            ),
+            model(
+                "gpt-6-luna",
+                "GPT-6 Luna",
+                &["off", "low", "medium", "high"],
+                272_000,
+            ),
+        ]
+    };
+    let usage = |ids: &[&str]| -> Vec<(String, serde_json::Value)> {
+        runs.iter()
+            .filter(|run| ids.contains(&run.0))
+            .map(|&(id, model, _, tokens, compact_at)| {
+                let window = if model.starts_with("claude") { 1_000_000 } else if model.ends_with("terra") { 400_000 } else { 272_000 };
+                let context = match tokens {
+                    0 => json!({"state": "compacted"}),
+                    tokens => json!({"state": "measured", "tokens": tokens, "contextWindow": window}),
+                };
+                (id.to_owned(), json!({"context": context, "compaction": {"compactAt": compact_at, "backgroundAt": compact_at * 4 / 5}}))
+            })
+            .collect()
+    };
+    let thoughts = |id: &str, choice: &str, style: Option<&str>| {
+        (
+            format!("{id} visual-thoughts"),
+            json!({"values": {"settings": {"choice": choice, "epoch": 1, "overrides": style.map(|s| json!({"style": s})).unwrap_or(json!({}))}}}),
+        )
     };
     let saved = |tts: bool, sink: Option<&str>, narrate: bool| {
         json!({"version": 1,
                "tts": {"enabled": tts, "speech": sink.map(|s| json!({"sink": s})).unwrap_or(json!({})), "routing": {"focus": false, "solo": false}},
                "narrate": {"enabled": narrate}})
+    };
+    // A session that chose how it sounds: its own voice and the like.
+    let voiced = |mut settings: serde_json::Value,
+                  voice: &str,
+                  tts: serde_json::Value,
+                  narrate: serde_json::Value| {
+        settings["tts"]["speech"]["voice"] = json!(voice);
+        for (part, own) in [("tts", tts), ("narrate", narrate)] {
+            for (key, value) in own.as_object().into_iter().flatten() {
+                settings[part][key.as_str()] = value.clone();
+            }
+        }
+        settings
+    };
+    // What a session is to Cacophony: a visitor it registered as, or one the
+    // operator deregistered. (The `cacophony` profile's are managed agents.)
+    let visitor = |id: &str, agent: &str, project: &str| {
+        (
+            format!("{id} cacophony"),
+            json!({"values": {"identity": {"agentId": format!("visiting-{agent}"), "project": project, "sessionId": id, "ahpHost": "pi-daemon", "registeredAt": now - 86_400_000, "guidance": ""}}}),
+        )
+    };
+    let left = |id: &str| {
+        (
+            format!("{id} cacophony"),
+            json!({"values": {"deregistered": {"at": now - 3_600_000}}}),
+        )
     };
     let nodes: Vec<(&str, fake_ahp::Fake)> = vec![
         (
@@ -33,7 +137,23 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                     row("chord-h3", "notes", "personal", 300, false),
                     row("vega-ctrl", "vega-ctrl", "cacophony", 90, true),
                 ],
-                speech: vec![("chord-h1".into(), saved(true, None, true))],
+                speech: vec![(
+                    "chord-h1".into(),
+                    voiced(
+                        saved(true, None, true),
+                        "en-GB-SoniaNeural",
+                        json!({}),
+                        json!({"phases": "both"}),
+                    ),
+                )],
+                models: models(),
+                usage: usage(&["chord-h1", "chord-h2", "chord-h3", "vega-ctrl"]),
+                states: vec![
+                    thoughts("chord-h1", "on", Some("ink and wash on warm paper")),
+                    thoughts("chord-h3", "off", None),
+                    visitor("chord-h1", "7c1e52d09ab4", "gallery"),
+                    visitor("chord-h2", "03fa91b6c2de", "planning"),
+                ],
                 // One node's Durable session asks; the others' question is answered.
                 answered: vec!["12".into()],
                 loops_docs: vec![
@@ -71,6 +191,30 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                     ("chord-d2".into(), saved(false, None, true)),
                     ("lyra-health-0".into(), saved(false, None, false)),
                 ],
+                models: models(),
+                usage: usage(&[
+                    "chord-d1",
+                    "chord-d2",
+                    "chord-d3",
+                    "chord-d4",
+                    "chord-d5",
+                    "chord-d6",
+                    "chord-d7",
+                    "lyra-health-0",
+                ]),
+                states: vec![
+                    thoughts("chord-d1", "on", None),
+                    thoughts("chord-d5", "on", Some("blueprint lines")),
+                    (
+                        "chord-d2 context-limit".into(),
+                        json!({"values": {"limit": 300_000}}),
+                    ),
+                    visitor("chord-d1", "b81d0e44a9c3", "render"),
+                    visitor("chord-d2", "5e2a7f10c6b8", "web"),
+                    left("chord-d3"),
+                    visitor("chord-d4", "d94c3a8e17f2", "review"),
+                    visitor("chord-d6", "1f6b0c9d3e75", "web"),
+                ],
                 answered: vec!["12".into()],
                 loops_docs: vec![
                     (
@@ -107,7 +251,28 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                     row("chord-m2", "cache", "personal", 200, false),
                     row("chord-m3", "scheduler", "personal", 1500, false),
                 ],
-                speech: vec![("chord-m1".into(), saved(true, Some("vsink_focus"), true))],
+                speech: vec![(
+                    "chord-m1".into(),
+                    voiced(
+                        saved(true, Some("vsink_focus"), true),
+                        "en-US-AvaNeural",
+                        json!({"prefix": "Ideas: ", "choices": false}),
+                        json!({}),
+                    ),
+                )],
+                models: models(),
+                usage: usage(&["chord-m1", "chord-m2", "chord-m3"]),
+                states: vec![
+                    visitor("chord-m1", "a40e8d5b29c1", "notes"),
+                    visitor("chord-m3", "62c9f1e0b7a4", "scheduler"),
+                ],
+                // A goal that ran out of nudges waits to be resumed.
+                loops_docs: vec![(
+                    "chord-m3".into(),
+                    json!({"last": 1, "loops": {
+                        "1": {"taskId": "1", "kind": "goal", "prompt": "the scheduler's queue drains within a minute under the replayed load", "nudges": 20, "maxNudges": 20, "startedAt": now - 7_200_000, "paused": "its nudge limit"},
+                    }}),
+                )],
                 ..Default::default()
             },
         ),

@@ -5,7 +5,9 @@
  * Gestures: click, cmd/ctrl-click, shift-click or drag down the agents to
  * select; drag on (or from a T, N or mic jack) to a sink, a microphone or an
  * Off target to route, reroute or cancel; click a jack to switch it. Every
- * change is the session's own command (/tts, /narrate, /call, /stt, /ptt). */
+ * change is the session's own command (/tts, /narrate, /call, /stt, /ptt).
+ * Speech (the selection's bar) sets how they sound: voice, speed, style,
+ * prefix and suffix, spoken questions, narration's phases. */
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id);
@@ -19,6 +21,8 @@ const CONFIRM_OVER=8;
 let data=null,source=null,visible=false,closed=false,busy=false,pendingData=null;
 let selected=new Set(),anchor=null,filter='',more={sink:false,source:false},exclusive=true;
 let hover=null,drag=null,frame=0,agentPoints=new Map(),noteTimer=0,undo=null,held=null;
+/** The speech panel while it is open: what is to change (a key absent: kept), and Apply pressed once. */
+let speech=null;
 
 // ---- data ----------------------------------------------------------------
 const live=()=>data?data.agents.filter(a=>!a.gone):[];
@@ -202,9 +206,39 @@ function agentRow(agent){
     if(c.mode==='ptt'){const t=el('button','','talk');t.dataset.verb='talk';t.setAttribute('aria-pressed',String(c.talking));t.title=c.talking?'Send':'Start recording';phase.append(t)}
     const m=el('button','',c.muted?'unmute':'mute');m.dataset.verb=c.muted?'unmute':'mute';m.setAttribute('aria-pressed',String(c.muted));phase.append(m);
   }
+  const own=speechSummary(agent.speech);
+  if(own.length){const sp=el('span','sp',own.join(' · '));sp.title=speechDetail(agent.speech);phase.prepend(sp)}
   row.append(jack(agent,'mic'),el('span','slot',String(agent.slot)),name,phase,jack(agent,'tts'),jack(agent,'narrate'));
   return row;
 }
+/** A voice by its given name: en-GB-SoniaNeural and en-US-Ava:DragonHDLatestNeural are Sonia and Ava. */
+const voiceLabel=voice=>{
+  const name=voice.split(':')[0],m=/^[A-Za-z]{2,3}-[A-Za-z]{2,4}-(.+)$/.exec(name);
+  return(m?m[1]:name).replace(/(MultilingualNeural|Neural|Multilingual)$/,'')||voice;
+};
+/** What agent-utils does where nothing is set, under the fleet's defaults (this machine's Pi settings). */
+const BUILTIN={tts:{choices:true},narrate:{phases:'before',reasoning_summaries:true}};
+const speechDefault=(group,key)=>data?.speech_defaults?.[group]?.[key]??BUILTIN[group][key];
+/** What is a session's own, in a few words. Its saved settings carry its node's defaults: what equals the fleet's is not said. */
+function speechSummary(sp){
+  if(!sp)return[];
+  const own=(group,key)=>{const value=sp[group]?.[key];return value===undefined||value===speechDefault(group,key)?undefined:value};
+  const part=group=>{
+    const out=[],voice=own(group,'voice'),speed=own(group,'speed'),style=own(group,'style');
+    if(voice)out.push(voiceLabel(voice));
+    if(group==='narrate'&&own(group,'phases'))out.push(own(group,'phases'));
+    if(speed)out.push(speed+'×');
+    if(style)out.push(style);
+    if(own(group,'prefix')||own(group,'suffix'))out.push(own(group,'prefix')?'prefix':'suffix');
+    return out;
+  };
+  const out=part('tts'),nar=part('narrate'),choices=own('tts','choices'),summaries=own('narrate','reasoning_summaries');
+  if(choices!==undefined)out.push('choices '+(choices?'on':'off'));
+  if(summaries!==undefined)nar.push(summaries?'summaries':'no summaries');
+  if(nar.length)out.push('narrate '+nar.join(' '));
+  return out;
+}
+const speechDetail=sp=>['tts','narrate'].flatMap(g=>Object.entries(sp[g]||{}).map(([k,v])=>`/${g} ${k.replace('_',' ')}: ${typeof v==='boolean'?(v?'on':'off'):v}`)).join('\n');
 function options(select,label,entries){
   select.replaceChildren(new Option(label,''),...entries.map(([text,value])=>new Option(text,value)));select.value='';
 }
@@ -230,6 +264,7 @@ function selection(){
   const n=selected.size,bar=$('sb-selection');
   bar.classList.toggle('idle',!n);
   for(const row of agentsEl.querySelectorAll('.sba'))row.setAttribute('aria-selected',String(selected.has(row.dataset.key)));
+  if(speech){if(n&&data)speechUpdate();else speechClose()}
   if(!n||!data)return;
   $('sb-count').textContent=`${n} selected`;
   // An open menu keeps its entries.
@@ -239,6 +274,143 @@ function selection(){
   options($('sb-do-narrate'),'Narrate…',[['on','on'],['off','off'],...sinks]);
   options($('sb-do-mic'),'Voice…',[...data.sources.filter(p=>p.pinned||more.source).map(p=>[`${$('sb-mode').value} ← ${aliasOf(p)||p.name}`,'source:'+p.id]),['hang up','hangup'],['mute','mute'],['unmute','unmute']]);
 }
+
+// ---- how the selection speaks ------------------------------------------------
+const speechEl=$('sb-speech');
+const NAME=/^[A-Za-z0-9._:()-]{1,120}$/;
+const CHECK={
+  name:v=>NAME.test(v),
+  speed:v=>/^\d*\.?\d+$/.test(v)&&+v>=.25&&+v<=4,
+  // A session would read $NAME from its own environment and say it aloud.
+  affix:v=>[...v].length<=120&&!/[\u0000-\u001f\u007f$]/.test(v),
+};
+/** What the selected agents have now for a setting: its text, 'mixed', or '' when it cannot be told.
+ * One that saved nothing follows the fleet's defaults; its voice is the pool's, which is not known here. */
+function speechNow(group,key){
+  const values=new Set(liveKeys([...selected]).map(k=>byKey(k).speech?.[group]?.[key]??(key==='voice'?undefined:speechDefault(group,key))));
+  if(values.size>1)return'mixed';
+  const[value]=values;
+  return value===undefined?'':typeof value==='boolean'?(value?'on':'off'):String(value);
+}
+function speechField(group,key,label){
+  const f=el('div','sf'),head=el('span','label',label),now=el('span');
+  head.append(now);f.append(head);f.dataset.group=group;f.dataset.key=key;f.now=now;
+  return f;
+}
+function speechInput(group,key,label,kind,placeholder,list){
+  const f=speechField(group,key,label),input=el('input');
+  input.type='text';input.placeholder=placeholder;input.setAttribute('aria-label',`${group==='tts'?'TTS':'Narrate'} ${label.toLowerCase()}`);
+  if(kind==='speed')input.inputMode='decimal';
+  if(list)input.setAttribute('list',list);
+  f.kind=kind;f.input=input;
+  input.oninput=()=>{
+    // A prefix's spaces are part of it; a name's are not.
+    const value=kind==='affix'?input.value:input.value.trim();
+    if(value)speech.edit[group][key]=value;else delete speech.edit[group][key];
+    speech.armed=false;speechUpdate();
+  };
+  if(kind!=='affix'){f.append(input);return f}
+  // None: only where one of them has something to drop.
+  const line=el('div','line'),none=el('button');
+  none.type='button';none.append(ag.icon('close'));none.title=`No ${label.toLowerCase()}`;none.setAttribute('aria-label',`No ${label.toLowerCase()}`);
+  none.onclick=()=>{
+    if(speech.edit[group][key]==='')delete speech.edit[group][key];else speech.edit[group][key]='';
+    input.value='';speech.armed=false;speechUpdate();
+  };
+  f.none=none;line.append(input,none);f.append(line);
+  return f;
+}
+function speechSeg(group,key,label,choices){
+  const f=speechField(group,key,label),seg=el('div','seg');
+  for(const[text,value]of choices){
+    const b=el('button','',text);b.type='button';b.dataset.value=String(value);
+    b.onclick=()=>{if(speech.edit[group][key]===value)delete speech.edit[group][key];else speech.edit[group][key]=value;speech.armed=false;speechUpdate()};
+    seg.append(b);
+  }
+  f.seg=seg;f.append(seg);
+  return f;
+}
+function speechOpen(){
+  if(!selected.size||!data)return;
+  speech={edit:{tts:{},narrate:{}},armed:false};
+  const seen=key=>[...new Set(data.agents.flatMap(a=>[a.speech?.tts?.[key],a.speech?.narrate?.[key]]).filter(Boolean))];
+  const list=(id,values)=>{const d=el('datalist');d.id=id;d.append(...[...new Set(values)].map(v=>new Option(v)));return d};
+  const column=(cls,title,fields)=>{const c=el('div',cls),h=el('h6');h.append(el('i'),title);c.append(h,...fields);return c};
+  const two=(a,b)=>{const d=el('div','two');d.append(a,b);return d};
+  const apply=el('div','se-apply'),line=el('div','line'),what=el('span','what'),go=el('button','primary'),cancel=el('button','ghost','Cancel');
+  go.type='submit';cancel.type='button';cancel.onclick=speechClose;line.append(what,go,cancel);apply.append(line);
+  speechEl.replaceChildren(
+    column('tts','TTS',[
+      speechInput('tts','voice','Voice','name','Voice name','sb-voices'),
+      two(speechInput('tts','speed','Speed','speed','1'),speechInput('tts','style','Style','name','auto','sb-styles')),
+      two(speechInput('tts','prefix','Prefix','affix','Said before'),speechInput('tts','suffix','Suffix','affix','Said after')),
+      speechSeg('tts','choices','Questions',[['Spoken',true],['Silent',false]]),
+    ]),
+    column('nar','Narrate',[
+      speechSeg('narrate','phases','Tool batches',[['before','before'],['after','after'],['both','both']]),
+      two(speechInput('narrate','speed','Speed','speed','as TTS'),speechInput('narrate','style','Style','name','as TTS','sb-styles')),
+      two(speechInput('narrate','prefix','Prefix','affix','Said before'),speechInput('narrate','suffix','Suffix','affix','Said after')),
+      speechSeg('narrate','reasoning_summaries','Reasoning summaries',[['Preferred',true],['Off',false]]),
+    ]),
+    apply,list('sb-voices',[...(data.voices||[]),...seen('voice')]),list('sb-styles',['auto','none',...seen('style')]));
+  speechEl.go=go;speechEl.what=what;
+  speechEl.hidden=false;$('sb-do-speech').setAttribute('aria-expanded','true');
+  speechUpdate();
+  // A keyboard for it; on a phone the sheet is read first.
+  if(matchMedia('(pointer:fine)').matches)speechEl.querySelector('input').focus({preventScroll:true});
+}
+function speechClose(){
+  if(!speech)return;
+  speech=null;speechEl.hidden=true;speechEl.replaceChildren();$('sb-do-speech').setAttribute('aria-expanded','false');
+}
+/** The change as the dash takes it; null while a field cannot be sent. */
+function speechChange(){
+  const out={tts:{},narrate:{}};let ok=true;
+  for(const f of speechEl.querySelectorAll('.sf')){
+    const{group,key}=f.dataset,value=speech.edit[group][key];
+    const bad=f.input&&value!==undefined&&value!==''&&!CHECK[f.kind](value);
+    f.input?.classList.toggle('bad',!!bad);
+    if(bad)ok=false;else if(value!==undefined)out[group][key]=f.kind==='speed'?+value:value;
+  }
+  return ok?out:null;
+}
+function speechUpdate(){
+  const keys=liveKeys([...selected]),n=keys.length;
+  for(const f of speechEl.querySelectorAll('.sf')){
+    const{group,key}=f.dataset,now=speechNow(group,key),value=speech.edit[group][key];
+    f.now.textContent=key==='voice'&&now&&now!=='mixed'?voiceLabel(now):now;f.now.title=now;
+    if(f.input){
+      f.input.classList.toggle('next',value!==undefined);
+      if(f.none){f.none.hidden=!now&&value!=='';f.none.setAttribute('aria-pressed',String(value===''));if(value==='')f.input.placeholder='None';else f.input.placeholder=key==='prefix'?'Said before':'Said after'}
+    }
+    for(const b of f.seg?.children||[]){
+      const mine=b.dataset.value;
+      b.setAttribute('aria-pressed',String(value!==undefined&&String(value)===mine));
+      b.classList.toggle('cur',value===undefined&&(mine===now||(mine==='true'&&now==='on')||(mine==='false'&&now==='off')));
+    }
+  }
+  const change=speechChange(),parts=change?[...Object.keys(change.tts),...Object.keys(change.narrate).map(k=>'narrate '+k.replace('_',' '))]:[];
+  speechEl.what.textContent=parts.join(' · ');
+  speechEl.go.disabled=busy||!n||!parts.length;
+  speechEl.go.textContent=speech.armed?`Confirm: ${n} agents`:`Apply to ${n===1?(byKey(keys[0])?.title||'1 agent'):n+' agents'}`;
+}
+speechEl.onsubmit=async e=>{
+  e.preventDefault();
+  const change=speech&&speechChange(),keys=liveKeys([...selected]);
+  if(!change||!keys.length||busy)return;
+  if(keys.length>CONFIRM_OVER&&!speech.armed){speech.armed=true;speechUpdate();return}
+  // What was refused stays in the panel, to correct and apply again.
+  busy=true;undo=null;board.setAttribute('aria-busy','true');note('Speech…');speechUpdate();
+  try{
+    const result=await post('/api/switchboard/set',{agents:keys,...change});
+    if(result.board)apply(result.board);
+    report('Speech',result);
+    if(!result.failed)speechClose();
+  }catch(error){note(error.message,'bad')}
+  finally{busy=false;board.removeAttribute('aria-busy');if(pendingData&&!drag)apply(pendingData);if(speech){speech.armed=false;speechUpdate()}}
+};
+speechEl.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();speechClose();$('sb-do-speech').focus()}});
+$('sb-do-speech').onclick=()=>speech?speechClose():speechOpen();
 
 // ---- wires ---------------------------------------------------------------
 /** Where each agent's jacks are, in the grid's own coordinates (they do not move on scroll). */
@@ -444,6 +616,7 @@ $('sb-do-mic').onchange=e=>chosen(e.target,'call');
 document.addEventListener('keydown',e=>{
   if(!visible||e.target.matches('input,textarea,select'))return;
   if(e.key==='Escape'){
+    if(speech){speechClose();return}
     if(held){unhold();return}
     if(drag){const d=drag;drag=null;board.classList.remove('dragging');try{board.releasePointerCapture(d.id)}catch{}for(const node of grid.querySelectorAll('.drop'))node.classList.remove('drop');finish()}
     else if(selected.size){selected.clear();anchor=null;selection();redraw()}

@@ -447,6 +447,25 @@ impl Default for SwitchboardConfig {
     }
 }
 
+/// The fleet's sessions and their runtime settings (`ag sessions`, the dash's
+/// Sessions tab): each pi-daemon session's model, thinking level, context and
+/// visual thoughts, and the changes to them, over each node's `/chord`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionsConfig {
+    pub enabled: bool,
+    /// Sessions active within this many minutes are listed (also: working now).
+    pub window_minutes: u64,
+}
+impl Default for SessionsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            window_minutes: 24 * 60,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -458,6 +477,7 @@ pub struct Config {
     pub dash: DashConfig,
     pub canvases: CanvasConfig,
     pub switchboard: SwitchboardConfig,
+    pub sessions: SessionsConfig,
     pub hosts: Vec<Host>,
     /// SSH executable (primarily useful for an isolated transport fixture).
     pub ssh_command: String,
@@ -478,6 +498,7 @@ impl Default for Config {
             dash: DashConfig::default(),
             canvases: CanvasConfig::default(),
             switchboard: SwitchboardConfig::default(),
+            sessions: SessionsConfig::default(),
             ssh_command: "ssh".into(),
             connect_timeout_seconds: 10,
             command_timeout_seconds: 20,
@@ -587,6 +608,9 @@ impl AppConfig for Config {
             return Err(invalid(
                 "switchboard: pactl is an executable (or empty), window_minutes 1–10080, server and sinks are Pulse names, at most 32 profiles",
             ));
+        }
+        if !(1..=43_200).contains(&self.sessions.window_minutes) {
+            return Err(invalid("sessions: window_minutes 1–43200"));
         }
         if let Some(origin) = &self.dash.public_origin {
             crate::dash::validate_public_origin(origin).map_err(|e| invalid(&e.to_string()))?;

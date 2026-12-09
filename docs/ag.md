@@ -31,6 +31,28 @@ Explicit `kitty_image_preview_show` calls also preserve the shown image, includi
 
 A read-only probe of `ms-mac` found that its SSH/login PATH already included the Nix profile locations, but `ag` was not installed there. Login initialization cannot deploy a missing executable: each target needs the updated Collective package installed, or an explicit `hosts[].command` pointing to an installed binary. Running `cltv-run ag` on the collector alone does not install its peers. The transport now reports that distinction explicitly and never builds or switches a remote system automatically.
 
+## Sessions, and how agents sound (ag 0.12)
+
+The dash's new **Sessions** tab and `ag sessions` list what every pi-daemon session of the fleet runs on, and change it for one session or for many at once: the model and thinking level, the context limit (and compact now), visual thoughts and their style, and whether the session is a Cacophony agent. The same selection takes a message for its agents (steered into a working turn, or queued after it), and Stop, Kill jobs, Archive and Rename. Nothing is sent until **Apply**; what interrupts is pressed twice; what a session refused is listed by session and the change is kept.
+
+![Sessions](assets/ag/sessions/sessions-edit-dark-1440x900.png)
+
+- **Every change is the session's own**: `conversation.configure` for the model and level, and its `/context`, `/thoughts` and `/caco-agent-register` commands, sent only where the session lists them, so nothing reaches an agent as a prompt by mistake. A message that starts with `!` or with one of pi-daemon's built-in commands is refused.
+- **Loops** has a Stop on each row and Resume on a paused goal (`ag loops stop|resume`).
+- **`/caco-agent-deregister`** is new in agent-utils: the operator's command (no tool) to remove a session's Cacophony visiting registration. The session then stays unregistered, whatever auto-registration says, until `/caco-agent-register`. [Details](cacophony-runtime.md#deregistering).
+- **The Switchboard sets how agents sound**, not only where: the selection's **Speech** panel (and `ag switchboard set`) changes voice, speed, style, prefix and suffix, spoken questions, and narration's phases, speed, style and summaries, without changing whether an agent speaks. A row says what is the agent's own.
+
+![Speech settings on the Switchboard](assets/ag/switchboard/switchboard-speech.png)
+
+| | |
+| --- | --- |
+| Sessions | [list](assets/ag/sessions/sessions-dark-1440x900.png), [light](assets/ag/sessions/sessions-light-1440x900.png), [phone](assets/ag/sessions/sessions-phone-390x844.png), [phone, panel](assets/ag/sessions/sessions-phone-edit-390x844.png) |
+| A change | [refused in part](assets/ag/sessions/sessions-refused-dark-1440x900.png), [a message](assets/ag/sessions/sessions-message-dark-1440x900.png) |
+| Loops | [Stop and Resume](assets/ag/sessions/loops-controls-dark-1440x900.png) |
+| Speech | [phone](assets/ag/switchboard/switchboard-speech-390x844.png) |
+
+For other clients the routes are additive: `GET /api/sessions` and `/api/sessions/events`, `POST /api/sessions/set`, `/api/sessions/act`, `/api/loops/send` and `/api/switchboard/set`; `sessions` in `/api/state` and in the `summary` event; `paused` on a goal; `speech` on a switchboard agent. The captures are from `scripts/ag-dash-sessions-qa.mjs` ([receipt](assets/ag/sessions/receipt.json), [contract](../ag/sessions-acceptance.json)) and `scripts/ag-dash-switchboard-qa.mjs`: fake pi-daemons, never the fleet. Details: [sessions](../ag/README.md#sessions-ag-sessions), [the switchboard](../ag/README.md#speech-switchboard-ag-switchboard).
+
 ## Speech under the session's current name (ag 0.11.1)
 
 The dash's TTS view (and the Android app, which reads the same stream) listed a pi-daemon session's speech as `pi-daemon-<directory>`, the name its producer records, whatever the session was called. It now lists it under the session's current title, taken from each node's pi-daemon catalogue at the dash's regular read (five minutes by default). After `/name`, lines already listed and lines that follow take the new name at that read. [Details](../ag/README.md#streaming-speech-ag-05).

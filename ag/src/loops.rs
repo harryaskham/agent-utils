@@ -2,17 +2,22 @@
 //! `loop.mjs` keeps each session's `/loop`, `/after`, `/cron` and `/goal` in the
 //! session's `agent-utils.loops` Durable document. `ag` reads them over each
 //! node's pi-daemon `/chord` (`sessions.list`, then `session.document`), for a
-//! rough, periodic overview of what automation runs where. Read-only.
+//! rough, periodic overview of what automation runs where.
+//!
+//! [`send`] stops one, or resumes a paused goal, with the session's own
+//! command (`/loop stop N`, `/after cancel N`, `/cron stop N`, `/goal stop N`,
+//! `/goal resume N`).
 //!
 //! A loop fires work, which keeps its session's activity fresh, so only sessions
 //! active within [`ACTIVE_WINDOW_MS`] are read (at most [`MAX_SESSIONS_READ`]
 //! per node, most recent first); a schedule rarer than that window is missed
 //! until it fires.
 use crate::{
-    Result,
+    Error, Result,
     chord::Chord,
     config::Host,
     paratenic::{self, Endpoint, NodeEndpoints},
+    switchboard::{Receipt, agent_key},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -62,6 +67,10 @@ pub struct LoopItem {
     pub nudges: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_nudges: Option<u64>,
+    /// A goal that is not being nudged, and why: `its nudge limit` (until it
+    /// is resumed), `interrupted`, `a run failed`, `its task ended`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
     /// Delivered as a steer while the agent is busy (else a follow-up).
     pub steer: bool,
 }
@@ -189,6 +198,10 @@ pub fn loops_from_document(doc: &Value, now: u64) -> Vec<LoopItem> {
                 max_nudges: (kind == "goal")
                     .then(|| entry.get("maxNudges").and_then(number))
                     .flatten(),
+                paused: (kind == "goal")
+                    .then(|| text("paused"))
+                    .flatten()
+                    .map(|why| crate::terminal_text(&why).chars().take(80).collect()),
                 steer: text("deliverAs").as_deref() == Some("steer"),
                 kind,
             })
@@ -378,6 +391,103 @@ pub async fn fleet_loops(targets: Vec<(Host, NodeEndpoints)>) -> FleetLoops {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Control.
+
+/// Stop a loop, schedule or goal, or resume a paused goal.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct LoopsSendInput {
+    #[serde(flatten)]
+    pub selection: crate::model::Selection,
+    /// The session: `HOST/SESSION`, as `ag loops` lists it.
+    pub agent: String,
+    /// The loop's number in that session.
+    pub number: u64,
+    /// `stop`, or `resume` for a paused goal.
+    pub action: String,
+    /// Required: this changes what an agent on another machine is asked to do.
+    pub confirmed: bool,
+}
+
+/// The session's command that does `action` to a loop of this kind.
+pub fn command_text(kind: &str, number: u64, action: &str) -> Result<String> {
+    match (action, kind) {
+        ("stop", "goal") => Ok(format!("/goal stop {number}")),
+        ("stop", "cron") => Ok(format!("/cron stop {number}")),
+        ("stop", "after") => Ok(format!("/after cancel {number}")),
+        ("stop", _) => Ok(format!("/loop stop {number}")),
+        ("resume", "goal") => Ok(format!("/goal resume {number}")),
+        ("resume", _) => Err(Error::Invalid("only a paused goal is resumed".into())),
+        _ => Err(Error::Invalid("action is stop or resume".into())),
+    }
+}
+
+fn loop_request() -> String {
+    format!("ag-loops-{}", uuid::Uuid::new_v4().simple())
+}
+
+/// Stop or resume loop `number` of a session, with the session's own
+/// command. Its kind is read first, and the command goes only where the
+/// session lists it; what the session answered is the receipt.
+pub async fn send(endpoint: &Endpoint, input: &LoopsSendInput) -> Result<Receipt> {
+    if !input.confirmed {
+        return Err(Error::Invalid(
+            "confirmed=true is required: this changes what an agent is asked to do".into(),
+        ));
+    }
+    let (_, session) = agent_key(&input.agent)?;
+    command_text("loop", input.number, &input.action)
+        .or_else(|_| command_text("goal", input.number, &input.action))?;
+    let mut chord = Chord::connect(endpoint).await?;
+    let result = async {
+        let params = json!({
+            "sessionId": session,
+            "kind": "agent-utils.loops",
+            "version": 1,
+            "scope": "session",
+        });
+        let doc = chord.call("session.document", params).await?;
+        let found = doc
+            .get("value")
+            .map(|value| loops_from_document(value, crate::doctor::now_ms()))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|item| item.number == input.number)
+            .ok_or_else(|| Error::Invalid(format!("no live loop #{} there", input.number)))?;
+        if input.action == "resume" && found.paused.is_none() {
+            return Err(Error::Invalid(format!(
+                "goal #{} is not paused",
+                input.number
+            )));
+        }
+        let text = command_text(&found.kind, input.number, &input.action)?;
+        let name = text[1..].split(' ').next().unwrap_or_default();
+        if !chord.commands(session).await?.contains(name) {
+            return Err(Error::Invalid(format!(
+                "/{name} is not a command in that session"
+            )));
+        }
+        let notices = chord.run_command(session, &text, &loop_request()).await?;
+        // "No loop #3 found.", "No open goal #3.", "Invalid id".
+        let refused = notices.iter().any(|notice| {
+            notice.starts_with("No ")
+                || notice.starts_with("Invalid")
+                || notice.contains(" needs pi-daemon")
+        });
+        Ok(Receipt {
+            agent: input.agent.clone(),
+            error: refused.then(|| notices.first().cloned().unwrap_or_default()),
+            ok: !refused,
+            notices,
+            text,
+        })
+    }
+    .await;
+    chord.close().await;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,6 +526,12 @@ mod tests {
         assert_eq!(items[3].kind, "goal");
         assert_eq!((items[3].nudges, items[3].max_nudges), (Some(3), Some(20)));
         assert_eq!(items[3].next_at_ms, None);
+        assert_eq!(items[3].paused, None);
+        let paused = loops_from_document(
+            &json!({"loops": {"7": {"kind": "goal", "prompt": "ship it", "nudges": 20, "maxNudges": 20, "paused": "its nudge limit", "pausedAt": 9}}}),
+            10,
+        );
+        assert_eq!(paused[0].paused.as_deref(), Some("its nudge limit"));
         assert!(loops_from_document(&json!({}), 0).is_empty());
         assert!(loops_from_document(&Value::Null, 0).is_empty());
     }
@@ -436,5 +552,16 @@ mod tests {
         );
         assert_eq!(next_fire_at(1000, 100, 1350), 1400);
         assert_eq!(next_fire_at(1000, 100, 1050), 1100);
+    }
+
+    #[test]
+    fn each_kind_is_stopped_by_its_own_command_and_only_a_goal_resumes() {
+        assert_eq!(command_text("loop", 3, "stop").unwrap(), "/loop stop 3");
+        assert_eq!(command_text("after", 4, "stop").unwrap(), "/after cancel 4");
+        assert_eq!(command_text("cron", 5, "stop").unwrap(), "/cron stop 5");
+        assert_eq!(command_text("goal", 6, "stop").unwrap(), "/goal stop 6");
+        assert_eq!(command_text("goal", 6, "resume").unwrap(), "/goal resume 6");
+        assert!(command_text("cron", 5, "resume").is_err());
+        assert!(command_text("loop", 3, "restart").is_err());
     }
 }
