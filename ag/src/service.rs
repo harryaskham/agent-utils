@@ -690,6 +690,129 @@ impl Service {
         let targets = self.node_targets(&input.selection)?;
         Ok(self.runtime.block_on(crate::loops::fleet_loops(targets)))
     }
+    /// Stop a loop, schedule or goal, or resume a paused goal, in one session.
+    pub fn loops_send(
+        &self,
+        input: crate::loops::LoopsSendInput,
+    ) -> Result<crate::switchboard::Receipt> {
+        let (host, _) = crate::switchboard::agent_key(&input.agent)?;
+        let endpoint = self
+            .node_targets(&input.selection)?
+            .into_iter()
+            .find(|(h, _)| h.name == host)
+            .and_then(|(_, endpoints)| endpoints.daemon)
+            .ok_or_else(|| Error::Config(format!("no pi-daemon is configured for {host}")))?;
+        self.runtime.block_on(crate::loops::send(&endpoint, &input))
+    }
+    /// The selected nodes' pi-daemon sessions and their runtime settings.
+    pub fn fleet(&self, selection: &Selection) -> Result<crate::sessions::Fleet> {
+        if !self.config.sessions.enabled {
+            return Err(Error::Config("sessions.enabled is false".into()));
+        }
+        let targets = self
+            .node_targets(selection)?
+            .into_iter()
+            .map(|(host, endpoints)| (host, endpoints.daemon))
+            .collect();
+        Ok(crate::sessions::Fleet::new(
+            targets,
+            self.config.sessions.window_minutes,
+        ))
+    }
+    pub fn sessions(
+        &self,
+        input: crate::sessions::SessionsInput,
+    ) -> Result<crate::sessions::Sessions> {
+        let fleet = self.fleet(&input.selection)?;
+        Ok((*self.runtime.block_on(fleet.refresh())).clone())
+    }
+    pub fn sessions_set(
+        &self,
+        input: crate::sessions::SessionsSetInput,
+    ) -> Result<crate::switchboard::SendReceipt> {
+        use crate::sessions::{SetInput, resolve};
+        if !input.confirmed {
+            return Err(Error::Invalid(
+                "confirmed=true is required: this changes what agents run on and cost".into(),
+            ));
+        }
+        if input.all == !input.sessions.is_empty() {
+            return Err(Error::Invalid(
+                "name the sessions, or all=true for every listed one".into(),
+            ));
+        }
+        let fleet = self.fleet(&input.selection)?;
+        self.runtime.block_on(async {
+            let seen = fleet.refresh().await;
+            let sessions = if input.all {
+                seen.sessions.iter().map(|s| s.key.clone()).collect()
+            } else {
+                input
+                    .sessions
+                    .iter()
+                    .map(|name| resolve(&seen, name))
+                    .collect::<Result<Vec<_>>>()?
+            };
+            fleet
+                .set(&SetInput {
+                    sessions,
+                    model: input.model.clone(),
+                    thinking: input.thinking.clone(),
+                    context: input.context.clone(),
+                    compact: input.compact,
+                    thoughts: input.thoughts.clone(),
+                    thoughts_style: input.thoughts_style.clone(),
+                    cacophony: input.cacophony.clone(),
+                    confirmed: true,
+                })
+                .await
+        })
+    }
+    pub fn sessions_act(
+        &self,
+        input: crate::sessions::SessionsActInput,
+    ) -> Result<crate::switchboard::SendReceipt> {
+        use crate::sessions::{ActInput, resolve};
+        if !input.confirmed {
+            return Err(Error::Invalid(
+                "confirmed=true is required: this interrupts or instructs agents".into(),
+            ));
+        }
+        if input.all == !input.sessions.is_empty() {
+            return Err(Error::Invalid(
+                "name the sessions, or all=true for every listed one".into(),
+            ));
+        }
+        if input.all && matches!(input.action.trim(), "archive" | "rename") {
+            return Err(Error::Invalid(format!(
+                "name the sessions to {}",
+                input.action.trim()
+            )));
+        }
+        let fleet = self.fleet(&input.selection)?;
+        self.runtime.block_on(async {
+            let seen = fleet.refresh().await;
+            let sessions = if input.all {
+                seen.sessions.iter().map(|s| s.key.clone()).collect()
+            } else {
+                input
+                    .sessions
+                    .iter()
+                    .map(|name| resolve(&seen, name))
+                    .collect::<Result<Vec<_>>>()?
+            };
+            fleet
+                .act(&ActInput {
+                    sessions,
+                    action: input.action.clone(),
+                    text: input.text.clone(),
+                    when_busy: input.when_busy.clone(),
+                    title: input.title.clone(),
+                    confirmed: true,
+                })
+                .await
+        })
+    }
     /// The switchboard over the selected nodes' pi-daemons, with the shared roster.
     pub fn board(&self, selection: &Selection) -> Result<crate::switchboard::Board> {
         if !self.config.switchboard.enabled {
@@ -743,6 +866,34 @@ impl Service {
                     args: input.args.clone(),
                     exclusive: input.exclusive,
                     source,
+                    confirmed: true,
+                })
+                .await
+        })
+    }
+    pub fn switchboard_set(
+        &self,
+        input: crate::switchboard::SwitchboardSetInput,
+    ) -> Result<crate::switchboard::SendReceipt> {
+        use crate::switchboard::{SetInput, resolve};
+        if !input.confirmed {
+            return Err(Error::Invalid(
+                "confirmed=true is required: this changes how agents sound".into(),
+            ));
+        }
+        let board = self.board(&input.selection)?;
+        self.runtime.block_on(async {
+            let seen = board.refresh().await;
+            let agents = input
+                .agents
+                .iter()
+                .map(|name| resolve(&seen, name))
+                .collect::<Result<Vec<_>>>()?;
+            board
+                .set(&SetInput {
+                    agents,
+                    tts: input.tts.clone(),
+                    narrate: input.narrate.clone(),
                     confirmed: true,
                 })
                 .await
@@ -811,8 +962,13 @@ pub fn router() -> ToolRouter<Service> {
     router.add_typed_tool_with_output_schema("ag_choices_list", "List pending agent elicitations (interactive_choice, async_choice and RPC dialogs) across the fleet from each node's AHP hosts' SessionState.inputNeeded: its pi-daemon (Durable sessions, ask_user), its pi-daemon bridge (TUI Pis) and Paratenic when it runs; each is independent. Read-only. all=true includes stale and non-chat entries (tool confirmations/auth) with reasons.", Service::choices);
     router.add_typed_tool_with_output_schema("ag_choices_answer", "Answer one pending elicitation through its AHP host (host = node, <node>-pi-daemon or <node>-pi-bridge) with chat/inputCompleted. Requires confirmed=true after operator approval. Pass revision from ag_choices_list to refuse a changed request. state=indeterminate means no authoritative echo arrived; re-list instead of retrying.", Service::answer);
     router.add_typed_tool_with_output_schema("ag_loops_list", "List the loops, schedules and goals (/loop, /after, /cron, /goal) live in each node's pi-daemon sessions, read from their agent-utils.loops documents over /chord. Read-only; sessions active in the last 8 days, at most 128 per node; unreachable nodes are reported quietly.", Service::loops);
+    router.add_typed_tool_with_output_schema("ag_loops_send", "Stop a loop, schedule or goal, or resume a paused goal, in one pi-daemon session: agent is HOST/SESSION and number the loop's number, both as ag_loops_list gives them; action is stop or resume. Sent as the session's own command (/loop stop, /after cancel, /cron stop, /goal stop, /goal resume), only where the session lists it. Requires confirmed=true after operator approval. The receipt carries what the session answered.", Service::loops_send);
+    router.add_typed_tool_with_output_schema("ag_sessions", "Every live pi-daemon session across the fleet with its runtime settings: model and thinking level, context (tokens now, the model's window, where it compacts, the session's own /context limit), visual thoughts (on, off or auto, and its own style) and what it is to Cacophony (a visiting agent with its id and project, a managed agent, or deregistered). Also each node's models. Sessions active within sessions.window_minutes, or working now; at most 128 per node. Read over each node's pi-daemon /chord. Read-only.", Service::sessions);
+    router.add_typed_tool_with_output_schema("ag_sessions_set", "Change pi-daemon sessions' runtime settings: model (provider/model, one the node lists), thinking (a level the model has), context (500k, 1.2m, off), compact=true (compact now), thoughts (on, off, auto), thoughts_style (text; empty for none), cacophony (register: as a Cacophony visiting agent, in the project its checkout's git remotes match; deregister: remove that registration, after which the session stays unregistered until registered again; managed agents are left alone). sessions are HOST/SESSION keys, HOST/TITLE or unique titles; all=true addresses every listed session of the selected nodes instead. Requires confirmed=true after operator approval: it changes what agents on other machines run on and cost. Each part of the change has its own receipt per session; a command is sent only where the session lists it. A Cacophony agent's model changes in its runtime only: Cacophony's record keeps the old one.", Service::sessions_set);
+    router.add_typed_tool_with_output_schema("ag_sessions_act", "Act on pi-daemon sessions: action=message sends text to their agents (when_busy=steer, the default, has a working agent read it at its next step; queue waits for its turn to end; text starting with a session's own command, such as /loop 10m check the inbox, a skill or a prompt template, runs it there; pi-daemon's built-in commands, unknown commands and ! shell commands are refused), stop ends the turn in progress, jobs stops their background jobs (/jobs kill all), archive archives them, rename gives one session a title. sessions are HOST/SESSION keys, HOST/TITLE or unique titles; all=true addresses every listed session of the selected nodes (not for archive or rename). Requires confirmed=true after operator approval: it interrupts or instructs agents on other machines. One receipt per session.", Service::sessions_act);
     router.add_typed_tool_with_output_schema("ag_switchboard", "The speech switchboard: every Pulse sink and microphone the fleet's settings name or agents use, and each live pi-daemon session's routes: /tts and /narrate (on or off, which sink, and whether that is reported by the session, set in its saved settings, its live call's output, or assumed from the fleet's defaults) and its live /call, /stt or /ptt (microphone, phase). Agents are listed in roster order (stable slots). Read over each node's pi-daemon /chord and, here, pactl. Read-only.", Service::switchboard);
     router.add_typed_tool_with_output_schema("ag_switchboard_send", "Send a speech command to agents on the switchboard: command is tts, narrate, call, stt or ptt, and args what follows it (off, on, sink=NAME, an alias such as bt, hangup, mute, unmute, talk, send). agents are HOST/SESSION keys, HOST/TITLE, unique titles or roster slots. exclusive=true first ends the other agents' voice input on source, so one agent listens at a time. Requires confirmed=true after operator approval: it changes what agents on other machines say and hear. Each receipt carries what the session answered.", Service::switchboard_send);
+    router.add_typed_tool_with_output_schema("ag_switchboard_set", "Change how agents on the switchboard speak, without changing whether they do: tts {voice (a voice's name; none: the provider's own), speed (0.25–4), style (a style, auto, or none), prefix and suffix (said around each message; empty for none), choices (whether the agent's questions are spoken)} and narrate {phases (before, after, both), speed, style, prefix, suffix, reasoning_summaries}. Only what is given changes. agents are HOST/SESSION keys, HOST/TITLE, unique titles or roster slots. Each is the session's own /tts or /narrate command, sent only where the session lists it; a silent session is silent again after (/tts off), and a session whose state is only assumed is asked first (/tts status). Requires confirmed=true after operator approval: it changes how agents on other machines sound. Each receipt carries what the session answered.", Service::switchboard_set);
     router.add_typed_tool_with_output_schema("ag_doctor", "Read-only fleet health: SSH/ag reachability, pi-daemon and bridge catalogues and /readyz, optional Paratenic catalogue and /status, speech feed recency and mute policy, gallery cache freshness. Bounded per node; failures are per check.", Service::doctor);
     router.add_typed_tool(
         "ag_hosts_list",

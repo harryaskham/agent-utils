@@ -53,6 +53,215 @@ pub struct Fake {
     pub submits: Vec<(String, String)>,
     /// What a session without saved settings does and where (the node's own settings).
     pub speech_defaults: Option<Value>,
+    /// `session.models`: what every session here can run.
+    pub models: Vec<Value>,
+    /// `session.usage` by session id.
+    pub usage: Vec<(String, Value)>,
+    /// agent-utils' module state by `SESSION KEY` (`visual-thoughts`,
+    /// `context-limit`): `/thoughts` and `/context` change it as the modules do.
+    pub states: Vec<(String, Value)>,
+    /// The module commands sessions list (`session.commands`); none: all of them.
+    pub commands: Option<Vec<String>>,
+    /// Every call that changes a session other than a submission
+    /// (`conversation.configure`, `compact`, `abort` and `command`,
+    /// `session.mark` and `rename`): the method and its params, without the
+    /// request id.
+    pub calls: Vec<(String, Value)>,
+    /// How each submission that said so is admitted while its session is
+    /// busy: `(session, whenBusy)`.
+    pub busy: Vec<(String, String)>,
+}
+
+/// The module commands a session of agent-utils lists.
+pub const MODULE_COMMANDS: [&str; 13] = [
+    "tts",
+    "narrate",
+    "call",
+    "stt",
+    "ptt",
+    "loop",
+    "after",
+    "cron",
+    "goal",
+    "context",
+    "thoughts",
+    "caco-agent-register",
+    "caco-agent-deregister",
+];
+
+/// agent-utils' `/context`, `/thoughts`, `/caco-agent-register`,
+/// `/caco-agent-deregister`, `/loop`, `/after`, `/cron` and `/goal` in a
+/// pi-daemon session, as far as `ag sessions` and `ag loops` use them: the
+/// module state and the loops document change, and the reply is the notice.
+fn module_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value> {
+    let (name, args) = content
+        .strip_prefix('/')?
+        .split_once(' ')
+        .unwrap_or((&content[1..], ""));
+    let args = args.trim();
+    let done =
+        |notice: String| Some(json!({"command": name, "status": "done", "notices": [notice]}));
+    match name {
+        "context" => {
+            // Where the session compacts follows its limit, as pi-daemon's usage does.
+            let compacts = |fake: &mut Fake, limit: Option<u64>| {
+                let usage = entry(&mut fake.usage, session);
+                if !usage["compaction"].is_object() {
+                    return;
+                }
+                if usage["compaction"]["native"].is_null() {
+                    usage["compaction"]["native"] = usage["compaction"]["compactAt"].clone();
+                }
+                usage["compaction"]["compactAt"] = match limit {
+                    Some(limit) => json!(limit),
+                    None => usage["compaction"]["native"].clone(),
+                };
+            };
+            if args == "off" {
+                compacts(fake, None);
+                *entry(&mut fake.states, &format!("{session} context-limit")) =
+                    json!({"values": {}});
+                return done("No context limit for this session: it compacts at the model's own threshold. Set one with /context 500k.".into());
+            }
+            let Ok(limit) = args.parse::<u64>() else {
+                return done(format!(
+                    "Not a limit: {args}. Use /context 500k, /context 1.2m, or /context off."
+                ));
+            };
+            // Under the window of the model the session runs on.
+            let model = fake
+                .chord_sessions
+                .iter()
+                .find(|row| row["id"] == session)
+                .and_then(|row| row["model"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            let window = fake
+                .models
+                .iter()
+                .find(|m| {
+                    format!(
+                        "{}/{}",
+                        m["provider"].as_str().unwrap_or(""),
+                        m["modelId"].as_str().unwrap_or("")
+                    ) == model
+                })
+                .and_then(|m| m["contextWindow"].as_u64())
+                .unwrap_or(1_000_000);
+            if limit >= window {
+                return done(format!(
+                    "A context limit for {model} must be under its window of {window} tokens."
+                ));
+            }
+            compacts(fake, Some(limit));
+            let state = entry(&mut fake.states, &format!("{session} context-limit"));
+            *state = json!({"values": {"limit": limit}});
+            done(format!(
+                "This session compacts when its context passes {limit} tokens. /context off removes the limit."
+            ))
+        }
+        "thoughts" => {
+            let state = entry(&mut fake.states, &format!("{session} visual-thoughts"));
+            if state.is_null() {
+                *state = json!({"values": {"settings": {"choice": "auto", "overrides": {}, "epoch": 1}}});
+            }
+            let saved = &mut state["values"]["settings"];
+            match args.split_once(' ') {
+                None if matches!(args, "on" | "off" | "auto") => {
+                    saved["choice"] = json!(args);
+                    done(format!("visual thoughts here, painted once for every client: {args}"))
+                }
+                Some(("style", style)) => {
+                    let style = if style == "none" { "" } else { style };
+                    saved["overrides"]["style"] = json!(style);
+                    done(format!("visual thoughts: style = {style} (this session)"))
+                }
+                Some((setting, _)) => done(format!("/thoughts: unknown setting '{setting}'")),
+                None => done("Usage: /thoughts [on|off|auto|toggle|status|now|next|clear|reset|<setting> <value>]".into()),
+            }
+        }
+        // A visitor of the project `demo`, named after the session.
+        "caco-agent-register" => {
+            let state = entry(&mut fake.states, &format!("{session} cacophony"));
+            if let Some(agent) = state["values"]["identity"]["agentId"].as_str() {
+                return done(format!(
+                    "Already the visiting agent {agent} in demo: messages arrive in this session (pi-daemon host)."
+                ));
+            }
+            if !state["values"]["agent"].is_null() {
+                return done(
+                    "This session already has a Cacophony identity; use /caco-runtime.".into(),
+                );
+            }
+            let agent = format!("visiting-{}", session.trim_start_matches("chord-"));
+            *state = json!({"values": {"identity": {"agentId": agent, "project": "demo", "sessionId": session, "ahpHost": "pi-daemon", "registeredAt": 1}}});
+            done(format!(
+                "Registered as Cacophony visiting agent {agent} in project demo."
+            ))
+        }
+        "caco-agent-deregister" => {
+            let state = entry(&mut fake.states, &format!("{session} cacophony"));
+            if !state["values"]["agent"].is_null() {
+                return done(
+                    "This session is a managed Cacophony agent: it is not deregistered here."
+                        .into(),
+                );
+            }
+            let Some(agent) = state["values"]["identity"]["agentId"]
+                .as_str()
+                .map(str::to_owned)
+            else {
+                *state = json!({"values": {"deregistered": {"at": 1}}});
+                return done("Not registered; it now stays so (no automatic registration) until /caco-agent-register.".into());
+            };
+            *state =
+                json!({"values": {"deregistered": {"agentId": agent, "project": "demo", "at": 1}}});
+            done(format!(
+                "Deregistered {agent} from demo; this session stays unregistered until /caco-agent-register."
+            ))
+        }
+        "loop" | "after" | "cron" | "goal" => {
+            let (verb, number) = args.split_once(' ')?;
+            let doc = entry(&mut fake.loops_docs, session);
+            let item = &mut doc["loops"][number];
+            let kind = item["kind"].as_str().unwrap_or("loop").to_owned();
+            let live = item.is_object() && item["stopped"] != true;
+            let noun = match name {
+                "loop" => "Loop",
+                "after" => "/after",
+                other => other,
+            };
+            match (name, verb) {
+                ("goal", "resume") if live && kind == "goal" && !item["paused"].is_null() => {
+                    item.as_object_mut().unwrap().remove("paused");
+                    done(format!(
+                        "Goal #{number} resumed: \"{}\".",
+                        item["prompt"].as_str().unwrap_or("")
+                    ))
+                }
+                ("goal", "resume") => done(format!("No paused goal #{number}.")),
+                ("goal", "stop") if live && kind == "goal" => {
+                    item["stopped"] = json!(true);
+                    done(format!(
+                        "Goal #{number} stopped: \"{}\".",
+                        item["prompt"].as_str().unwrap_or("")
+                    ))
+                }
+                ("goal", "stop") => done(format!("No open goal #{number}.")),
+                ("loop", "stop") | ("cron", "stop") | ("after", "cancel")
+                    if live && (name == "loop" || kind == name) =>
+                {
+                    item["stopped"] = json!(true);
+                    done(format!("{noun} #{number} stopped."))
+                }
+                _ => done(format!(
+                    "No {} #{number} found.",
+                    name.trim_start_matches('/')
+                )),
+            }
+        }
+        _ => None,
+    }
 }
 
 fn entry<'a>(list: &'a mut Vec<(String, Value)>, session: &str) -> &'a mut Value {
@@ -60,6 +269,54 @@ fn entry<'a>(list: &'a mut Vec<(String, Value)>, session: &str) -> &'a mut Value
         list.push((session.to_owned(), Value::Null));
     }
     &mut list.iter_mut().find(|(id, _)| id == session).unwrap().1
+}
+
+/// Positionals, then `key=value` pairs in the order given.
+type EnvArgs = (Vec<String>, Vec<(String, String)>);
+
+/// `key=value …` as agent-utils' commands read it (`env-args.js`): a
+/// backslash takes the next character as it is, quotes group, and a token
+/// without `=` is a positional.
+fn env_args(text: &str) -> Result<EnvArgs, String> {
+    let (mut tokens, mut current, mut quote, mut escaped) = (vec![], String::new(), None, false);
+    for c in text.chars() {
+        if escaped {
+            current.push(c);
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else {
+                current.push(c);
+            }
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+        } else if c.is_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(c);
+        }
+    }
+    if quote.is_some() {
+        return Err("Unclosed quote in arguments".into());
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    let (mut positionals, mut values) = (vec![], vec![]);
+    for token in tokens {
+        match token.split_once('=') {
+            Some((key, value)) if !key.is_empty() => {
+                values.push((key.to_ascii_lowercase(), value.to_owned()))
+            }
+            _ => positionals.push(token),
+        }
+    }
+    Ok((positionals, values))
 }
 
 /// agent-utils' `/tts`, `/narrate`, `/call`, `/stt` and `/ptt` in a pi-daemon
@@ -94,21 +351,66 @@ fn speech_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value
                 saved["narrate"]["sink"].as_str().map(str::to_owned)
             };
             let mut changed = true;
+            // What `key=value` settings change, as agent-utils saves them.
+            let mut settings: Vec<(String, String)> = vec![];
+            let refuse = |text: String| {
+                Some(
+                    json!({"command": name, "status": "done", "notices": [format!("/{name}: {text}")]}),
+                )
+            };
             match args {
                 "status" => changed = false,
                 "off" => on = false,
                 "" | "on" => on = true,
-                other => match other.strip_prefix("sink=") {
-                    Some(name) if !name.contains(' ') => {
-                        on = true;
-                        sink = (!name.is_empty()).then(|| name.to_owned());
+                other => {
+                    let (positionals, values) = match env_args(other) {
+                        Ok(parsed) => parsed,
+                        Err(error) => return refuse(error),
+                    };
+                    if !positionals.is_empty() {
+                        return refuse(format!("unexpected argument '{other}'"));
                     }
-                    _ => {
-                        return Some(
-                            json!({"command": name, "status": "done", "notices": [format!("/{name}: unexpected argument '{other}'")]}),
-                        );
+                    // Any setting switches /tts on; /narrate too, unless told `enabled=`.
+                    on = true;
+                    for (key, value) in values {
+                        let known: &[&str] = if name == "tts" {
+                            &[
+                                "sink", "voice", "speed", "style", "prefix", "suffix", "choices",
+                            ]
+                        } else {
+                            &[
+                                "sink",
+                                "phases",
+                                "speed",
+                                "style",
+                                "prefix",
+                                "suffix",
+                                "reasoning_summaries",
+                                "enabled",
+                            ]
+                        };
+                        if !known.contains(&key.as_str()) {
+                            return refuse(format!("unknown setting '{key}'"));
+                        }
+                        let flag =
+                            matches!(key.as_str(), "choices" | "reasoning_summaries" | "enabled");
+                        if flag && !matches!(value.as_str(), "on" | "off") {
+                            return refuse(format!("{key} must be on or off"));
+                        }
+                        if key == "speed" && value.parse::<f64>().is_ok_and(|v| v <= 0.0) {
+                            return refuse("speed must be greater than zero".into());
+                        }
+                        if key == "phases" && !matches!(value.as_str(), "before" | "after" | "both")
+                        {
+                            return refuse("phases must be before, after or both".into());
+                        }
+                        match key.as_str() {
+                            "sink" => sink = (!value.is_empty()).then_some(value),
+                            "enabled" => on = value == "on",
+                            _ => settings.push((key, value)),
+                        }
                     }
-                },
+                }
             }
             if changed {
                 if saved.is_null() {
@@ -116,30 +418,77 @@ fn speech_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value
                 }
                 saved[own]["enabled"] = json!(on);
                 if name == "tts" {
-                    saved["tts"]["speech"] = match &sink {
-                        Some(sink) => json!({"sink": sink}),
-                        None => json!({}),
+                    if !saved["tts"]["speech"].is_object() {
+                        saved["tts"]["speech"] = json!({});
+                    }
+                    let speech = saved["tts"]["speech"].as_object_mut().unwrap();
+                    match &sink {
+                        Some(sink) => speech.insert("sink".into(), json!(sink)),
+                        None => speech.remove("sink"),
                     };
+                    for (key, value) in &settings {
+                        match key.as_str() {
+                            // A style or voice of `none` is none.
+                            "voice" | "speed" | "style" => {
+                                let speech = saved["tts"]["speech"].as_object_mut().unwrap();
+                                if value == "none" {
+                                    speech.remove(key);
+                                } else {
+                                    speech.insert(key.clone(), json!(value));
+                                }
+                            }
+                            "choices" => saved["tts"]["choices"] = json!(value == "on"),
+                            _ => saved["tts"][key.as_str()] = json!(value),
+                        }
+                    }
                 } else if let Some(map) = saved["narrate"].as_object_mut() {
                     match &sink {
                         Some(sink) => map.insert("sink".into(), json!(sink)),
                         None => map.remove("sink"),
                     };
+                    for (key, value) in &settings {
+                        match key.as_str() {
+                            "speed" => map
+                                .insert("speed".into(), json!(value.parse::<f64>().unwrap_or(1.0))),
+                            "reasoning_summaries" => {
+                                map.insert("reasoningSummaries".into(), json!(value == "on"))
+                            }
+                            "style" if value == "none" => map.remove("style"),
+                            _ => map.insert(key.clone(), json!(value)),
+                        };
+                    }
                 }
             }
+            let text =
+                |value: &Value, fallback: &str| value.as_str().unwrap_or(fallback).to_owned();
             if name == "tts" {
                 if on {
                     format!(
-                        "tts:on · provider:azure · voice:test · output:pulse/{} · choices:on · scope:session",
-                        sink.unwrap_or(default_sink)
+                        "tts:on · provider:azure · voice:{} · output:pulse/{} · choices:{} · prefix:{} · scope:session",
+                        text(&saved["tts"]["speech"]["voice"], "test"),
+                        sink.unwrap_or(default_sink),
+                        if saved["tts"]["choices"] == false {
+                            "off"
+                        } else {
+                            "on"
+                        },
+                        if saved["tts"]["prefix"]
+                            .as_str()
+                            .is_some_and(|p| !p.is_empty())
+                        {
+                            "set"
+                        } else {
+                            "none"
+                        },
                     )
                 } else {
                     "tts:off · scope:session".to_owned()
                 }
             } else {
                 format!(
-                    "narrate:{} · phases:before · sink:{} · scope:session",
+                    "narrate:{} · phases:{} · sink:{} · scope:session",
                     if on { "on" } else { "off" },
+                    text(&saved["narrate"]["phases"], "before"),
                     match sink.as_deref() {
                         Some("tts") => "as /tts".to_owned(),
                         Some(sink) => sink.to_owned(),
@@ -459,6 +808,123 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
             "unsubscribe" => None,
             // pi-daemon's /chord (`ag loops`): the catalogue, then each session's loops.
             "sessions.list" => Some(json!({"items": state.lock().unwrap().chord_sessions.clone()})),
+            "session.models" => Some(json!({"items": state.lock().unwrap().models.clone()})),
+            "session.usage" => {
+                let s = state.lock().unwrap();
+                Some(
+                    s.usage
+                        .iter()
+                        .find(|(id, _)| params["sessionId"] == id.as_str())
+                        .map(|(_, usage)| usage.clone())
+                        .unwrap_or_else(|| json!({})),
+                )
+            }
+            // Built-ins everywhere; a module's commands where the node has the module.
+            "session.commands" => {
+                let s = state.lock().unwrap();
+                let modules = s
+                    .speech_defaults
+                    .as_ref()
+                    .is_none_or(|d| d["commands"] != false);
+                let listed: Vec<String> = match (&s.commands, modules) {
+                    (_, false) => vec![],
+                    (Some(listed), _) => listed.clone(),
+                    (None, _) => MODULE_COMMANDS.iter().map(|c| (*c).to_owned()).collect(),
+                };
+                let mut items = vec![
+                    json!({"name": "compact", "kind": "builtin"}),
+                    json!({"name": "model", "kind": "builtin"}),
+                    json!({"name": "jobs", "kind": "builtin"}),
+                    json!({"name": "skill:notes", "kind": "skill"}),
+                ];
+                items.extend(
+                    listed
+                        .iter()
+                        .map(|name| json!({"name": name, "kind": "extension"})),
+                );
+                Some(json!({"items": items}))
+            }
+            // The model and thinking level change in the catalogue, as pi-daemon's do.
+            "conversation.configure" => {
+                let mut s = state.lock().unwrap();
+                s.calls.push((method.clone(), params.clone()));
+                if let Some(row) = s
+                    .chord_sessions
+                    .iter_mut()
+                    .find(|row| row["id"] == params["sessionId"])
+                {
+                    if let (Some(provider), Some(model)) = (
+                        params["model"]["provider"].as_str(),
+                        params["model"]["modelId"].as_str(),
+                    ) {
+                        row["model"] = json!(format!("{provider}/{model}"));
+                    }
+                    if let Some(level) = params["thinkingLevel"].as_str() {
+                        row["thinkingLevel"] = json!(level);
+                    }
+                }
+                Some(Value::Null)
+            }
+            // The turn ends; an idle session answers the same.
+            "conversation.abort" => {
+                let mut s = state.lock().unwrap();
+                s.calls.push((method.clone(), params.clone()));
+                if let Some(row) = s
+                    .chord_sessions
+                    .iter_mut()
+                    .find(|row| row["id"] == params["sessionId"])
+                {
+                    row["liveWork"] = json!(false);
+                }
+                Some(Value::Null)
+            }
+            // pi-daemon's own commands: said as a notice during a run, kept
+            // as an entry on an idle conversation.
+            "conversation.command" => {
+                let mut s = state.lock().unwrap();
+                let mut kept = params.clone();
+                kept.as_object_mut().unwrap().remove("requestId");
+                s.calls.push((method.clone(), kept));
+                let working = s
+                    .chord_sessions
+                    .iter()
+                    .any(|row| row["id"] == params["sessionId"] && row["liveWork"] == true);
+                Some(if working {
+                    json!({"command": "jobs", "status": "done", "notices": ["Stopped 2 background jobs."]})
+                } else {
+                    json!({"submissionId": "s1", "status": "settled", "effect": {}})
+                })
+            }
+            "session.mark" | "session.rename" => {
+                let mut s = state.lock().unwrap();
+                s.calls.push((method.clone(), params.clone()));
+                let row = s
+                    .chord_sessions
+                    .iter_mut()
+                    .find(|row| row["id"] == params["sessionId"]);
+                match row {
+                    None => None,
+                    Some(row) => {
+                        if let Some(archived) = params["isArchived"].as_bool() {
+                            row["isArchived"] = json!(archived);
+                        }
+                        if let Some(title) = params["title"].as_str() {
+                            row["title"] = json!(title);
+                        }
+                        Some(row.clone())
+                    }
+                }
+            }
+            "conversation.compact" => {
+                let mut s = state.lock().unwrap();
+                s.calls.push((method.clone(), params.clone()));
+                let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                let usage = entry(&mut s.usage, &session);
+                if usage.is_object() {
+                    usage["context"] = json!({"state": "compacted"});
+                }
+                Some(json!({"taskId": 7}))
+            }
             "session.document" => {
                 let s = state.lock().unwrap();
                 let of = |list: &[(String, Value)]| {
@@ -479,6 +945,18 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                             json!({"values": {"spoken": ["a"], "settings": settings}})
                         }
                     }
+                    "pi-daemon.module-state" => {
+                        let key = format!(
+                            "{} {}",
+                            params["sessionId"].as_str().unwrap_or_default(),
+                            params["key"].as_str().unwrap_or_default()
+                        );
+                        s.states
+                            .iter()
+                            .find(|(id, _)| *id == key)
+                            .map(|(_, state)| state.clone())
+                            .unwrap_or(Value::Null)
+                    }
                     _ => Value::Null,
                 };
                 Some(json!({"value": value}))
@@ -490,6 +968,9 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 let content = params["content"].as_str().unwrap_or_default().to_owned();
                 fake.submits.push((session.clone(), content.clone()));
+                if let Some(mode) = params["whenBusy"].as_str() {
+                    fake.busy.push((session.clone(), mode.to_owned()));
+                }
                 // A node whose agent-utils lacks the commands takes them as prompts.
                 let commands = fake
                     .speech_defaults
@@ -497,7 +978,10 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                     .is_none_or(|d| d["commands"] != false);
                 Some(
                     commands
-                        .then(|| speech_command(&mut fake, &session, &content))
+                        .then(|| {
+                            speech_command(&mut fake, &session, &content)
+                                .or_else(|| module_command(&mut fake, &session, &content))
+                        })
                         .flatten()
                         .unwrap_or_else(|| json!({"status": "queued", "turnId": "t1"})),
                 )

@@ -21,6 +21,9 @@
     "send call hangup → 1",
     "send narrate on → 15",
     "send narrate off → 3",
+    "set tts.voice tts.speed tts.style tts.prefix tts.choices narrate.phases narrate.reasoning_summaries → 2",
+    "set tts.prefix → 2",
+    "set narrate.phases → 15",
     "probe → 7",
     "repin → 0"
   ],
@@ -45,6 +48,8 @@
     "exclusive",
     "mute",
     "held",
+    "speech",
+    "speech-390x844",
     "probe",
     "repin"
   ]

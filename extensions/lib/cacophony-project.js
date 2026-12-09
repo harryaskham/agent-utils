@@ -2,6 +2,7 @@
 // names one the checkout cannot be. Cacophony decides from the checkout's git remotes: a
 // remote matching exactly one configured project names it (several are settled by branch);
 // remotes matching nothing, or a directory without remotes, never name one here.
+// Also how a visitor's registration is removed again (deregisterVisitor).
 
 const CONFLICT = /conflicts with caller checkout git remotes; matching configured projects: (.+?)\. Pass --project/;
 
@@ -53,4 +54,27 @@ export async function registerInferringProject({ requested, infer, attempt }) {
     const result = await attempt(sole);
     return { result, project: sole, note: `${project} does not match this checkout's git remotes; ${sole} is the only configured project they match` };
   }
+}
+
+/** Whether caco's refusal says Cacophony does not know the agent (any more). */
+const GONE = /agent[ _]not[ _]found|not registered|no such agent|unknown agent/i;
+
+/**
+ * Remove a visiting agent's registration (`caco agent deregister`). True when caco removed
+ * it, false when Cacophony no longer knew the agent; any other refusal throws. `run(args)`
+ * executes caco and resolves its JSON; caco answers a refusal as
+ * `{ ok: false, error: { code, message } }` with a zero exit.
+ */
+export async function deregisterVisitor({ run, agentId }) {
+  let response;
+  try {
+    response = await run(["agent", "deregister", "--id", agentId, "--json"]);
+  } catch (error) {
+    if (GONE.test(String(error?.message || error))) return false;
+    throw error;
+  }
+  if (response?.ok !== false) return true;
+  const refusal = `${response.error?.code ?? ""} ${response.error?.message ?? ""}`.trim();
+  if (GONE.test(refusal)) return false;
+  throw new Error(String(response.error?.message || response.error?.code || "caco refused").slice(0, 300));
 }

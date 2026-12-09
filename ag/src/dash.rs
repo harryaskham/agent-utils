@@ -1,5 +1,6 @@
 //! `ag dash`: one live local web view of speech, choices, health, loops, images,
-//! shared audio, the fleet's Cursive canvases and the speech switchboard.
+//! shared audio, the fleet's Cursive canvases, the speech switchboard and the
+//! sessions' runtime settings.
 //!
 //! A real server, not a static generator: choices are re-read from Paratenic
 //! while the page is open (stale-while-revalidate), doctor and the merged media
@@ -24,6 +25,7 @@ use crate::{
     model::MediaKind,
     paratenic::{self, AnswerInput, AnswerReceipt, Endpoint, FleetChoices, NodeEndpoints},
     service::Service,
+    sessions::{Fleet, Sessions},
     switchboard::{self, Board, Switchboard},
 };
 use axum::{
@@ -66,6 +68,8 @@ const SWITCHBOARD_EVERY: Duration = Duration::from_secs(3);
 /// A browser that asked for the board counts as watching for this long.
 const SWITCHBOARD_WATCH_MS: u64 = 20_000;
 const MAX_SWITCHBOARD_WATCHERS: usize = 16;
+/// The sessions' settings are read this often while a browser watches them.
+const SESSIONS_EVERY: Duration = Duration::from_secs(10);
 /// Loops are a rough overview: read at most this often unless asked.
 const LOOPS_EVERY_MS: u64 = 120_000;
 
@@ -90,6 +94,8 @@ pub struct DashOptions {
     pub canvas_cache_dir: Option<String>,
     /// Serve the speech switchboard (read only while a browser watches it).
     pub switchboard: bool,
+    /// Serve the sessions' runtime settings (read only while a browser watches them).
+    pub sessions: bool,
 }
 
 /// The switchboard as last read, for the tab's count.
@@ -99,6 +105,15 @@ pub struct SwitchboardStatus {
     pub agents: usize,
     pub routed: usize,
     pub calls: usize,
+    pub observed_ms: Option<u64>,
+}
+
+/// The sessions as last read, for the tab.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct SessionsStatus {
+    pub enabled: bool,
+    pub sessions: usize,
+    pub working: usize,
     pub observed_ms: Option<u64>,
 }
 
@@ -174,12 +189,13 @@ pub struct Snapshot {
     pub canvas_refresh_seconds: u64,
     pub tts: Option<dash_tts::Summary>,
     pub switchboard: SwitchboardStatus,
+    pub sessions: SessionsStatus,
 }
 
-/// The process's one switchboard, shared by every browser.
-struct BoardState {
-    board: Board,
-    /// The board as last published: what it says (without its read time), and
+/// A view of the fleet that is read only while a browser watches it: what was
+/// last published, and who watches.
+struct Live {
+    /// The view as last published: what it says (without its read time), and
     /// the whole of it as JSON.
     published: Mutex<(String, Option<Arc<str>>)>,
     rev: tokio::sync::watch::Sender<u64>,
@@ -188,6 +204,60 @@ struct BoardState {
     wake: tokio::sync::Notify,
     /// One read at a time: a command's read waits for the one in flight.
     reading: tokio::sync::Mutex<()>,
+}
+impl Live {
+    fn new() -> Self {
+        Self {
+            published: Mutex::new((String::new(), None)),
+            rev: tokio::sync::watch::channel(0).0,
+            watchers: AtomicUsize::new(0),
+            asked_ms: AtomicU64::new(0),
+            wake: tokio::sync::Notify::new(),
+            reading: tokio::sync::Mutex::new(()),
+        }
+    }
+    /// Publish a read to watchers when what it says changed.
+    fn publish(&self, read: &impl Serialize) {
+        let mut value = serde_json::to_value(read).unwrap_or_default();
+        let full: Arc<str> = value.to_string().into();
+        if let Some(map) = value.as_object_mut() {
+            map.remove("observed_at");
+            map.remove("observed_ms");
+        }
+        let said = value.to_string();
+        let mut published = self.published.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = published.0 != said;
+        published.1 = Some(full);
+        if changed {
+            published.0 = said;
+            drop(published);
+            self.rev.send_modify(|rev| *rev += 1);
+        }
+    }
+    fn latest(&self) -> Option<Arc<str>> {
+        self.published
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .clone()
+    }
+    /// A stream is open, or a browser asked a moment ago.
+    fn watched(&self) -> bool {
+        self.watchers.load(Ordering::Acquire) > 0
+            || now_ms().saturating_sub(self.asked_ms.load(Ordering::Acquire)) < SWITCHBOARD_WATCH_MS
+    }
+}
+
+/// The process's one switchboard, shared by every browser.
+struct BoardState {
+    board: Board,
+    live: Live,
+}
+
+/// The process's one view of the sessions' settings.
+struct FleetState {
+    fleet: Fleet,
+    live: Live,
 }
 
 struct Dash {
@@ -215,6 +285,7 @@ struct Dash {
     inflight: Mutex<HashSet<String>>,
     tts: Arc<Feed>,
     board: Option<BoardState>,
+    fleet: Option<FleetState>,
     /// Limits how many image previews are being made at once.
     previews: tokio::sync::Semaphore,
     /// Limits `/api/events` streams.
@@ -695,33 +766,16 @@ async fn follow_canvases(dash: Shared) {
 
 /// Read the switchboard now; publish it to watchers when what it says changed.
 async fn read_switchboard(dash: &Dash, state: &BoardState) -> Arc<Switchboard> {
-    let _reading = state.reading.lock().await;
+    let _reading = state.live.reading.lock().await;
     let board = state.board.refresh().await;
-    let mut value = serde_json::to_value(&*board).unwrap_or_default();
-    let full: Arc<str> = value.to_string().into();
-    if let Some(map) = value.as_object_mut() {
-        map.remove("observed_at");
-        map.remove("observed_ms");
-    }
-    let said = value.to_string();
-    {
-        let mut snapshot = lock(dash);
-        snapshot.switchboard = SwitchboardStatus {
-            enabled: true,
-            agents: board.agents.iter().filter(|a| !a.gone).count(),
-            routed: board.routed,
-            calls: board.calls,
-            observed_ms: Some(board.observed_ms),
-        };
-    }
-    let mut published = state.published.lock().unwrap_or_else(|e| e.into_inner());
-    let changed = published.0 != said;
-    published.1 = Some(full);
-    if changed {
-        published.0 = said;
-        drop(published);
-        state.rev.send_modify(|rev| *rev += 1);
-    }
+    lock(dash).switchboard = SwitchboardStatus {
+        enabled: true,
+        agents: board.agents.iter().filter(|a| !a.gone).count(),
+        routed: board.routed,
+        calls: board.calls,
+        observed_ms: Some(board.observed_ms),
+    };
+    state.live.publish(&*board);
     board
 }
 
@@ -729,16 +783,44 @@ async fn read_switchboard(dash: &Dash, state: &BoardState) -> Arc<Switchboard> {
 async fn follow_switchboard(dash: Shared) {
     let Some(state) = &dash.board else { return };
     loop {
-        let watched = state.watchers.load(Ordering::Acquire) > 0
-            || now_ms().saturating_sub(state.asked_ms.load(Ordering::Acquire))
-                < SWITCHBOARD_WATCH_MS;
+        let watched = state.live.watched();
         if watched {
             read_switchboard(&dash, state).await;
         }
         tokio::select! {
             _ = dash.shutdown.cancelled() => return,
-            _ = state.wake.notified() => {}
+            _ = state.live.wake.notified() => {}
             _ = tokio::time::sleep(SWITCHBOARD_EVERY), if watched => {}
+        }
+    }
+}
+
+/// Read the sessions' settings now; publish them when what they say changed.
+async fn read_sessions(dash: &Dash, state: &FleetState) -> Arc<Sessions> {
+    let _reading = state.live.reading.lock().await;
+    let read = state.fleet.refresh().await;
+    lock(dash).sessions = SessionsStatus {
+        enabled: true,
+        sessions: read.sessions.len(),
+        working: read.working,
+        observed_ms: Some(read.observed_ms),
+    };
+    state.live.publish(&*read);
+    read
+}
+
+/// Keep the sessions' settings current while a browser watches them.
+async fn follow_sessions(dash: Shared) {
+    let Some(state) = &dash.fleet else { return };
+    loop {
+        let watched = state.live.watched();
+        if watched {
+            read_sessions(&dash, state).await;
+        }
+        tokio::select! {
+            _ = dash.shutdown.cancelled() => return,
+            _ = state.live.wake.notified() => {}
+            _ = tokio::time::sleep(SESSIONS_EVERY), if watched => {}
         }
     }
 }
@@ -790,35 +872,38 @@ async fn switchboard_get(
     let Some(state) = &dash.board else {
         return no_switchboard();
     };
-    state.asked_ms.store(now_ms(), Ordering::Release);
-    let latest = state
-        .published
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .1
-        .clone();
-    match latest.filter(|_| !query.contains_key("fresh")) {
+    state.live.asked_ms.store(now_ms(), Ordering::Release);
+    match state.live.latest().filter(|_| !query.contains_key("fresh")) {
         Some(json) => {
-            state.wake.notify_one();
+            state.live.wake.notify_one();
             board_json(json)
         }
         None => no_store(Json(&*read_switchboard(&dash, state).await).into_response()),
     }
 }
 
-struct Watching(Shared);
+/// Which watched view of the dash a stream follows.
+type Pick = fn(&Dash) -> Option<&Live>;
+fn board_live(dash: &Dash) -> Option<&Live> {
+    dash.board.as_ref().map(|state| &state.live)
+}
+fn fleet_live(dash: &Dash) -> Option<&Live> {
+    dash.fleet.as_ref().map(|state| &state.live)
+}
+
+struct Watching(Shared, Pick);
 impl Drop for Watching {
     fn drop(&mut self) {
-        if let Some(state) = &self.0.board {
-            state.watchers.fetch_sub(1, Ordering::AcqRel);
+        if let Some(live) = (self.1)(&self.0) {
+            live.watchers.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
 
-/// The board, again whenever what it says changes. While this stream is open
-/// the board is read every few seconds.
-async fn switchboard_events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
-    if let Err(response) = dash.authorized(&headers) {
+/// A watched view as `event` frames, again whenever what it says changes.
+/// While the stream is open the view is read every few seconds.
+fn live_events(dash: Shared, headers: &HeaderMap, pick: Pick, event: &'static str) -> Response {
+    if let Err(response) = dash.authorized(headers) {
         return *response;
     }
     if headers.get(header::ORIGIN).is_some_and(|origin| {
@@ -831,44 +916,38 @@ async fn switchboard_events(State(dash): State<Shared>, headers: HeaderMap) -> R
     }) {
         return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
     }
-    let Some(state) = &dash.board else {
-        return no_switchboard();
+    let Some(live) = pick(&dash) else {
+        return (StatusCode::NOT_FOUND, "this view is off").into_response();
     };
-    if state.watchers.fetch_add(1, Ordering::AcqRel) >= MAX_SWITCHBOARD_WATCHERS {
-        state.watchers.fetch_sub(1, Ordering::AcqRel);
+    if live.watchers.fetch_add(1, Ordering::AcqRel) >= MAX_SWITCHBOARD_WATCHERS {
+        live.watchers.fetch_sub(1, Ordering::AcqRel);
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::RETRY_AFTER, "5")],
-            "too many switchboard viewers",
+            "too many viewers",
         )
             .into_response();
     }
-    let watching = Watching(dash.clone());
-    state.wake.notify_one();
-    let rev = state.rev.subscribe();
+    let watching = Watching(dash.clone(), pick);
+    live.wake.notify_one();
+    let rev = live.rev.subscribe();
     let stream = futures_util::stream::unfold(
         (dash.clone(), rev, watching, None::<u64>),
-        |(dash, mut rev, watching, sent)| async move {
+        move |(dash, mut rev, watching, sent)| async move {
             loop {
                 if dash.shutdown.is_cancelled() {
                     return None;
                 }
-                let state = dash.board.as_ref()?;
+                let live = pick(&dash)?;
                 let now = *rev.borrow_and_update();
-                let json = state
-                    .published
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .1
-                    .clone();
-                if let Some(json) = json.filter(|_| sent != Some(now)) {
-                    let event = Event::default()
-                        .event("board")
+                if let Some(json) = live.latest().filter(|_| sent != Some(now)) {
+                    let frame = Event::default()
+                        .event(event)
                         .id(now.to_string())
                         .retry(Duration::from_secs(2))
                         .data(json.as_ref());
                     return Some((
-                        Ok::<_, std::convert::Infallible>(event),
+                        Ok::<_, std::convert::Infallible>(frame),
                         (dash.clone(), rev, watching, Some(now)),
                     ));
                 }
@@ -892,6 +971,11 @@ async fn switchboard_events(State(dash): State<Shared>, headers: HeaderMap) -> R
         HeaderValue::from_static("nosniff"),
     );
     response
+}
+
+/// The board, again whenever what it says changes.
+async fn switchboard_events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    live_events(dash, &headers, board_live, "board")
 }
 
 /// What a switchboard action did, with the board read after it.
@@ -949,6 +1033,41 @@ async fn switchboard_send(
     switchboard_done(Some(&receipt), &board)
 }
 
+/// How the selected agents speak: voice, style, prefix and the like.
+async fn switchboard_set(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(mut input): Json<switchboard::SetInput>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.board else {
+        return no_switchboard();
+    };
+    // The gesture is the operator's explicit confirmation.
+    input.confirmed = true;
+    let receipt = match state.board.set(&input).await {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    // Logged by command, without what a prefix or suffix says.
+    for r in &receipt.receipts {
+        eprintln!(
+            "ag dash: switchboard {} {} (settings): {}",
+            r.agent,
+            r.text.split(' ').next().unwrap_or_default(),
+            if r.ok {
+                "ok"
+            } else {
+                r.error.as_deref().unwrap_or("refused")
+            }
+        );
+    }
+    let board = read_switchboard(&dash, state).await;
+    switchboard_done(Some(&receipt), &board)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProbeRequest {
@@ -991,6 +1110,203 @@ async fn switchboard_repin(State(dash): State<Shared>, headers: HeaderMap) -> Re
     state.board.repin();
     let board = read_switchboard(&dash, state).await;
     switchboard_done(None, &board)
+}
+
+fn no_sessions() -> Response {
+    (StatusCode::NOT_FOUND, "the sessions view is off").into_response()
+}
+
+async fn sessions_script(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        include_str!("../dash-sessions.js"),
+    )
+        .into_response()
+}
+
+/// The sessions' settings as last read; read now when there are none (or `?fresh=1`).
+async fn sessions_get(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.fleet else {
+        return no_sessions();
+    };
+    state.live.asked_ms.store(now_ms(), Ordering::Release);
+    match state.live.latest().filter(|_| !query.contains_key("fresh")) {
+        Some(json) => {
+            state.live.wake.notify_one();
+            board_json(json)
+        }
+        None => no_store(Json(&*read_sessions(&dash, state).await).into_response()),
+    }
+}
+
+/// The sessions' settings, again whenever what they say changes.
+async fn sessions_events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    live_events(dash, &headers, fleet_live, "sessions")
+}
+
+/// Change sessions' settings, and answer with the sessions read after it.
+async fn sessions_set(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(mut input): Json<crate::sessions::SetInput>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.fleet else {
+        return no_sessions();
+    };
+    // The gesture is the operator's explicit confirmation.
+    input.confirmed = true;
+    let receipt = match state.fleet.set(&input).await {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    // Changes are logged for the service journal: which session was told what.
+    for r in &receipt.receipts {
+        eprintln!(
+            "ag dash: sessions {} {}: {}",
+            r.agent,
+            r.text,
+            if r.ok {
+                "ok"
+            } else {
+                r.error.as_deref().unwrap_or("refused")
+            }
+        );
+    }
+    let read = read_sessions(&dash, state).await;
+    no_store(
+        Json(serde_json::json!({
+            "receipts": receipt.receipts,
+            "sent": receipt.sent,
+            "failed": receipt.failed,
+            "sessions": &*read,
+        }))
+        .into_response(),
+    )
+}
+
+/// Message, stop, archive or rename sessions, or stop their jobs; answers
+/// with the sessions read after it.
+async fn sessions_act(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(mut input): Json<crate::sessions::ActInput>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.fleet else {
+        return no_sessions();
+    };
+    // The gesture is the operator's explicit confirmation.
+    input.confirmed = true;
+    let receipt = match state.fleet.act(&input).await {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    // Logged for the service journal: which session, what was done; never
+    // what a message said.
+    for r in &receipt.receipts {
+        eprintln!(
+            "ag dash: sessions {} {}: {}",
+            r.agent,
+            r.text,
+            if r.ok {
+                "ok"
+            } else {
+                r.error.as_deref().unwrap_or("refused")
+            }
+        );
+    }
+    let read = read_sessions(&dash, state).await;
+    no_store(
+        Json(serde_json::json!({
+            "receipts": receipt.receipts,
+            "sent": receipt.sent,
+            "failed": receipt.failed,
+            "sessions": &*read,
+        }))
+        .into_response(),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoopRequest {
+    /// `HOST/SESSION`.
+    agent: String,
+    number: u64,
+    /// `stop` or `resume`.
+    action: String,
+}
+
+/// Stop a loop, schedule or goal, or resume a paused goal; the loops are read again.
+async fn loops_send(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(request): Json<LoopRequest>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let input = crate::loops::LoopsSendInput {
+        selection: crate::model::Selection::default(),
+        agent: request.agent,
+        number: request.number,
+        action: request.action,
+        // The gesture is the operator's explicit confirmation.
+        confirmed: true,
+    };
+    let endpoint = crate::switchboard::agent_key(&input.agent).and_then(|(host, _)| {
+        dash.targets
+            .iter()
+            .find(|(h, _)| h.name == host)
+            .and_then(|(_, endpoints)| endpoints.daemon.clone())
+            .ok_or_else(|| Error::Config(format!("no pi-daemon is configured for {host}")))
+    });
+    let receipt = match endpoint {
+        Ok(endpoint) => crate::loops::send(&endpoint, &input).await,
+        Err(error) => Err(error),
+    };
+    let receipt = match receipt {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    eprintln!(
+        "ag dash: loops {} {}: {}",
+        receipt.agent,
+        receipt.text,
+        if receipt.ok {
+            "ok"
+        } else {
+            receipt.error.as_deref().unwrap_or("refused")
+        }
+    );
+    refresh_loops(&dash, true);
+    let failed = usize::from(!receipt.ok);
+    no_store(
+        Json(serde_json::json!({
+            "receipts": [receipt],
+            "sent": 1 - failed,
+            "failed": failed,
+        }))
+        .into_response(),
+    )
 }
 
 async fn index(
@@ -1140,6 +1456,7 @@ fn summary_of(snapshot: &Snapshot) -> serde_json::Value {
         "audio": {"finished_ms": snapshot.audio.finished_ms, "clips": snapshot.audio.clips},
         "canvases": {"finished_ms": snapshot.canvases.finished_ms, "canvases": snapshot.canvases.canvases},
         "switchboard": {"agents": snapshot.switchboard.agents, "routed": snapshot.switchboard.routed, "calls": snapshot.switchboard.calls},
+        "sessions": {"sessions": snapshot.sessions.sessions, "working": snapshot.sessions.working},
     })
 }
 
@@ -2047,6 +2364,10 @@ pub async fn run(
             enabled: options.switchboard,
             ..SwitchboardStatus::default()
         },
+        sessions: SessionsStatus {
+            enabled: options.sessions,
+            ..SessionsStatus::default()
+        },
         ..Snapshot::default()
     };
     let board = options.switchboard.then(|| BoardState {
@@ -2058,12 +2379,17 @@ pub async fn run(
                 .collect(),
             Some(switchboard::roster_path()),
         ),
-        published: Mutex::new((String::new(), None)),
-        rev: tokio::sync::watch::channel(0).0,
-        watchers: AtomicUsize::new(0),
-        asked_ms: AtomicU64::new(0),
-        wake: tokio::sync::Notify::new(),
-        reading: tokio::sync::Mutex::new(()),
+        live: Live::new(),
+    });
+    let fleet = options.sessions.then(|| FleetState {
+        fleet: Fleet::new(
+            targets
+                .iter()
+                .map(|(host, endpoints)| (host.clone(), endpoints.daemon.clone()))
+                .collect(),
+            config.sessions.window_minutes,
+        ),
+        live: Live::new(),
     });
     crate::store::check_limit(options.tts_lines)?;
     let speech_hosts: Vec<_> = targets.iter().map(|(h, _)| h.clone()).collect();
@@ -2096,6 +2422,7 @@ pub async fn run(
         inflight: Mutex::new(HashSet::new()),
         tts,
         board,
+        fleet,
         previews: tokio::sync::Semaphore::new(PREVIEW_WORKERS),
         watchers: Arc::new(tokio::sync::Semaphore::new(MAX_EVENT_WATCHERS)),
         shutdown: shutdown.clone(),
@@ -2111,8 +2438,15 @@ pub async fn run(
         .route("/api/switchboard", get(switchboard_get))
         .route("/api/switchboard/events", get(switchboard_events))
         .route("/api/switchboard/send", post(switchboard_send))
+        .route("/api/switchboard/set", post(switchboard_set))
         .route("/api/switchboard/probe", post(switchboard_probe))
         .route("/api/switchboard/repin", post(switchboard_repin))
+        .route("/sessions.js", get(sessions_script))
+        .route("/api/sessions", get(sessions_get))
+        .route("/api/sessions/events", get(sessions_events))
+        .route("/api/sessions/set", post(sessions_set))
+        .route("/api/sessions/act", post(sessions_act))
+        .route("/api/loops/send", post(loops_send))
         .route("/api/refresh", post(refresh))
         .route("/api/answer", post(answer))
         .route("/gallery/{*path}", get(gallery_file))
@@ -2179,6 +2513,10 @@ pub async fn run(
         .board
         .is_some()
         .then(|| tokio::spawn(follow_switchboard(dash.clone())));
+    let steward = dash
+        .fleet
+        .is_some()
+        .then(|| tokio::spawn(follow_sessions(dash.clone())));
     let stopping = shutdown.clone();
     let serving = axum::serve(listener, router).with_graceful_shutdown(async move {
         tokio::select! {
@@ -2201,6 +2539,9 @@ pub async fn run(
     }
     if let Some(operator) = operator {
         operator.abort();
+    }
+    if let Some(steward) = steward {
+        steward.abort();
     }
     shutdown.cancel();
     if tokio::time::timeout(Duration::from_secs(4), &mut collector)

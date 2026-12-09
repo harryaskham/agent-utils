@@ -76,7 +76,7 @@ When the receipt carries Cacophony's rendered `visiting` profile (`guidance.text
 
 On reload or restart, the latest active-branch receipt matching **session ID, project, and external provenance** restores the runtime identity without rerunning the CLI or duplicating the registration message. Legacy receipts without a session ID and inherited parent/fork receipts are not restored. With no configured project, a matching receipt can restore its own project. Abandoned branches are not searched.
 
-New sessions, forks, and switches invalidate the old visiting fallback. An old asynchronous registration may finish its CLI request, but cannot append a receipt, announce identity, or clear a new session's in-flight request. Shutdown clears only this runtime's owned session identity; other logical sessions remain registered. `/caco-runtime` shows the current managed, visiting, disabled, in-progress, or unregistered state.
+New sessions, forks, and switches invalidate the old visiting fallback. An old asynchronous registration may finish its CLI request, but cannot append a receipt, announce identity, or clear a new session's in-flight request. Shutdown clears only this runtime's owned session identity; other logical sessions remain registered. `/caco-runtime` shows the current managed, visiting, disabled, in-progress, deregistered, or unregistered state.
 
 ## Manual visiting-agent registration
 
@@ -85,6 +85,17 @@ Use `/caco-agent-register` to register the current session explicitly, including
 Manual and startup registration share the same in-flight request, durable receipt, identity publication, and downstream MCP notification. Repeated commands reuse the existing identity. Receipts restore on reload/restart even with auto-registration off.
 
 `/caco-runtime` distinguishes **unregistered; auto-registration off** from **disabled by DISABLE_PI_CACO** and points to the manual command. The latter is a global kill switch and still blocks manual registration; use `PI_CACO_AUTO_REGISTER=0`, not `DISABLE_PI_CACO=1`, when only boot registration should be disabled.
+
+## Deregistering
+
+`/caco-agent-deregister` removes the current session's visiting registration (`caco agent deregister --id <agent>`). It is the operator's command only: no tool removes a registration, and a managed agent is refused.
+
+- The session's identity is cleared: `/caco-runtime` says it is deregistered, the caco MCP server and (in pi-daemon) the session's `CACO_AGENT_ID` and `CACO_PROJECT` no longer name the agent.
+- The session then **stays unregistered**. With auto-registration on, neither a later run nor a reload registers it again, and its old receipt is not restored. Only `/caco-agent-register` registers it again.
+- On a session that never registered, the command only records that choice, so its first run registers nothing.
+- If Cacophony no longer knows the agent, the session forgets it all the same. Any other refusal is reported and changes nothing.
+
+TUI Pi keeps the choice as a `deregistered` receipt in the session; the Durable module keeps it as `deregistered` in its module state. `ag sessions` and the dash's Sessions view show each pi-daemon session's registration and can register or deregister several at once (see [`ag`](ag.md)).
 
 ## Durable / pi-daemon registration
 
@@ -96,7 +107,7 @@ A visitor registered before host delivery is bound later with the same identity:
 - automatically on a later run, at most every 30 minutes, until a caco that can bind is installed;
 - at once with `/caco-agent-register`, which reports the result.
 
-`/caco-runtime` shows where the session's messages go.
+`/caco-runtime` shows where the session's messages go. `/caco-agent-deregister` works as above; it also removes the visiting identity a session migrated from TUI Pi carries in its variables.
 
 For names it feature-detects and awaits `getSessionName(): Promise<string | undefined>` on the command context or observer info (pi-daemon bd-5fbc06). This generic host API returns the current session's **explicit** name, not an automatically generated title. Hosts without that API, including pi-daemon 1.13.0, continue to register without `--session-name`; no environment, catalog-file, or ID fallback is attempted. Named sessions also require the Cacophony bd-ab5288 CLI option described above.
 

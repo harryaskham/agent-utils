@@ -45,6 +45,9 @@ const LIST_LIMIT: usize = 200;
 pub const MAX_TARGETS: usize = 128;
 /// Characters of a command's arguments.
 pub const MAX_ARGS: usize = 400;
+/// Characters of a voice's or a style's name, and of a prefix or suffix.
+pub const MAX_VOICE: usize = 120;
+pub const MAX_AFFIX: usize = 120;
 /// Roster entries kept (live and gone).
 pub const MAX_ROSTER: usize = 512;
 /// Saved speech settings are re-read every this many reads (the voice
@@ -139,6 +142,139 @@ pub struct Call {
     pub live: bool,
 }
 
+/// How `/tts` speaks: as a session's saved settings state it, and as a
+/// change sets it (only what is given changes).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct TtsSpeech {
+    /// The voice's name; `none` is the provider's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    /// A speaking style, `auto` (a classifier picks each line's) or `none`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// Said before each message; empty for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    /// Whether the agent's questions (`ask_user`) are spoken.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choices: Option<bool>,
+}
+
+/// How `/narrate` speaks, as [`TtsSpeech`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct NarrateSpeech {
+    /// `before` each tool batch, `after` it, or `both`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phases: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    /// Whether the model's reasoning summaries are preferred as its lines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_summaries: Option<bool>,
+}
+
+/// A session's own speech settings: only what it saved. A session that never
+/// ran `/tts` or `/narrate` follows its node's settings and states nothing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Speech {
+    pub tts: TtsSpeech,
+    pub narrate: NarrateSpeech,
+}
+impl Speech {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// These settings with what agent-utils does where nothing is set:
+    /// questions are spoken, narration speaks before each batch and prefers
+    /// reasoning summaries.
+    pub fn with_builtins(mut self) -> Self {
+        self.tts.choices.get_or_insert(true);
+        self.narrate.phases.get_or_insert_with(|| "before".into());
+        self.narrate.reasoning_summaries.get_or_insert(true);
+        self
+    }
+
+    /// What is the session's own, in a few words: `Sonia · 1.2× · auto ·
+    /// prefix · choices off · narrate both`. A session's saved settings
+    /// carry its node's defaults with them; what equals `defaults` (the
+    /// fleet's, as this machine's Pi settings state them) is not said.
+    pub fn summary(&self, defaults: &Speech) -> Vec<String> {
+        let defaults = defaults.clone().with_builtins();
+        fn own<'a, T: PartialEq>(value: &'a Option<T>, default: &Option<T>) -> Option<&'a T> {
+            value.as_ref().filter(|v| default.as_ref() != Some(*v))
+        }
+        let speed = |speed: &f64| format!("{speed}×");
+        let affix = |prefix: bool, suffix: bool| {
+            (prefix || suffix).then(|| if prefix { "prefix" } else { "suffix" }.to_owned())
+        };
+        let (tts, d) = (&self.tts, &defaults.tts);
+        let mut out = vec![];
+        out.extend(own(&tts.voice, &d.voice).map(|v| voice_label(v)));
+        out.extend(own(&tts.speed, &d.speed).map(speed));
+        out.extend(own(&tts.style, &d.style).cloned());
+        out.extend(affix(
+            own(&tts.prefix, &d.prefix).is_some(),
+            own(&tts.suffix, &d.suffix).is_some(),
+        ));
+        out.extend(own(&tts.choices, &d.choices).map(|on| format!("choices {}", on_off(*on))));
+        let (narrate, d) = (&self.narrate, &defaults.narrate);
+        let mut said: Vec<String> = vec![];
+        said.extend(own(&narrate.phases, &d.phases).cloned());
+        said.extend(own(&narrate.speed, &d.speed).map(speed));
+        said.extend(own(&narrate.style, &d.style).cloned());
+        said.extend(affix(
+            own(&narrate.prefix, &d.prefix).is_some(),
+            own(&narrate.suffix, &d.suffix).is_some(),
+        ));
+        said.extend(
+            own(&narrate.reasoning_summaries, &d.reasoning_summaries)
+                .map(|on| if *on { "summaries" } else { "no summaries" }.to_owned()),
+        );
+        if !said.is_empty() {
+            out.push(format!("narrate {}", said.join(" ")));
+        }
+        out
+    }
+}
+
+/// A voice by its given name: `en-GB-SoniaNeural` and
+/// `en-US-Ava:DragonHDLatestNeural` are `Sonia` and `Ava`.
+pub fn voice_label(voice: &str) -> String {
+    let name = voice.split(':').next().unwrap_or(voice);
+    let mut parts = name.split('-');
+    let locale = |part: Option<&str>, len: std::ops::RangeInclusive<usize>| {
+        part.is_some_and(|p| len.contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphabetic()))
+    };
+    let given = if locale(parts.next(), 2..=3) && locale(parts.next(), 2..=4) {
+        parts.collect::<Vec<_>>().join("-")
+    } else {
+        name.to_owned()
+    };
+    let given = ["MultilingualNeural", "Neural", "Multilingual"]
+        .iter()
+        .find_map(|suffix| given.strip_suffix(suffix))
+        .unwrap_or(&given);
+    if given.is_empty() {
+        voice.to_owned()
+    } else {
+        given.to_owned()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Agent {
     /// `HOST/SESSION`: what commands address.
@@ -164,6 +300,9 @@ pub struct Agent {
     pub solo: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<Call>,
+    /// Voice, style, prefix and the like, where the session saved its own.
+    #[serde(default, skip_serializing_if = "Speech::is_empty")]
+    pub speech: Speech,
 }
 
 /// A voice alias from Pi's settings (`agentUtils.voice.aliases`).
@@ -213,6 +352,14 @@ pub struct Switchboard {
     /// Agents with a route on, and live calls.
     pub routed: usize,
     pub calls: usize,
+    /// The voices sessions are given from (Pi's `agentUtils.tts.voices`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voices: Vec<String>,
+    /// How a session that set nothing speaks, as far as this machine's Pi
+    /// settings say (a session's own voice comes from `voices` when there
+    /// are some). An agent's `speech` carries these with it once it saved.
+    #[serde(default, skip_serializing_if = "Speech::is_empty")]
+    pub speech_defaults: Speech,
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +381,10 @@ pub struct Defaults {
     /// Plain `enabled` values; none when unset or computed (`$boolCommand`).
     pub tts_on: Option<bool>,
     pub narrate_on: Option<bool>,
+    /// The pool sessions' voices come from (`agentUtils.tts.voices`).
+    pub voices: Vec<String>,
+    /// Voice, speed, style, prefix and the like, as the settings state them.
+    pub speech: Speech,
 }
 
 fn text_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -317,7 +468,45 @@ impl Defaults {
                 }
             }
         }
+        // A plain value of the settings: a computed one (`{"$command": …}`) is not known here.
+        let plain = |section: &str, key: &str| {
+            text_at(au, &[section, key])
+                .filter(|v| !v.chars().any(char::is_control) && v.len() <= 255)
+                .map(str::to_owned)
+        };
+        let said = |section: &str, key: &str| {
+            au.get(section)
+                .and_then(|s| s.get(key))
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty() && !v.chars().any(char::is_control) && v.len() <= 1024)
+                .map(str::to_owned)
+        };
+        let flag = |section: &str, key: &str| {
+            au.get(section)
+                .and_then(|s| s.get(key))
+                .and_then(Value::as_bool)
+        };
+        let speed = |section: &str| speed_of(au.get(section).and_then(|s| s.get("speed")));
+        let speech = Speech {
+            tts: TtsSpeech {
+                voice: plain("tts", "voice"),
+                speed: speed("tts"),
+                style: plain("tts", "style"),
+                prefix: said("tts", "prefix"),
+                suffix: said("tts", "suffix"),
+                choices: flag("choice", "speechEnabled"),
+            },
+            narrate: NarrateSpeech {
+                phases: plain("narrate", "phases"),
+                speed: speed("narrate"),
+                style: plain("narrate", "style"),
+                prefix: said("narrate", "prefix"),
+                suffix: said("narrate", "suffix"),
+                reasoning_summaries: flag("narrate", "reasoningSummaries"),
+            },
+        };
         Self {
+            speech,
             server: text_at(au, &["tts", "server"]).map(str::to_owned),
             tts_sink: text_at(au, &["tts", "device"])
                 .or_else(|| text_at(au, &["tts", "sink"]))
@@ -341,6 +530,18 @@ impl Defaults {
                 .get("narrate")
                 .and_then(|t| t.get("enabled"))
                 .and_then(Value::as_bool),
+            voices: au
+                .get("tts")
+                .and_then(|t| t.get("voices"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|v| named(v, MAX_VOICE))
+                .map(str::to_owned)
+                .take(64)
+                .collect(),
         }
     }
 
@@ -400,6 +601,17 @@ pub struct Saved {
     pub narrate_on: Option<bool>,
     /// `Some(None)`: "as /tts" (`sink=tts`).
     pub narrate_sink: Option<Option<String>>,
+    pub speech: Speech,
+}
+
+/// A speed as the commands save it: a number, or its text.
+fn speed_of(value: Option<&Value>) -> Option<f64> {
+    let speed = match value? {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }?;
+    (speed.is_finite() && speed > 0.0).then_some(speed)
 }
 
 /// `values.settings` of the `tts` module state; none when the session saved nothing.
@@ -418,6 +630,16 @@ pub fn saved_speech(module_state: &Value) -> Option<Saved> {
             .map(str::to_owned)
     };
     let flag = |v: &Value, key: &str| v.get(key).and_then(Value::as_bool);
+    // `voice=none` is saved as written: the provider's own, none of the session's.
+    let own = |value: Option<String>| {
+        value.filter(|v| !matches!(v.to_ascii_lowercase().as_str(), "none" | "null" | "unset"))
+    };
+    // What is said around a message, as it is: its spaces are part of it.
+    let affix = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+    };
     Some(Saved {
         tts_on: flag(tts, "enabled"),
         tts_sink: name(speech.get("sink")).or_else(|| name(speech.get("device"))),
@@ -432,6 +654,24 @@ pub fn saved_speech(module_state: &Value) -> Option<Saved> {
             .unwrap_or(false),
         narrate_on: flag(narrate, "enabled"),
         narrate_sink: name(narrate.get("sink")).map(|s| own_sink(Some(&s))),
+        speech: Speech {
+            tts: TtsSpeech {
+                voice: own(name(speech.get("voice"))),
+                speed: speed_of(speech.get("speed")),
+                style: own(name(speech.get("style"))),
+                prefix: affix(tts.get("prefix")),
+                suffix: affix(tts.get("suffix")),
+                choices: flag(tts, "choices"),
+            },
+            narrate: NarrateSpeech {
+                phases: name(narrate.get("phases")),
+                speed: speed_of(narrate.get("speed")),
+                style: own(name(narrate.get("style"))),
+                prefix: affix(narrate.get("prefix")),
+                suffix: affix(narrate.get("suffix")),
+                reasoning_summaries: flag(narrate, "reasoningSummaries"),
+            },
+        },
     })
 }
 
@@ -1218,6 +1458,7 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
                 focus: saved.focus,
                 solo: saved.solo,
                 call,
+                speech: saved.speech.clone(),
                 ..Agent::default()
             });
         }
@@ -1430,6 +1671,8 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
         roster_pinned_ms: roster.pinned_ms,
         routed,
         calls,
+        voices: defaults.voices.clone(),
+        speech_defaults: defaults.speech.clone(),
     }
 }
 
@@ -1472,6 +1715,189 @@ pub struct SendReceipt {
     pub receipts: Vec<Receipt>,
     pub sent: usize,
     pub failed: usize,
+}
+
+/// How agents speak: `/tts` and `/narrate` settings for each named agent.
+/// Whether each speaks at all stays as it was.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SetInput {
+    /// Agents to address: `HOST/SESSION` keys (as the board lists them).
+    pub agents: Vec<String>,
+    pub tts: TtsSpeech,
+    pub narrate: NarrateSpeech,
+    /// Required: this changes how agents on other machines sound.
+    pub confirmed: bool,
+}
+
+/// A voice's or a style's name: letters, digits and `-_.:()`. Nothing the
+/// session could take for a variable (`$NAME`) or another setting.
+fn named(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:()".contains(c))
+}
+
+/// One argument's value as the commands read it: quoted, with `\\` and `'` escaped.
+fn quoted(value: &str) -> String {
+    let mut out = String::from("'");
+    for c in value.chars() {
+        if c == '\\' || c == '\'' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('\'');
+    out
+}
+
+fn speed_arg(what: &str, speed: f64) -> Result<String> {
+    if !speed.is_finite() || !(0.25..=4.0).contains(&speed) {
+        return Err(Error::Invalid(format!("{what} speed must be 0.25 to 4")));
+    }
+    Ok(format!("speed={speed}"))
+}
+
+fn name_arg(what: &str, key: &str, value: &str, max: usize) -> Result<String> {
+    let value = value.trim();
+    if !named(value, max) {
+        return Err(Error::Invalid(format!(
+            "{what} {key} must be a name of at most {max} letters, digits and -_.:()"
+        )));
+    }
+    Ok(format!("{key}={value}"))
+}
+
+/// A prefix or suffix: one printable line. A `$` is refused: the session
+/// would read `$NAME` from its own environment and say it aloud.
+fn affix_arg(what: &str, key: &str, value: &str) -> Result<String> {
+    if value.chars().count() > MAX_AFFIX || value.chars().any(char::is_control) {
+        return Err(Error::Invalid(format!(
+            "{what} {key} must be one line of at most {MAX_AFFIX} characters"
+        )));
+    }
+    if value.contains('$') {
+        return Err(Error::Invalid(format!("{what} {key} cannot contain $")));
+    }
+    Ok(format!("{key}={}", quoted(value)))
+}
+
+const fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// `/tts`'s arguments for a change; none when it changes nothing of `/tts`.
+pub fn tts_args(set: &TtsSpeech) -> Result<Option<String>> {
+    let mut args = vec![];
+    if let Some(voice) = &set.voice {
+        args.push(name_arg("/tts", "voice", voice, MAX_VOICE)?);
+    }
+    if let Some(speed) = set.speed {
+        args.push(speed_arg("/tts", speed)?);
+    }
+    if let Some(style) = &set.style {
+        args.push(name_arg("/tts", "style", style, MAX_VOICE)?);
+    }
+    if let Some(prefix) = &set.prefix {
+        args.push(affix_arg("/tts", "prefix", prefix)?);
+    }
+    if let Some(suffix) = &set.suffix {
+        args.push(affix_arg("/tts", "suffix", suffix)?);
+    }
+    if let Some(choices) = set.choices {
+        args.push(format!("choices={}", on_off(choices)));
+    }
+    Ok((!args.is_empty()).then(|| args.join(" ")))
+}
+
+/// `/narrate`'s arguments for a change, without `enabled=` (each session
+/// keeps its own); none when it changes nothing of `/narrate`.
+pub fn narrate_args(set: &NarrateSpeech) -> Result<Option<String>> {
+    let mut args = vec![];
+    if let Some(phases) = &set.phases {
+        if !matches!(phases.as_str(), "before" | "after" | "both") {
+            return Err(Error::Invalid(
+                "/narrate phases must be before, after or both".into(),
+            ));
+        }
+        args.push(format!("phases={phases}"));
+    }
+    if let Some(speed) = set.speed {
+        args.push(speed_arg("/narrate", speed)?);
+    }
+    if let Some(style) = &set.style {
+        args.push(name_arg("/narrate", "style", style, MAX_VOICE)?);
+    }
+    if let Some(prefix) = &set.prefix {
+        args.push(affix_arg("/narrate", "prefix", prefix)?);
+    }
+    if let Some(suffix) = &set.suffix {
+        args.push(affix_arg("/narrate", "suffix", suffix)?);
+    }
+    if let Some(prefer) = set.reasoning_summaries {
+        args.push(format!("reasoning_summaries={}", on_off(prefer)));
+    }
+    Ok((!args.is_empty()).then(|| args.join(" ")))
+}
+
+/// What a change does for one agent: its commands' arguments, and whether
+/// each channel is on as far as the board knows (none: the session is asked).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetOrder {
+    pub agent: String,
+    pub session: String,
+    pub tts: Option<(String, Option<bool>)>,
+    pub narrate: Option<(String, Option<bool>)>,
+}
+
+/// Whether a channel is on, when the session itself said so (its status or
+/// its saved settings): an assumed route, or a call's, is not its setting.
+fn known(channel: &Channel) -> Option<bool> {
+    matches!(channel.basis.as_str(), "reported" | "set").then_some(channel.on)
+}
+
+/// A change's orders, one per agent, validated before anything is sent.
+pub fn plan_set(input: &SetInput, board: Option<&Switchboard>) -> Result<Vec<SetOrder>> {
+    if input.agents.is_empty() || input.agents.len() > MAX_TARGETS {
+        return Err(Error::Invalid(format!("address 1–{MAX_TARGETS} agents")));
+    }
+    let tts = tts_args(&input.tts)?;
+    let narrate = narrate_args(&input.narrate)?;
+    if tts.is_none() && narrate.is_none() {
+        return Err(Error::Invalid(
+            "name a setting: voice, speed, style, prefix, suffix, choices, phases or reasoning summaries".into(),
+        ));
+    }
+    for args in [&tts, &narrate].into_iter().flatten() {
+        // `enabled=off` is still to be added to /narrate's.
+        if args.chars().count() + 12 > MAX_ARGS {
+            return Err(Error::Invalid(format!(
+                "the settings come to more than {MAX_ARGS} characters"
+            )));
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for key in &input.agents {
+        let (_, session) = agent_key(key)?;
+        if !seen.insert(key) {
+            continue;
+        }
+        let agent = board.and_then(|b| b.agents.iter().find(|a| &a.key == key));
+        out.push(SetOrder {
+            agent: key.clone(),
+            session: session.to_owned(),
+            tts: tts
+                .clone()
+                .map(|args| (args, agent.and_then(|a| known(&a.tts)))),
+            narrate: narrate
+                .clone()
+                .map(|args| (args, agent.and_then(|a| known(&a.narrate)))),
+        });
+    }
+    Ok(out)
 }
 
 /// `/COMMAND ARGS`, when the command is one the switchboard sends and its
@@ -1578,6 +2004,41 @@ impl Order {
     }
 }
 
+/// Submit one command to its session and say what came of it.
+async fn submit(chord: &mut Chord, order: &Order) -> Receipt {
+    let Order {
+        agent,
+        session,
+        text,
+    } = order;
+    let params = json!({ "sessionId": session, "requestId": request_id(), "content": text });
+    match chord.call("conversation.submit", params).await {
+        Ok(result) => {
+            let notices: Vec<String> = result
+                .get("notices")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|n| crate::terminal_text(n).chars().take(2000).collect())
+                .collect();
+            // A module command answers `{command, status, notices}`; anything
+            // else was taken as a prompt: the node's agent-utils lacks it.
+            let ran = result.get("command").and_then(Value::as_str).is_some();
+            let command = text.trim_start_matches('/').split(' ').next().unwrap_or("");
+            Receipt {
+                agent: agent.clone(),
+                text: text.clone(),
+                ok: ran && !failed(command, &notices),
+                error: (!ran)
+                    .then(|| format!("{} is not a command there: it was sent as a message", text)),
+                notices,
+            }
+        }
+        Err(error) => order.failed(error.to_string()),
+    }
+}
+
 /// Submit commands to one node's sessions, in order, on one connection.
 async fn send_node(endpoint: &Endpoint, commands: &[Order]) -> Vec<Receipt> {
     let mut receipts = vec![];
@@ -1591,39 +2052,99 @@ async fn send_node(endpoint: &Endpoint, commands: &[Order]) -> Vec<Receipt> {
         }
     };
     for order in commands {
-        let Order {
-            agent,
-            session,
-            text,
-        } = order;
-        let params = json!({ "sessionId": session, "requestId": request_id(), "content": text });
-        let receipt = match chord.call("conversation.submit", params).await {
-            Ok(result) => {
-                let notices: Vec<String> = result
-                    .get("notices")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(|n| crate::terminal_text(n).chars().take(2000).collect())
-                    .collect();
-                // A module command answers `{command, status, notices}`; anything
-                // else was taken as a prompt: the node's agent-utils lacks it.
-                let ran = result.get("command").and_then(Value::as_str).is_some();
-                let command = text.trim_start_matches('/').split(' ').next().unwrap_or("");
-                Receipt {
-                    agent: agent.clone(),
-                    text: text.clone(),
-                    ok: ran && !failed(command, &notices),
-                    error: (!ran).then(|| {
-                        format!("{} is not a command there: it was sent as a message", text)
-                    }),
-                    notices,
-                }
+        receipts.push(submit(&mut chord, order).await);
+    }
+    chord.close().await;
+    receipts
+}
+
+/// Change how one node's sessions speak, on one connection. Each session
+/// keeps whether it speaks: `/tts KEY=VALUE` switches `/tts` on, so a silent
+/// session gets `/tts off` after it; `/narrate` is told `enabled=` as it was.
+/// Where the board only assumes a session's state, the session is asked first
+/// (`/tts status`), and left alone when it does not say.
+async fn set_node(endpoint: &Endpoint, orders: &[SetOrder]) -> Vec<Receipt> {
+    let refuse = |order: &SetOrder, error: &str| {
+        let mut out = vec![];
+        for (command, part) in [("tts", &order.tts), ("narrate", &order.narrate)] {
+            if let Some((args, _)) = part {
+                out.push(Receipt {
+                    agent: order.agent.clone(),
+                    text: format!("/{command} {args}"),
+                    ok: false,
+                    notices: vec![],
+                    error: Some(error.to_owned()),
+                });
             }
-            Err(error) => order.failed(error.to_string()),
+        }
+        out
+    };
+    let mut chord = match Chord::connect(endpoint).await {
+        Ok(chord) => chord,
+        Err(error) => {
+            return orders
+                .iter()
+                .flat_map(|order| refuse(order, &error.to_string()))
+                .collect();
+        }
+    };
+    let mut receipts = vec![];
+    for order in orders {
+        // Only a command the session lists is submitted: pi-daemon takes
+        // anything else as a prompt for the agent.
+        let kinds = match chord.command_kinds(&order.session).await {
+            Ok(kinds) => kinds,
+            Err(error) => {
+                receipts.extend(refuse(order, &error.to_string()));
+                continue;
+            }
         };
-        receipts.push(receipt);
+        for (command, part) in [("tts", &order.tts), ("narrate", &order.narrate)] {
+            let Some((args, on)) = part else { continue };
+            let line = |text: String| Order {
+                agent: order.agent.clone(),
+                session: order.session.clone(),
+                text,
+            };
+            let change = line(format!("/{command} {args}"));
+            if kinds.get(command).is_none_or(|kind| kind == "builtin") {
+                receipts
+                    .push(change.failed(format!("/{command} is not a command in that session")));
+                continue;
+            }
+            let on = match on {
+                Some(on) => *on,
+                None => {
+                    let asked = submit(&mut chord, &line(format!("/{command} status"))).await;
+                    let said = asked.notices.iter().find_map(|notice| match command {
+                        "tts" => tts_status(notice).map(|(on, _)| on),
+                        _ => narrate_status(notice).map(|(on, _)| on),
+                    });
+                    let ok = asked.ok;
+                    receipts.push(asked);
+                    match said {
+                        Some(on) if ok => on,
+                        _ => {
+                            receipts.push(change.failed(format!(
+                                "the session did not say whether /{command} is on: nothing was changed"
+                            )));
+                            continue;
+                        }
+                    }
+                }
+            };
+            if command == "narrate" {
+                let change = line(format!("/narrate {args} enabled={}", on_off(on)));
+                receipts.push(submit(&mut chord, &change).await);
+                continue;
+            }
+            let changed = submit(&mut chord, &change).await;
+            // Whatever came of it, a session that was silent is silent again.
+            receipts.push(changed);
+            if !on {
+                receipts.push(submit(&mut chord, &line("/tts off".into())).await);
+            }
+        }
     }
     chord.close().await;
     receipts
@@ -1651,6 +2172,9 @@ pub struct Board {
     links: tokio::sync::Mutex<HashMap<String, NodeLink>>,
     canon: tokio::sync::Mutex<HashMap<String, String>>,
     reports: Mutex<HashMap<String, Reported>>,
+    /// Counts the commands' answers taken in (under `reports`): a read that
+    /// one arrived during may hold settings from before it.
+    answers: std::sync::atomic::AtomicU64,
     roster: Mutex<Roster>,
     latest: Mutex<Option<Arc<Switchboard>>>,
     roster_path: Option<PathBuf>,
@@ -1895,6 +2419,7 @@ impl Board {
             links: tokio::sync::Mutex::new(HashMap::new()),
             canon: tokio::sync::Mutex::new(HashMap::new()),
             reports: Mutex::new(HashMap::new()),
+            answers: std::sync::atomic::AtomicU64::new(0),
             roster: Mutex::new(roster),
             latest: Mutex::new(None),
             roster_path,
@@ -1970,6 +2495,7 @@ impl Board {
     /// Read every Pulse server and node, and assemble the board.
     pub async fn refresh(&self) -> Arc<Switchboard> {
         let now_ms = crate::doctor::now_ms();
+        let answers = self.answers.load(std::sync::atomic::Ordering::SeqCst);
         let sb = &self.config.switchboard;
         let window_ms = sb.window_minutes.saturating_mul(60_000);
 
@@ -2090,12 +2616,17 @@ impl Board {
 
         let board = {
             let mut reports = guard(&self.reports);
-            // A report stands with the settings first read after it.
+            // A report stands with the settings first read after it. A read
+            // that a command's answer arrived during may have been made
+            // before the command: its settings are not that report's, and
+            // the next read's are.
+            let after = self.answers.load(std::sync::atomic::Ordering::SeqCst) == answers;
             for node in &nodes {
                 for session in &node.sessions {
                     let key = format!("{}/{}", node.host, session.id);
                     if let Some(report) = reports.get_mut(&key) {
                         match &report.fingerprint {
+                            None if !after => {}
                             None => report.fingerprint = Some(session.fingerprint.clone()),
                             Some(f) if *f != session.fingerprint => {
                                 reports.remove(&key);
@@ -2171,9 +2702,18 @@ impl Board {
             .into_iter()
             .flatten()
             .collect();
-        // What each session answered is its state now.
+        let hosts: Vec<&str> = by_node.iter().map(|(host, _)| host.as_str()).collect();
+        self.absorb(&receipts, &hosts).await;
+        receipts
+    }
+
+    /// What each session answered is its state now; its node's saved
+    /// settings are read again at the next read.
+    async fn absorb(&self, receipts: &[Receipt], hosts: &[&str]) {
         {
             let mut reports = guard(&self.reports);
+            self.answers
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             for receipt in receipts.iter().filter(|r| r.error.is_none()) {
                 let tts = receipt.notices.iter().find_map(|n| tts_status(n));
                 let narrate = receipt.notices.iter().find_map(|n| narrate_status(n));
@@ -2191,12 +2731,65 @@ impl Board {
             }
         }
         let mut links = self.links.lock().await;
-        for (host, _) in &by_node {
-            if let Some(link) = links.get_mut(host) {
+        for host in hosts {
+            if let Some(link) = links.get_mut(*host) {
                 link.dirty = true;
             }
         }
-        receipts
+    }
+
+    /// Change how agents speak (see [`plan_set`] and [`SetInput`]): voice,
+    /// speed, style, prefix, suffix, spoken choices, narration's phases.
+    pub async fn set(&self, input: &SetInput) -> Result<SendReceipt> {
+        if !input.confirmed {
+            return Err(Error::Invalid(
+                "confirmed=true is required: this changes how agents sound".into(),
+            ));
+        }
+        let orders = plan_set(input, self.latest().as_deref())?;
+        let mut by_node: Vec<(String, Vec<SetOrder>)> = vec![];
+        for order in orders {
+            let host = order.agent.split_once('/').map_or("", |(host, _)| host);
+            match by_node.iter_mut().find(|(name, _)| name == host) {
+                Some(entry) => entry.1.push(order),
+                None => by_node.push((host.to_owned(), vec![order])),
+            }
+        }
+        let sent = by_node.iter().map(|(host, orders)| async move {
+            match self.endpoint(host) {
+                Some(endpoint) => set_node(endpoint, orders).await,
+                None => orders
+                    .iter()
+                    .flat_map(|order| {
+                        [("tts", &order.tts), ("narrate", &order.narrate)]
+                            .into_iter()
+                            .filter_map(|(command, part)| {
+                                part.as_ref().map(|(args, _)| Receipt {
+                                    agent: order.agent.clone(),
+                                    text: format!("/{command} {args}"),
+                                    ok: false,
+                                    notices: vec![],
+                                    error: Some(format!("no pi-daemon is configured for {host}")),
+                                })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect(),
+            }
+        });
+        let receipts: Vec<Receipt> = futures_util::future::join_all(sent)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        let hosts: Vec<&str> = by_node.iter().map(|(host, _)| host.as_str()).collect();
+        self.absorb(&receipts, &hosts).await;
+        let failed = receipts.iter().filter(|r| !r.ok).count();
+        Ok(SendReceipt {
+            sent: receipts.len() - failed,
+            failed,
+            receipts,
+        })
     }
 
     /// Send a command to agents (see [`plan`]).
@@ -2267,6 +2860,22 @@ pub struct SwitchboardSendInput {
     pub confirmed: bool,
 }
 
+/// Speech settings for agents named as the operator would: see [`resolve`].
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SwitchboardSetInput {
+    #[serde(flatten)]
+    pub selection: crate::model::Selection,
+    /// Agents, as for a send.
+    pub agents: Vec<String>,
+    /// `/tts`: voice, speed, style, prefix, suffix, choices. Only what is given changes.
+    pub tts: TtsSpeech,
+    /// `/narrate`: phases, speed, style, prefix, suffix, reasoning_summaries.
+    pub narrate: NarrateSpeech,
+    /// Required: this changes how agents on other machines sound.
+    pub confirmed: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct SwitchboardProbeInput {
@@ -2331,6 +2940,133 @@ mod tests {
 
     const NOW: u64 = 1_800_000_000_000;
 
+    #[test]
+    fn speech_settings_become_one_line_of_arguments_that_names_no_variable() {
+        let tts = TtsSpeech {
+            voice: Some("en-US-Ava:DragonHDLatestNeural".into()),
+            speed: Some(1.5),
+            style: Some("auto".into()),
+            prefix: Some("it's \\ here: ".into()),
+            suffix: Some(String::new()),
+            choices: Some(true),
+        };
+        assert_eq!(
+            tts_args(&tts).unwrap().unwrap(),
+            "voice=en-US-Ava:DragonHDLatestNeural speed=1.5 style=auto prefix='it\\'s \\\\ here: ' suffix='' choices=on"
+        );
+        assert_eq!(tts_args(&TtsSpeech::default()).unwrap(), None);
+        let narrate = NarrateSpeech {
+            phases: Some("after".into()),
+            reasoning_summaries: Some(false),
+            ..NarrateSpeech::default()
+        };
+        assert_eq!(
+            narrate_args(&narrate).unwrap().unwrap(),
+            "phases=after reasoning_summaries=off"
+        );
+        // A session reads $NAME from its own environment: never from here.
+        for bad in ["$HOME", "a b", "x=y", "a'b", "", "${X}", "ü"] {
+            let set = TtsSpeech {
+                voice: Some(bad.into()),
+                ..TtsSpeech::default()
+            };
+            assert!(tts_args(&set).is_err(), "{bad:?}");
+        }
+        for bad in ["say $HOME", "two\nlines", &"x".repeat(MAX_AFFIX + 1)] {
+            let set = NarrateSpeech {
+                prefix: Some(bad.into()),
+                ..NarrateSpeech::default()
+            };
+            assert!(narrate_args(&set).is_err(), "{bad:?}");
+        }
+        for bad in [0.0, 0.2, 4.5, f64::NAN, f64::INFINITY] {
+            let set = TtsSpeech {
+                speed: Some(bad),
+                ..TtsSpeech::default()
+            };
+            assert!(tts_args(&set).is_err(), "{bad}");
+        }
+
+        // Whether a channel is on is the session's word, not an assumption.
+        let channel = |on: bool, basis: &str| Channel {
+            on,
+            basis: basis.into(),
+            ..Channel::default()
+        };
+        let board = Switchboard {
+            agents: vec![
+                Agent {
+                    key: "vega/a".into(),
+                    tts: channel(false, "set"),
+                    narrate: channel(true, "assumed"),
+                    ..Agent::default()
+                },
+                Agent {
+                    key: "vega/b".into(),
+                    tts: channel(true, "call"),
+                    narrate: channel(false, "reported"),
+                    ..Agent::default()
+                },
+            ],
+            ..Switchboard::default()
+        };
+        let input = SetInput {
+            agents: vec![
+                "vega/a".into(),
+                "vega/b".into(),
+                "vega/a".into(),
+                "lyra/new".into(),
+            ],
+            tts: TtsSpeech {
+                voice: Some("alloy".into()),
+                ..TtsSpeech::default()
+            },
+            narrate,
+            confirmed: true,
+        };
+        let orders = plan_set(&input, Some(&board)).unwrap();
+        let said: Vec<_> = orders
+            .iter()
+            .map(|o| {
+                (
+                    o.agent.as_str(),
+                    o.tts.as_ref().unwrap().1,
+                    o.narrate.as_ref().unwrap().1,
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("vega/a", Some(false), None),
+                ("vega/b", None, Some(false)),
+                ("lyra/new", None, None)
+            ],
+            "once each; a call's output and an assumption are asked about"
+        );
+        assert_eq!(orders[0].tts.as_ref().unwrap().0, "voice=alloy");
+        assert!(
+            plan_set(
+                &SetInput {
+                    agents: vec!["vega/a".into()],
+                    ..SetInput::default()
+                },
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            plan_set(
+                &SetInput {
+                    tts: input.tts.clone(),
+                    ..SetInput::default()
+                },
+                None
+            )
+            .is_err()
+        );
+    }
+
     fn session(id: &str, title: &str, profile: &str) -> SessionRead {
         SessionRead {
             id: id.into(),
@@ -2379,6 +3115,94 @@ mod tests {
         assert_eq!(saved.narrate_sink, Some(None), "sink=tts: as /tts");
         assert_eq!(saved_speech(&json!({"values": {"spoken": []}})), None);
         assert_eq!(saved_speech(&Value::Null), None);
+        assert!(saved.speech.is_empty(), "nothing of its own: nothing said");
+
+        // Voice, style and the like: what the session saved, as it saved it.
+        let saved = saved_speech(&json!({"values": {"settings": {"version": 1,
+            "tts": {"enabled": true, "prefix": "Build agent: ", "suffix": "", "choices": false,
+                    "speech": {"voice": "en-GB-SoniaNeural", "speed": "1.25", "style": "none"}},
+            "narrate": {"enabled": false, "phases": "both", "speed": 2, "style": "auto", "reasoningSummaries": false}}}}))
+        .unwrap();
+        assert_eq!(
+            saved.speech.tts,
+            TtsSpeech {
+                voice: Some("en-GB-SoniaNeural".into()),
+                speed: Some(1.25),
+                style: None,
+                prefix: Some("Build agent: ".into()),
+                suffix: None,
+                choices: Some(false),
+            }
+        );
+        assert_eq!(
+            saved.speech.narrate,
+            NarrateSpeech {
+                phases: Some("both".into()),
+                speed: Some(2.0),
+                style: Some("auto".into()),
+                reasoning_summaries: Some(false),
+                ..NarrateSpeech::default()
+            }
+        );
+        assert_eq!(
+            saved.speech.summary(&Speech::default()),
+            [
+                "Sonia",
+                "1.25×",
+                "prefix",
+                "choices off",
+                "narrate both 2× auto no summaries"
+            ]
+        );
+        // A session's saved settings carry its node's defaults: what the
+        // fleet's settings say anyway is not the session's own.
+        let fleet = Defaults::from_settings(&json!({"agentUtils": {
+            "tts": {"voice": "en-US-AvaNeural", "speed": 1.25, "style": {"$command": "echo auto"}, "prefix": "Build agent: ", "suffix": ""},
+            "choice": {"speechEnabled": false},
+            "narrate": {"speed": "2", "phases": "both", "reasoningSummaries": true}}}))
+        .speech;
+        assert_eq!(
+            fleet.tts.prefix.as_deref(),
+            Some("Build agent: "),
+            "as written"
+        );
+        assert_eq!(
+            (fleet.tts.speed, fleet.narrate.speed),
+            (Some(1.25), Some(2.0))
+        );
+        assert_eq!(
+            fleet.tts.style, None,
+            "a computed setting is not known here"
+        );
+        assert_eq!(
+            saved.speech.summary(&fleet),
+            ["Sonia", "narrate auto no summaries"]
+        );
+        let spoken = Speech {
+            tts: TtsSpeech {
+                choices: Some(true),
+                ..TtsSpeech::default()
+            },
+            narrate: NarrateSpeech {
+                phases: Some("before".into()),
+                reasoning_summaries: Some(true),
+                ..NarrateSpeech::default()
+            },
+        };
+        assert!(
+            spoken.summary(&Speech::default()).is_empty(),
+            "what every session does"
+        );
+        assert_eq!(spoken.summary(&fleet), ["choices on", "narrate before"]);
+        for (voice, given) in [
+            ("en-GB-SoniaNeural", "Sonia"),
+            ("en-US-Ava:DragonHDLatestNeural", "Ava"),
+            ("en-US-AndrewMultilingualNeural", "Andrew"),
+            ("alloy", "alloy"),
+            ("en-GB-Neural", "en-GB-Neural"),
+        ] {
+            assert_eq!(voice_label(voice), given);
+        }
 
         assert_eq!(
             tts_status(

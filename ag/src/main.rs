@@ -121,8 +121,16 @@ enum Commands {
     },
     /// Check each node: SSH/ag, pi-daemon, its bridge, Paratenic, speech feed and media caches.
     Doctor,
-    /// List the loops, schedules and goals (/loop, /after, /cron, /goal) live in pi-daemon sessions.
-    Loops,
+    /// List the loops, schedules and goals (/loop, /after, /cron, /goal) live in pi-daemon sessions; stop or resume one.
+    Loops {
+        #[command(subcommand)]
+        command: Option<LoopsCommand>,
+    },
+    /// Every pi-daemon session's model, thinking level, context and visual thoughts; set changes them.
+    Sessions {
+        #[command(subcommand)]
+        command: Option<SessionsCommand>,
+    },
     /// The speech switchboard: which agents speak through which sinks and
     /// listen on which microphones; send, probe and repin change it.
     Switchboard {
@@ -178,6 +186,9 @@ enum Commands {
         /// Do not serve the speech switchboard.
         #[arg(long)]
         no_switchboard: bool,
+        /// Do not serve the sessions' settings (the Sessions tab).
+        #[arg(long)]
+        no_sessions: bool,
         /// Canvas poll seconds: list nodes, export changed canvases (default dash.canvas_refresh_seconds).
         #[arg(long)]
         canvas_refresh: Option<u64>,
@@ -246,6 +257,97 @@ enum ChoicesCommand {
     },
 }
 #[derive(Subcommand)]
+enum LoopsCommand {
+    /// Stop a loop, schedule or goal: `ag loops stop vega/chord-1a2b 3`.
+    Stop {
+        /// The session: HOST/SESSION, as `ag loops --json` lists it.
+        agent: String,
+        /// The loop's number in that session.
+        number: u64,
+    },
+    /// Resume a paused goal.
+    Resume { agent: String, number: u64 },
+}
+#[derive(Subcommand)]
+enum SessionsCommand {
+    /// Change sessions' settings: `ag sessions set -a vega/planner --model github-copilot/claude-opus-5.5 --thinking high`.
+    Set {
+        /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
+        #[arg(short = 'a', long = "session")]
+        sessions: Vec<String>,
+        /// Every listed session of the selected nodes (--host narrows).
+        #[arg(long, conflicts_with = "sessions")]
+        all: bool,
+        /// provider/model, one the node lists.
+        #[arg(long)]
+        model: Option<String>,
+        /// off, minimal, low, medium, high, xhigh or max: a level the model has.
+        #[arg(long)]
+        thinking: Option<String>,
+        /// The context limit: 500k, 1.2m; off removes it.
+        #[arg(long)]
+        context: Option<String>,
+        /// Compact the conversation now.
+        #[arg(long)]
+        compact: bool,
+        /// Visual thoughts: on, off or auto.
+        #[arg(long)]
+        thoughts: Option<String>,
+        /// The session's visual-thoughts style; "" or none for none.
+        #[arg(long)]
+        thoughts_style: Option<String>,
+        /// register (as a Cacophony visiting agent) or deregister.
+        #[arg(long)]
+        cacophony: Option<String>,
+    },
+    /// Send a message to sessions' agents: `ag sessions send -a vega/planner -a builder wrap up and commit`.
+    Send {
+        /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
+        #[arg(short = 'a', long = "session")]
+        sessions: Vec<String>,
+        /// Every listed session of the selected nodes (--host narrows).
+        #[arg(long, conflicts_with = "sessions")]
+        all: bool,
+        /// A working agent reads it after its turn, not at its next step.
+        #[arg(long)]
+        queue: bool,
+        /// The message; a session's own command (/loop 10m …) runs there.
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// End the turn in progress.
+    Stop {
+        /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
+        #[arg(short = 'a', long = "session")]
+        sessions: Vec<String>,
+        /// Every listed session of the selected nodes (--host narrows).
+        #[arg(long, conflicts_with = "sessions")]
+        all: bool,
+    },
+    /// Stop sessions' background jobs.
+    KillJobs {
+        /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
+        #[arg(short = 'a', long = "session")]
+        sessions: Vec<String>,
+        /// Every listed session of the selected nodes (--host narrows).
+        #[arg(long, conflicts_with = "sessions")]
+        all: bool,
+    },
+    /// Archive sessions.
+    Archive {
+        /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
+        #[arg(short = 'a', long = "session", required = true)]
+        sessions: Vec<String>,
+    },
+    /// Give a session a title: `ag sessions rename vega/planner release planner`.
+    Rename {
+        /// HOST/SESSION, HOST/TITLE or a unique title.
+        session: String,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        title: Vec<String>,
+    },
+}
+#[derive(Subcommand)]
 enum SwitchboardCommand {
     /// Send a speech command to agents: `ag switchboard send -a 3 -a aurora/ag tts off`.
     Send {
@@ -263,6 +365,48 @@ enum SwitchboardCommand {
         /// What follows it: off, sink=NAME, bt, hangup, mute, …
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Change how agents speak (not whether): `ag switchboard set -a 3 --voice en-GB-SoniaNeural --speed 1.2`.
+    Set {
+        /// An agent: a roster slot (3), HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
+        #[arg(short = 'a', long = "agent", required = true)]
+        agents: Vec<String>,
+        /// /tts: the voice's name (none: the provider's own).
+        #[arg(long)]
+        voice: Option<String>,
+        /// /tts: speed, 0.25 to 4.
+        #[arg(long)]
+        speed: Option<f64>,
+        /// /tts: a speaking style, auto (a classifier picks each line's) or none.
+        #[arg(long)]
+        style: Option<String>,
+        /// /tts: said before each message ("" for none).
+        #[arg(long)]
+        prefix: Option<String>,
+        /// /tts: said after each message ("" for none).
+        #[arg(long)]
+        suffix: Option<String>,
+        /// Whether the agent's questions are spoken.
+        #[arg(long, value_parser = ["on", "off"])]
+        choices: Option<String>,
+        /// /narrate: before each tool batch, after it, or both.
+        #[arg(long, value_parser = ["before", "after", "both"])]
+        narrate_phases: Option<String>,
+        /// /narrate: speed, 0.25 to 4.
+        #[arg(long)]
+        narrate_speed: Option<f64>,
+        /// /narrate: a speaking style, auto or none.
+        #[arg(long)]
+        narrate_style: Option<String>,
+        /// /narrate: said before each line ("" for none).
+        #[arg(long)]
+        narrate_prefix: Option<String>,
+        /// /narrate: said after each line ("" for none).
+        #[arg(long)]
+        narrate_suffix: Option<String>,
+        /// /narrate: prefer the model's reasoning summaries as its lines.
+        #[arg(long, value_parser = ["on", "off"])]
+        reasoning_summaries: Option<String>,
     },
     /// Ask agents their own /tts and /narrate status (default: those whose routes are assumed).
     Probe {
@@ -1274,11 +1418,15 @@ fn loop_schedule(item: &ag::loops::LoopItem, now: u64) -> String {
     let steer = if item.steer { " (steer)" } else { "" };
     match item.kind.as_str() {
         "goal" => format!(
-            "goal · {}/{} nudges",
+            "goal · {}/{} nudges{}",
             item.nudges.unwrap_or(0),
             item.max_nudges
                 .map(|m| m.to_string())
-                .unwrap_or_else(|| "?".into())
+                .unwrap_or_else(|| "?".into()),
+            item.paused
+                .as_deref()
+                .map(|why| format!(" · paused ({why})"))
+                .unwrap_or_default()
         ),
         "after" => format!("once{next}{steer}"),
         "cron" => format!(
@@ -1409,11 +1557,21 @@ fn print_switchboard(board: &ag::switchboard::Switchboard, color: bool) -> Resul
                 )
             })
             .unwrap_or_default();
+        let own = agent.speech.summary(&board.speech_defaults);
         out.push_str(&format!(
-            "{lead}  {}  {}{}{}\n",
+            "{lead}  {}  {}{}{}{}\n",
             channel("tts", &agent.tts),
             channel("narrate", &agent.narrate),
             call,
+            if own.is_empty() {
+                String::new()
+            } else {
+                paint(
+                    color,
+                    "2",
+                    &format!("  {}", terminal_text(&own.join(" · "))),
+                )
+            },
             if agent.fresh {
                 paint(color, "36", "  new")
             } else {
@@ -1439,6 +1597,177 @@ fn print_switchboard(board: &ag::switchboard::Switchboard, color: bool) -> Resul
         color,
         "2",
         "? assumed from the fleet's defaults: ag switchboard probe asks the sessions",
+    ));
+    text(&out)?;
+    Ok(0)
+}
+
+/// What each agent was told and what it answered, then the totals.
+fn print_receipts(receipt: &ag::switchboard::SendReceipt, color: bool) -> Result<()> {
+    let mut out = String::new();
+    for r in &receipt.receipts {
+        out.push_str(&format!(
+            "{} {}  {}  {}\n",
+            if r.ok {
+                paint(color, "32", "✓")
+            } else {
+                paint(color, "31", "✗")
+            },
+            paint(color, "1", &r.agent),
+            terminal_text(&r.text),
+            paint(
+                color,
+                "2",
+                r.error
+                    .as_deref()
+                    .or(r.notices.first().map(String::as_str))
+                    .unwrap_or("")
+            )
+        ));
+    }
+    out.push_str(&paint(
+        color,
+        "2",
+        &format!("{} sent · {} failed", receipt.sent, receipt.failed),
+    ));
+    text(&out)
+}
+
+/// A session's context as `175k of 500k`: what it holds, and where it compacts.
+fn context_text(context: &ag::sessions::Context) -> String {
+    use ag::sessions::format_tokens;
+    let held = context.tokens.map(format_tokens);
+    let edge = context.compact_at.or(context.window).map(format_tokens);
+    match (held, edge) {
+        (Some(held), Some(edge)) => format!("{held} of {edge}"),
+        (Some(held), None) => held,
+        (None, Some(edge)) => format!("– of {edge}"),
+        (None, None) => "–".into(),
+    }
+}
+
+fn print_sessions(board: &ag::sessions::Sessions, color: bool) -> Result<u8> {
+    let width = |text: &str| text.chars().count();
+    let rows: Vec<[String; 6]> = board
+        .sessions
+        .iter()
+        .map(|s| {
+            let thoughts = match (
+                &s.thoughts.style,
+                s.commands.iter().any(|c| c == "thoughts"),
+            ) {
+                (_, false) => "–".to_owned(),
+                (Some(style), _) if !style.is_empty() => {
+                    format!("{} · {style}", s.thoughts.choice)
+                }
+                _ => s.thoughts.choice.clone(),
+            };
+            [
+                s.title.clone(),
+                s.model.clone().unwrap_or_else(|| "–".into()),
+                s.thinking.clone().unwrap_or_else(|| "–".into()),
+                context_text(&s.context)
+                    + s.context.limit.map(|_| " · own limit").unwrap_or_default(),
+                thoughts,
+                // What it is to Cacophony: a visitor's project and id, a
+                // managed agent's project.
+                match &s.cacophony {
+                    Some(c) if c.kind == "visiting" => format!("{} · {}", c.project, c.agent),
+                    Some(c) if c.kind == "managed" => format!("{} · managed", c.project),
+                    Some(c) => c.kind.clone(),
+                    None => String::new(),
+                },
+            ]
+        })
+        .collect();
+    let mut widths = [0usize; 5];
+    for row in &rows {
+        for (i, cell) in row.iter().take(5).enumerate() {
+            widths[i] = widths[i].max(width(cell)).min(44);
+        }
+    }
+    let pad = |text: &str, to: usize| {
+        let cut: String = text.chars().take(to).collect();
+        format!("{cut}{}", " ".repeat(to - width(&cut)))
+    };
+    let mut out = String::new();
+    let mut at = 0;
+    for node in &board.nodes {
+        match node.state.as_str() {
+            "none" => continue,
+            "offline" => {
+                out.push_str(&paint(
+                    color,
+                    "2",
+                    &format!(
+                        "○ {}  offline · {}",
+                        node.host,
+                        node.error.as_deref().unwrap_or("")
+                    ),
+                ));
+                out.push('\n');
+                continue;
+            }
+            "error" => {
+                out.push_str(&format!(
+                    "{} {}  {}\n",
+                    paint(color, "31", "✗"),
+                    paint(color, "1", &node.host),
+                    terminal_text(node.error.as_deref().unwrap_or("error"))
+                ));
+                continue;
+            }
+            _ => {}
+        }
+        out.push_str(&format!(
+            "{}  {}\n",
+            paint(color, "1", &node.host),
+            paint(
+                color,
+                "2",
+                &format!(
+                    "{} sessions{}",
+                    node.sessions,
+                    if node.skipped > 0 {
+                        format!(" · {} idle longer", node.skipped)
+                    } else {
+                        String::new()
+                    }
+                )
+            )
+        ));
+        for (session, row) in board.sessions[at..at + node.sessions]
+            .iter()
+            .zip(&rows[at..at + node.sessions])
+        {
+            let line = format!(
+                "  {} {}  {}  {}  {}  {}  {}",
+                if session.working {
+                    paint(color, "33", "●")
+                } else {
+                    " ".into()
+                },
+                paint(color, "1", &pad(&row[0], widths[0])),
+                pad(&row[1], widths[1]),
+                pad(&row[2], widths[2]),
+                pad(&row[3], widths[3]),
+                paint(color, "2", &pad(&row[4], widths[4])),
+                paint(color, "2", &row[5]),
+            );
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+        at += node.sessions;
+    }
+    out.push_str(&paint(
+        color,
+        "2",
+        &format!(
+            "{} sessions · {} working · active in the last {}",
+            board.sessions.len(),
+            board.working,
+            short_duration(board.window_minutes * 60_000)
+        ),
     ));
     text(&out)?;
     Ok(0)
@@ -2208,7 +2537,10 @@ fn execute(cli: Cli) -> Result<u8> {
             };
         }
         Commands::Switchboard { command } => {
-            use ag::switchboard::{SwitchboardInput, SwitchboardProbeInput, SwitchboardSendInput};
+            use ag::switchboard::{
+                NarrateSpeech, SwitchboardInput, SwitchboardProbeInput, SwitchboardSendInput,
+                SwitchboardSetInput, TtsSpeech,
+            };
             let color = color_enabled(cli.color);
             let receipt = match command {
                 None | Some(SwitchboardCommand::Repin) => {
@@ -2239,6 +2571,41 @@ fn execute(cli: Cli) -> Result<u8> {
                     source,
                     confirmed: true,
                 })?,
+                Some(SwitchboardCommand::Set {
+                    agents,
+                    voice,
+                    speed,
+                    style,
+                    prefix,
+                    suffix,
+                    choices,
+                    narrate_phases,
+                    narrate_speed,
+                    narrate_style,
+                    narrate_prefix,
+                    narrate_suffix,
+                    reasoning_summaries,
+                }) => service.switchboard_set(SwitchboardSetInput {
+                    selection,
+                    agents,
+                    tts: TtsSpeech {
+                        voice,
+                        speed,
+                        style,
+                        prefix,
+                        suffix,
+                        choices: choices.map(|c| c == "on"),
+                    },
+                    narrate: NarrateSpeech {
+                        phases: narrate_phases,
+                        speed: narrate_speed,
+                        style: narrate_style,
+                        prefix: narrate_prefix,
+                        suffix: narrate_suffix,
+                        reasoning_summaries: reasoning_summaries.map(|r| r == "on"),
+                    },
+                    confirmed: true,
+                })?,
                 Some(SwitchboardCommand::Probe { agents }) => {
                     service.switchboard_probe(SwitchboardProbeInput {
                         selection,
@@ -2250,44 +2617,120 @@ fn execute(cli: Cli) -> Result<u8> {
             if cli.json {
                 json(&receipt)?;
             } else {
-                let mut out = String::new();
-                for r in &receipt.receipts {
-                    out.push_str(&format!(
-                        "{} {}  {}  {}\n",
-                        if r.ok {
-                            paint(color, "32", "✓")
-                        } else {
-                            paint(color, "31", "✗")
-                        },
-                        paint(color, "1", &r.agent),
-                        terminal_text(&r.text),
-                        paint(
-                            color,
-                            "2",
-                            r.error
-                                .as_deref()
-                                .or(r.notices.first().map(String::as_str))
-                                .unwrap_or("")
-                        )
-                    ));
-                }
-                out.push_str(&paint(
-                    color,
-                    "2",
-                    &format!("{} sent · {} failed", receipt.sent, receipt.failed),
-                ));
-                text(&out)?;
+                print_receipts(&receipt, color)?;
             }
             return Ok(if receipt.failed > 0 { 3 } else { 0 });
         }
-        Commands::Loops => {
-            let fleet = service.loops(ag::loops::LoopsInput { selection })?;
-            return if cli.json {
-                json(&fleet)?;
-                Ok(0)
-            } else {
-                print_loops(&fleet, color_enabled(cli.color))
+        Commands::Loops { command } => {
+            let (agent, number, action) = match command {
+                None => {
+                    let fleet = service.loops(ag::loops::LoopsInput { selection })?;
+                    return if cli.json {
+                        json(&fleet)?;
+                        Ok(0)
+                    } else {
+                        print_loops(&fleet, color_enabled(cli.color))
+                    };
+                }
+                Some(LoopsCommand::Stop { agent, number }) => (agent, number, "stop"),
+                Some(LoopsCommand::Resume { agent, number }) => (agent, number, "resume"),
             };
+            let receipt = service.loops_send(ag::loops::LoopsSendInput {
+                selection,
+                agent,
+                number,
+                action: action.into(),
+                confirmed: true,
+            })?;
+            let failed = usize::from(!receipt.ok);
+            let receipt = ag::switchboard::SendReceipt {
+                sent: 1 - failed,
+                failed,
+                receipts: vec![receipt],
+            };
+            if cli.json {
+                json(&receipt)?;
+            } else {
+                print_receipts(&receipt, color_enabled(cli.color))?;
+            }
+            return Ok(if failed > 0 { 3 } else { 0 });
+        }
+        Commands::Sessions { command } => {
+            use ag::sessions::{SessionsActInput, SessionsInput, SessionsSetInput};
+            let color = color_enabled(cli.color);
+            let act = |action: &str, sessions: Vec<String>, all: bool| SessionsActInput {
+                selection: selection.clone(),
+                sessions,
+                all,
+                action: action.to_owned(),
+                confirmed: true,
+                ..SessionsActInput::default()
+            };
+            let receipt = match command {
+                None => {
+                    let board = service.sessions(SessionsInput { selection })?;
+                    return if cli.json {
+                        json(&board)?;
+                        Ok(0)
+                    } else {
+                        print_sessions(&board, color)
+                    };
+                }
+                Some(SessionsCommand::Set {
+                    sessions,
+                    all,
+                    model,
+                    thinking,
+                    context,
+                    compact,
+                    thoughts,
+                    thoughts_style,
+                    cacophony,
+                }) => service.sessions_set(SessionsSetInput {
+                    selection,
+                    sessions,
+                    all,
+                    model,
+                    thinking,
+                    context,
+                    compact,
+                    thoughts,
+                    thoughts_style,
+                    cacophony,
+                    confirmed: true,
+                })?,
+                Some(SessionsCommand::Send {
+                    sessions,
+                    all,
+                    queue,
+                    text,
+                }) => service.sessions_act(SessionsActInput {
+                    text: Some(text.join(" ")),
+                    when_busy: queue.then(|| "queue".to_owned()),
+                    ..act("message", sessions, all)
+                })?,
+                Some(SessionsCommand::Stop { sessions, all }) => {
+                    service.sessions_act(act("stop", sessions, all))?
+                }
+                Some(SessionsCommand::KillJobs { sessions, all }) => {
+                    service.sessions_act(act("jobs", sessions, all))?
+                }
+                Some(SessionsCommand::Archive { sessions }) => {
+                    service.sessions_act(act("archive", sessions, false))?
+                }
+                Some(SessionsCommand::Rename { session, title }) => {
+                    service.sessions_act(SessionsActInput {
+                        title: Some(title.join(" ")),
+                        ..act("rename", vec![session], false)
+                    })?
+                }
+            };
+            if cli.json {
+                json(&receipt)?;
+            } else {
+                print_receipts(&receipt, color)?;
+            }
+            return Ok(if receipt.failed > 0 { 3 } else { 0 });
         }
         Commands::Doctor => {
             let report = service.doctor(ag::doctor::DoctorInput { selection })?;
@@ -2318,6 +2761,7 @@ fn execute(cli: Cli) -> Result<u8> {
             image_refresh,
             no_canvases,
             no_switchboard,
+            no_sessions,
             canvas_refresh,
             canvas_cache_dir,
         } => {
@@ -2368,6 +2812,7 @@ fn execute(cli: Cli) -> Result<u8> {
                 canvas_refresh: std::time::Duration::from_secs(canvas_refresh),
                 canvas_cache_dir,
                 switchboard: !no_switchboard && service.config.switchboard.enabled,
+                sessions: !no_sessions && service.config.sessions.enabled,
             };
             let as_json = cli.json;
             service.runtime.block_on(ag::dash::run(service.config.clone(), targets, options, |started| {

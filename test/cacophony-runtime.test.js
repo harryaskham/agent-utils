@@ -420,3 +420,99 @@ test("auto-registration waits for the session's first run: starting, switching a
   assert.equal(calls.length, 4, "asked again after the backoff");
   await h.emit("session_shutdown");
 });
+
+test("/caco-agent-deregister removes the visitor, and neither a run nor a reload registers the session again", async () => {
+  clearCacophonyRuntimeIdentity();
+  const env = { CACO_PROJECT: "p", CACO_BIN: "/opt/caco", PI_CACO_AUTO_REGISTER: "1" };
+  const calls = [];
+  let refusal;
+  const options = {
+    env, settings: {}, now: () => 11,
+    execFileImpl(command, args, _options, callback) {
+      calls.push([command, ...args]);
+      setImmediate(() => {
+        if (args[1] === "deregister") return callback(null, JSON.stringify(refusal ? { ok: false, error: refusal } : { ok: true }), "");
+        callback(null, JSON.stringify({ id: "visiting-tui", project: "p" }), "");
+      });
+    },
+  };
+  const registrations = () => calls.filter((call) => call[2] === "register").length;
+  const h = harness({ sessionId: "pi-leaving" });
+  createCacophonyRuntimeExtension(options)(h.pi);
+  await h.emit("session_start");
+  await h.emit("agent_start");
+  await settle();
+  assert.equal(getCacophonyRuntimeIdentity(env, h.ctx).agentId, "visiting-tui");
+  assert.equal(registrations(), 1);
+
+  // caco refuses for another reason: the registration stays.
+  refusal = { code: "forbidden", message: "daemon error: not allowed" };
+  await h.commands.get("caco-agent-deregister").handler("", h.ctx);
+  assert.equal(h.notifications.at(-1).message, "Cacophony deregistration failed: daemon error: not allowed");
+  assert.equal(getCacophonyRuntimeIdentity(env, h.ctx).agentId, "visiting-tui");
+  refusal = undefined;
+  await h.commands.get("caco-agent-deregister").handler("please", h.ctx);
+  assert.equal(h.notifications.at(-1).message, "Usage: /caco-agent-deregister");
+
+  await h.commands.get("caco-agent-deregister").handler("", h.ctx);
+  assert.deepEqual(calls.at(-1), ["/opt/caco", "agent", "deregister", "--id", "visiting-tui", "--json"]);
+  assert.equal(h.notifications.at(-1).message, "Deregistered visiting-tui from p; this session stays unregistered until /caco-agent-register.");
+  assert.equal(getCacophonyRuntimeIdentity(env, h.ctx).agentId, "");
+  assert.deepEqual(h.appended.at(-1).data, { version: 2, status: "deregistered", agentId: "visiting-tui", project: "p", sessionId: "pi-leaving", runtimeAgentId: "", deregisteredAt: 11 });
+  assert.deepEqual(h.events.at(-1).payload, { agentId: "", project: "", sessionId: "pi-leaving", visiting: false, deregistered: true });
+
+  // Auto-registration is on: later runs, and a reload of the session, register nothing.
+  await h.emit("agent_start");
+  await settle();
+  assert.equal(registrations(), 1);
+  await h.commands.get("caco-runtime").handler("", h.ctx);
+  assert.equal(h.notifications.at(-1).message, "caco-runtime: deregistered; it stays unregistered until /caco-agent-register");
+  await h.commands.get("caco-agent-deregister").handler("", h.ctx);
+  assert.equal(h.notifications.at(-1).message, "Not registered, and it stays so until /caco-agent-register.");
+  clearCacophonyRuntimeIdentity();
+  const reloaded = harness({ sessionId: "pi-leaving", entries: h.appended });
+  createCacophonyRuntimeExtension(options)(reloaded.pi);
+  await reloaded.emit("session_start");
+  await reloaded.emit("agent_start");
+  await settle();
+  assert.equal(getCacophonyRuntimeIdentity(env, reloaded.ctx).agentId, "", "the old receipt is not restored");
+  assert.equal(registrations(), 1);
+
+  // The operator's command registers it again; that receipt is the one a reload restores.
+  await reloaded.commands.get("caco-agent-register").handler("", reloaded.ctx);
+  await settle();
+  assert.equal(registrations(), 2);
+  assert.equal(getCacophonyRuntimeIdentity(env, reloaded.ctx).agentId, "visiting-tui");
+  clearCacophonyRuntimeIdentity();
+  const again = harness({ sessionId: "pi-leaving", entries: [...h.appended, ...reloaded.appended] });
+  createCacophonyRuntimeExtension(options)(again.pi);
+  await again.emit("session_start");
+  assert.equal(getCacophonyRuntimeIdentity(env, again.ctx).agentId, "visiting-tui");
+  assert.equal(registrations(), 2, "restored from its receipt");
+  clearCacophonyRuntimeIdentity();
+});
+
+test("/caco-agent-deregister marks a session that never registered, and leaves a managed agent alone", async () => {
+  clearCacophonyRuntimeIdentity();
+  const calls = [];
+  const execFileImpl = (command, args, _options, callback) => { calls.push(args); setImmediate(() => callback(null, JSON.stringify({ id: "visiting-x", project: "p" }), "")); };
+  const env = { CACO_PROJECT: "p", PI_CACO_AUTO_REGISTER: "1" };
+  const fresh = harness({ sessionId: "pi-fresh" });
+  createCacophonyRuntimeExtension({ env, settings: {}, execFileImpl })(fresh.pi);
+  await fresh.emit("session_start");
+  await fresh.commands.get("caco-agent-deregister").handler("", fresh.ctx);
+  assert.equal(fresh.notifications.at(-1).message, "Not registered; it now stays so (no automatic registration) until /caco-agent-register.");
+  await fresh.emit("agent_start");
+  await settle();
+  assert.deepEqual(calls, [], "its first run registers nothing");
+
+  const managedEnv = { CACO_AGENT_ID: "cluster-ctrl", CACO_PROJECT: "cacophony" };
+  const managed = harness({ sessionId: "pi-managed" });
+  createCacophonyRuntimeExtension({ env: managedEnv, settings: {}, execFileImpl })(managed.pi);
+  await managed.emit("session_start");
+  await managed.commands.get("caco-agent-deregister").handler("", managed.ctx);
+  assert.equal(managed.notifications.at(-1).message, "This session is a managed Cacophony agent: it is not deregistered here.");
+  assert.deepEqual(calls, []);
+  assert.deepEqual(managed.appended, []);
+  clearCacophonyRuntimeIdentity();
+});

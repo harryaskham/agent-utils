@@ -1,6 +1,6 @@
 # ag — agent feeds
 
-A Rust CLI for agent speech, shared images, explicitly shared audio, Cursive canvases, pending agent questions, node health and the speech switchboard (who speaks through which sink, who listens on which microphone) across a configured fleet. `ag image` opens a local browser gallery, `ag audio` a local audio player and `ag canvas` a wall of every node's canvases; `ag sync` refreshes images and audio; `ag dash` serves one live local page for all of it. No background daemon or automatic telemetry: `ag dash` listens only while it runs.
+A Rust CLI for agent speech, shared images, explicitly shared audio, Cursive canvases, pending agent questions, node health, each session's runtime settings (model, thinking, context, visual thoughts, Cacophony agent) and the speech switchboard (who speaks through which sink, who listens on which microphone) across a configured fleet. `ag image` opens a local browser gallery, `ag audio` a local audio player and `ag canvas` a wall of every node's canvases; `ag sync` refreshes images and audio; `ag dash` serves one live local page for all of it. No background daemon or automatic telemetry: `ag dash` listens only while it runs.
 
 ```sh
 ag tts tail                           # all configured nodes, live until Ctrl-C
@@ -37,12 +37,20 @@ ag choices                           # answer pending agent questions (TUI)
 ag choices list                      # print them; --all adds unanswerable ones
 ag choices answer --node ms-dev --session ahp-session:/… --request choice-1 --option 2
 ag doctor                            # per-node SSH, pi-daemon, bridge, Paratenic, speech, media
+ag loops                             # every live /loop, /after, /cron and /goal
+ag loops stop vega/chord-1a2b 3      # stop one; `resume` nudges a paused goal again
+ag sessions                          # each session's model, thinking, context, visual thoughts, Cacophony agent
+ag sessions set -a planner --model github-copilot/claude-opus-5.5 --thinking high
+ag sessions set --all --context 400k --thoughts off
+ag sessions send -a planner -a builder wrap up and commit
+ag sessions stop -a planner          # also kill-jobs, archive, rename
 ag switchboard                       # who speaks through which sink, who listens on which microphone
 ag switchboard send -a 3 -a ms-mac/yoneda tts sink=vsink_focus
 ag switchboard send -a harbour --exclusive --source source.bluetooth call bt
+ag switchboard set -a 3 --voice en-GB-SoniaNeural --speed 1.2 --narrate-phases both
 ag switchboard probe                 # ask the sessions whose routes are assumed
 ag switchboard repin                 # renumber the slots: the agents live now
-ag dash                              # live web view: choices, health, TTS, switchboard, images, audio, canvases
+ag dash                              # live web view: choices, health, sessions, loops, TTS, switchboard, images, audio, canvases
 ```
 
 ## Fleet choices (`ag choices`)
@@ -174,7 +182,87 @@ A node that answers neither SSH nor any AHP host collapses to one `offline` line
     #4   goal · 3/50 nudges  all Culture Android tests pass
 ```
 
-`--json` and the `ag_loops_list` MCP tool return each node's sessions with their loops (`kind`, `prompt`, `interval_secs`, `cron`/`time_zone`, `next_at_ms`, a goal's `nudges`/`max_nudges`).
+`--json` and the `ag_loops_list` MCP tool return each node's sessions with their loops (`kind`, `prompt`, `interval_secs`, `cron`/`time_zone`, `next_at_ms`, a goal's `nudges`/`max_nudges`, and `paused` with the reason when a goal waits to be resumed).
+
+`ag loops stop HOST/SESSION N` stops one, and `ag loops resume HOST/SESSION N` nudges a paused goal again (`HOST/SESSION` and `N` as the list gives them). Each is the session's own command (`/loop stop N`, `/after cancel N`, `/cron stop N`, `/goal stop N`, `/goal resume N`), chosen by the loop's kind after reading it, and sent only where the session lists the command. A loop that is not there, a goal that is not paused or a node without the command is refused and nothing is sent. The dash's Loops view has the same as a **Stop** button on each row (pressed twice) and **Resume** on a paused goal. MCP: `ag_loops_send` (`{agent, number, action}`, `confirmed=true`).
+
+## Sessions (`ag sessions`)
+
+What each pi-daemon session runs on, across the fleet, and the changes an operator makes to one session or to many at once. `ag sessions` prints them; the dash's **Sessions** tab is the same list, live, with a panel that changes whatever is selected.
+
+```text
+vega  4 sessions · 2 idle longer
+  ● gallery    github-copilot/claude-fable-5.2  xhigh   412k of 500k              on · ink and wash  gallery · visiting-7c1e52d09ab4
+    notes      github-copilot/gpt-6-luna        medium  32k of 240k               off
+    planner    github-copilot/claude-opus-5.5   high    96k of 400k · own limit   auto               planning · visiting-03fa91b6c2de
+  ● vega-ctrl  github-copilot/claude-opus-5.5   high    188k of 500k              auto               fleet · managed
+4 sessions · 2 working · active in the last 1d
+```
+
+What is read, over each node's pi-daemon `/chord` (as `ag loops`; reading sends no command):
+
+- **Model and thinking level**: the catalogue (`sessions.list`), and once per profile the models it can run with their thinking levels and windows (`session.models`).
+- **Context**: `session.usage`: the tokens it holds now, the model's window and where it compacts; the session's own `/context` limit from the `context-limit` module state. A session's usage is read again only when it has been active since the last read.
+- **Visual thoughts**: the `visual-thoughts` module state: on, off or auto, and the session's own style. Other per-session overrides are listed by name (`own`), not changed here.
+- **Cacophony**: the `cacophony` module state: the visiting agent the session registered as (its id and project), the managed agent it is, or that the operator deregistered it. An older pi-daemon says nothing of a managed agent; its checkout directory does.
+
+A session is listed when it is working or was active in the last `sessions.window_minutes` (a day), at most 128 per node. A node that cannot be read is reported and the others are still listed.
+
+**Settings** (`ag sessions set`) change one or more of these for each named session, each part with its own receipt:
+
+```sh
+ag sessions set -a vega/planner --model github-copilot/claude-opus-5.5 --thinking high
+ag sessions set -a planner -a builder --context 400k --compact
+ag sessions set --host lyra --all --thoughts off
+ag sessions set -a notes --thoughts-style "blueprint lines" --cacophony register
+```
+
+| Option | Does | Sent as |
+| --- | --- | --- |
+| `--model P/M`, `--thinking LEVEL` | The model and thinking level of the session's next turn. The model must be one its profile lists, the level one the model has. | `conversation.configure` |
+| `--context 500k` / `off` | The session's own context limit, under its model's window; `off` removes it. | `/context N` |
+| `--compact` | Compacts the conversation now. | `conversation.compact` |
+| `--thoughts on\|off\|auto`, `--thoughts-style TEXT` | Visual thoughts, and the session's style (`""` or `none` for none). | `/thoughts …` |
+| `--cacophony register\|deregister` | Registers the session as a Cacophony visiting agent, in the project its checkout's git remotes match; or removes that registration, after which the session [stays unregistered](../docs/cacophony-runtime.md#deregistering). Managed agents are left alone. | `/caco-agent-register`, `/caco-agent-deregister` |
+
+**Actions** address the same sessions:
+
+```sh
+ag sessions send -a planner -a builder wrap up and commit   # --queue: after its turn, not at its next step
+ag sessions send --all "/loop 30m check your inbox"         # a session's own command runs there
+ag sessions stop -a planner                                 # end the turn in progress
+ag sessions kill-jobs -a planner                            # /jobs kill all
+ag sessions rename vega/planner release planner
+ag sessions archive -a notes
+```
+
+A session is `HOST/SESSION`, `HOST/TITLE`, or a title only one listed session has; `--all` is every listed session of the selected nodes (`--host` narrows; not for `archive` or `rename`). Only sessions listed at the last read are addressed.
+
+What is never sent:
+
+- A module command (`/context`, `/thoughts`, `/caco-agent-…`) to a session that does not list it: pi-daemon would hand the text to the agent as a prompt. The receipt says the session has no such command.
+- A message that starts with `!`, with one of pi-daemon's built-in commands (`/compact`, `/model`, `/new` …) or with a `/name` the session does not have. A message that starts with a module command, a skill or a prompt template of the session runs it there, as typing it in the session's chat does, and the receipt carries what it answered.
+- A model the profile lacks, a thinking level the model lacks, a limit of less than 20k. Each is that part's failed receipt; the other parts still apply.
+
+A Cacophony agent's model changes in its runtime only: Cacophony keeps its own record (`caco agent set-model`), and the receipt says so. `--json` and the MCP tools `ag_sessions`, `ag_sessions_set` and `ag_sessions_act` (both `confirmed=true`) return the same list and receipts; a failed receipt is exit 3.
+
+### In the dash
+
+One row a session: title (a dot while it works), model, thinking level, what the context holds against where it compacts (the limit is bright when it is the session's own; the bar turns amber from 85%), visual thoughts and the Cacophony agent. On a phone a session is two lines and the panel opens over the list.
+
+- **Select** with a click (that row alone), its box or cmd/ctrl-click (add or remove), shift-click (a range), a node's box (all of its sessions) or the header's (all shown). The filter matches titles, nodes, models and agents; nothing hidden is selected by **all**.
+- **Change** the selection in the panel: a model from those every selected session's node lists, a thinking level the model has (the current one is underlined), a context limit or **No limit**, **Compact now**, visual thoughts and style, **Register** or **Deregister**. The rows show what each will become. Nothing is sent until **Apply**; for more than eight sessions Apply is pressed twice.
+- **Message** the selection from the same panel: **Steer** (a working agent reads it at its next step) or **Queue** (after its turn), then **Send**.
+- **Stop**, **Kill jobs** and **Archive** are pressed twice. The pencil beside a single session's title renames it.
+- What was refused is listed under the buttons, by session, and the change is kept so it can be corrected and applied again.
+
+The dash reads the fleet for this view only while a browser shows it (every 10 s over kept `/chord` connections) and pushes the list over SSE when what it says changes. `GET /api/sessions` returns it (`?fresh=1` reads now) and `GET /api/sessions/events` streams it (`sessions` events). `POST /api/sessions/set` (`{sessions, model?, thinking?, context?, compact?, thoughts?, thoughts_style?, cacophony?}`), `POST /api/sessions/act` (`{sessions, action: message|stop|jobs|archive|rename, text?, when_busy?, title?}`) and `POST /api/loops/send` (`{agent, number, action: stop|resume}`) change things; each answers with receipts (and the list read after it), needs the dash's custom header and a same-origin `Origin`, and is logged to the service journal without what a message said. `--no-sessions` (`sessions.enabled`) serves none of it.
+
+```yaml
+sessions:
+  enabled: true
+  window_minutes: 1440       # sessions active this recently are listed
+```
 
 ## Speech switchboard (`ag switchboard`)
 
@@ -215,7 +303,27 @@ ag switchboard send -a harbour --exclusive --source source.bluetooth call bt
 ag switchboard send -a harbour call hangup
 ```
 
-An agent is a slot, `HOST/SESSION`, `HOST/TITLE`, or a title only one live agent has. `--exclusive` first ends the other listed agents' voice input on `--source` (any microphone without it), so one agent listens at a time. Each receipt carries what the session answered; a refusal (`/tts: unexpected argument …`) or a node whose agent-utils lacks the command is a failed receipt and exit 3. `--json` and the MCP tools `ag_switchboard` and `ag_switchboard_send` (`confirmed=true`) return the same board and receipts.
+**How an agent sounds** is set the same way, without changing whether it speaks:
+
+```sh
+ag switchboard set -a harbour --voice en-GB-SoniaNeural --speed 1.2 --style auto
+ag switchboard set -a 3 -a 4 --prefix 'Build agent: ' --choices off
+ag switchboard set -a harbour --narrate-phases both --narrate-speed 2 --reasoning-summaries off
+```
+
+| Option | Sets | Sent as |
+| --- | --- | --- |
+| `--voice NAME` | The voice (`none`: the provider's own). | `/tts voice=NAME` |
+| `--speed N`, `--style NAME` | Speed (0.25 to 4) and speaking style: a style's name, `auto` (a classifier picks each line's) or `none`. | `/tts speed=N style=NAME` |
+| `--prefix TEXT`, `--suffix TEXT` | What is said before and after each message (`""` for none). | `/tts prefix='TEXT'` |
+| `--choices on\|off` | Whether the agent's questions are spoken. | `/tts choices=on` |
+| `--narrate-phases before\|after\|both` | When narration speaks of a tool batch. | `/narrate phases=both` |
+| `--narrate-speed`, `--narrate-style`, `--narrate-prefix`, `--narrate-suffix` | The same for narration (unset, narration speaks as `/tts` does). | `/narrate speed=N …` |
+| `--reasoning-summaries on\|off` | Whether the model's reasoning summaries are preferred as narration's lines. | `/narrate reasoning_summaries=off` |
+
+A `/tts` setting switches `/tts` on, so a silent agent gets `/tts off` straight after it; `/narrate` is told `enabled=` as it was. Where the board only assumes whether an agent speaks, the agent is asked first (`/tts status`) and left alone if it does not say. The commands go only to a session that lists them. A voice or style is a name (letters, digits, `-_.:()`) and a prefix or suffix has no `$`: a session reads `$NAME` from its own environment, and would say it aloud. The board lists what is a session's own (`Sonia · 1.2× · prefix · narrate both`). In JSON each agent's `speech.tts` and `speech.narrate` are its saved settings, which carry its node's defaults with them, and `speech_defaults` is what this machine's Pi settings say those defaults are: a row leaves out what equals them. A session that never chose follows its node's settings, and its voice comes from the pool (`voices`).
+
+An agent is a slot, `HOST/SESSION`, `HOST/TITLE`, or a title only one live agent has. `--exclusive` first ends the other listed agents' voice input on `--source` (any microphone without it), so one agent listens at a time. Each receipt carries what the session answered; a refusal (`/tts: unexpected argument …`) or a node whose agent-utils lacks the command is a failed receipt and exit 3. `--json` and the MCP tools `ag_switchboard`, `ag_switchboard_send` and `ag_switchboard_set` (both `confirmed=true`) return the same board and receipts.
 
 ### In the dash
 
@@ -226,9 +334,10 @@ Microphones on the left, agents in roster order in the middle, sinks on the righ
 - **Cancel** by dropping on **Off** (`/tts off`, `/narrate off`) or **Hang up**; a cable dropped anywhere else does nothing. Clicking a jack switches that channel on or off; the **M** jack starts voice input from the toolbar's microphone and kind (`call`, `stt`, `ptt`) or hangs up. A row on a call has **mute** (and **talk** in push-to-talk).
 - **One at a time** (on by default): plugging a microphone into an agent hangs up whoever else was on it.
 - The selection's bar has the same as menus (**TTS…**, **Narrate…**, **Voice…**, including `/tts focus` and `solo`), for touch and keyboards.
+- **Speech** (the selection's bar) opens voice, speed, style, prefix and suffix, spoken questions, and narration's phases, speed, style and summaries for the selection, with what the agents have now beside each (the fleet's default where an agent set nothing; `mixed` where they differ). Only what is filled in changes; the cross beside a prefix drops it. Nothing is sent until **Apply** (pressed twice for more than eight agents), and what was refused stays in the panel. A row says what is the agent's own (`Sonia · 1.2× · narrate both`).
 - **Undo** puts the agents of the last gesture back as they were (their sinks, then off for the silent ones). A gesture that addresses more than eight agents is held until **Send**; Esc lets it go.
 
-The dash reads the fleet for the board only while a browser shows the tab (every 3 s over kept `/chord` connections, one `pactl` listing per read), and pushes it to browsers over SSE when what it says changes. `GET /api/switchboard` returns the board (`?fresh=1` reads now), `GET /api/switchboard/events` streams it, and `POST /api/switchboard/send` (`{agents, command, args, exclusive?, source?}`), `/probe` (`{agents}`) and `/repin` change it; the three need the dash's custom header and a same-origin `Origin`, as answers do. Every command is logged to the service journal as `ag dash: switchboard <agent> <command>: ok`.
+The dash reads the fleet for the board only while a browser shows the tab (every 3 s over kept `/chord` connections, one `pactl` listing per read), and pushes it to browsers over SSE when what it says changes. `GET /api/switchboard` returns the board (`?fresh=1` reads now), `GET /api/switchboard/events` streams it, and `POST /api/switchboard/send` (`{agents, command, args, exclusive?, source?}`), `/set` (`{agents, tts?: {voice, speed, style, prefix, suffix, choices}, narrate?: {phases, speed, style, prefix, suffix, reasoning_summaries}}`), `/probe` (`{agents}`) and `/repin` change it; the four need the dash's custom header and a same-origin `Origin`, as answers do. Every command is logged to the service journal as `ag dash: switchboard <agent> <command>: ok`.
 
 ```yaml
 switchboard:
@@ -245,17 +354,18 @@ switchboard:
 
 ## Live dashboard (`ag dash`)
 
-`ag dash` serves one page with **Choices**, **Health**, **Loops**, **TTS**, **Switchboard**, **Images**, **Audio** and **Canvases** tabs and opens it in the browser (`--no-open` prints the URL; `--json` prints `{url, address}`). It is a live server, not a generated file:
+`ag dash` serves one page with **Choices**, **Health**, **Sessions**, **Loops**, **TTS**, **Switchboard**, **Images**, **Audio** and **Canvases** tabs and opens it in the browser (`--no-open` prints the URL; `--json` prints `{url, address}`). It is a live server, not a generated file:
 
 - choices are re-read from each node's pi-daemon, bridge and Paratenic whenever the page is open and the cached view is older than 20 s, after every answer (that node only), and every `dash.refresh_seconds` (default 300);
 - health runs every `dash.refresh_seconds` and after each image pull;
 - loops (as `ag loops`) are read on the same tick but at most every two minutes, a rough overview; the Loops tab's **Refresh** (or `r` there) reads them now, and its countdowns tick between reads;
+- the [sessions' settings](#sessions-ag-sessions) are read only while a browser shows their tab, every 10 s, and pushed over SSE as they change; `--no-sessions` (`sessions.enabled`) turns the view off;
 - the [switchboard](#speech-switchboard-ag-switchboard) is read only while a browser shows its tab, and pushed over SSE as it changes; `--no-switchboard` (`switchboard.enabled`) turns it off;
 - TTS starts **one shared collector per dashboard process**, reusing `ag tts`'s local file readers and remote SSH cursor/reconnect path. It starts with 20 recent lines per selected host and follows continuously, even with no browser open. Each browser reads the shared stream over authenticated SSE—not another set of SSH tails. This is the **speech-request text feed**, not an audio player or proof that a request played;
 - the merged media sync (`ag sync`: images and shared audio) runs in the background every `dash.image_refresh_seconds` (default 300) while the dash is running; `--no-images` / `--no-audio` (`dash.audio`) serve that pathway's existing cache only. The Images and Audio tabs embed the same viewers as `ag image` / `ag audio`; `/audio/*` streams with HTTP ranges so clips can seek, and a sync never reloads the player while a clip is playing. See [fleet audio](../docs/ag-audio.md);
 - canvases (as `ag canvas pull`) **follow the gateway's change stream** (`/v1/fleet/stream`): a burst of edits anywhere in the fleet (until 3 s pass quietly, at most 15 s) becomes one pull that exports only what changed, so boards update within seconds. `dash.canvas_refresh_seconds` (default 300) remains a backstop; the stream reconnects with backoff, and its state shows in the status line (`live`) and `/api/state` (`canvases.live`). The open viewer is updated in place (filters, scroll and an open board keep their place). `--no-canvases` (`dash.canvases`) serves the existing cache; **Pull now** lists immediately.
 
-Each view has a bookmarkable link: `#choices`, `#health`, `#loops`, `#tts`, `#switchboard`, `#images`, `#audio`, `#canvases`, and `#choices/<host>/<request id>` for one question (selected once it is listed; clicking or `j`/`k` updates it). Tab switches add browser history, so Back returns to the previous view.
+Each view has a bookmarkable link: `#choices`, `#health`, `#sessions`, `#loops`, `#tts`, `#switchboard`, `#images`, `#audio`, `#canvases`, and `#choices/<host>/<request id>` for one question (selected once it is listed; clicking or `j`/`k` updates it). Tab switches add browser history, so Back returns to the previous view.
 
 The page answers questions through the same path as the TUI and CLI. Keys: `j`/`k` move, `1`–`9` answer, `i` reply, `d` decline (twice), `r` refresh. Every answer's outcome (including endpoint or connection failures) is kept in `/api/state`'s `receipts` and logged to the service journal as `ag dash: answer <host> <session> <request>: <state>` — never the answer itself.
 
@@ -270,7 +380,7 @@ The page answers questions through the same path as the TUI and CLI. Keys: `j`/`
 | Route | Gives |
 | --- | --- |
 | `GET /api/state` | The whole state as JSON, with `version` (ag's). It carries an `ETag`; `If-None-Match` answers `304` while nothing changed. `?part=choices,images` (any top-level keys) returns only those, plus `version`. |
-| `GET /api/events` | Server-sent events: `summary` (counts and times: `{version, actionable, choices_ms, doctor, loops, images, audio, canvases, switchboard}`) and `choices` (`{choices:[{node, host, source, agent, choice}]}`, the open questions), each at connect and whenever it changes. At most 32 watchers (`503` with `Retry-After` beyond). |
+| `GET /api/events` | Server-sent events: `summary` (counts and times: `{version, actionable, choices_ms, doctor, loops, images, audio, canvases, switchboard, sessions}`) and `choices` (`{choices:[{node, host, source, agent, choice}]}`, the open questions), each at connect and whenever it changes. At most 32 watchers (`503` with `Retry-After` beyond). |
 | `GET /gallery/index.json`, `/audio/index.json`, `/canvases/index.json` | The viewer's manifest (the JSON embedded in `index.html`). An image has `width` and `height` when its header could be read (not SVG). |
 | `GET /gallery/thumb/<src>` | The preview of the image at `/gallery/<src>`, or a `307` to the original when none is needed or it cannot be decoded. `Cache-Control: immutable`. |
 
@@ -332,6 +442,7 @@ Both the root flake and `./ag` export `homeManagerModules.ag-dash` (also `defaul
     # audio = true;                            # --no-audio when false
     # audioCacheDirectory = null;
     # canvases = true;                         # --no-canvases when false
+    # sessions = true;                         # --no-sessions when false
     # canvasRefreshSeconds = 300;
     # canvasCacheDirectory = null;
     # environment.SSH_AUTH_SOCK = "/run/user/1000/ssh-agent";
@@ -533,9 +644,11 @@ ag completions zsh
 
 `ag_canvas_pull` (requires `confirmed=true`; `offline`, `force`) runs the canvas pull and returns per-node state, counts and the viewer path; `ag_canvas_list` reads the cache only (`query` matches ids and canvas text) and returns each canvas's revision, render path, OCR preview and bounded text.
 
-`ag_switchboard` returns the speech switchboard (sinks, microphones, each live agent's routes and how each is known); `ag_switchboard_send` sends agents one speech command (`tts`, `narrate`, `call`, `stt`, `ptt` and its arguments; `exclusive`, `source`), requires `confirmed=true`, and returns what each session answered.
+`ag_switchboard` returns the speech switchboard (sinks, microphones, each live agent's routes and how each is known); `ag_switchboard_send` sends agents one speech command (`tts`, `narrate`, `call`, `stt`, `ptt` and its arguments; `exclusive`, `source`) and `ag_switchboard_set` changes how they sound (`tts` and `narrate` settings, as `ag switchboard set`); both require `confirmed=true` and return what each session answered.
 
-`ag mcp stdio` exposes `ag_hosts_list`, `ag_tts_list`, `ag_tts_status`, `ag_image_list`, `ag_image_info`, `ag_audio_list`, `ag_audio_info`, `ag_choices_list`, `ag_loops_list`, `ag_switchboard`, `ag_doctor`, plus `ag_tts_mute` / `ag_tts_unmute` / `ag_choices_answer` / `ag_switchboard_send` (require `confirmed=true` after operator approval) and house `config_status`, `config_validate`, `config_schema`, and confirmation-gated `config_init` tools. `ag tools` lists schemas; `ag call TOOL '{...}'` invokes the exact same typed handler. Unending tails and binary downloads are CLI-only. Read operations never mutate archives. Remote peers use a private typed `ag node ...` protocol that ignores fleet config, preventing recursion. Speech-control writes use the same policy implementation as the local CLI and MCP.
+`ag_sessions` returns every live session's model, thinking level, context, visual thoughts and Cacophony agent; `ag_sessions_set` changes them and `ag_sessions_act` sends a message, stops a turn, stops background jobs, archives or renames (both require `confirmed=true`, and return a receipt per session and part). `ag_loops_send` stops a loop or resumes a paused goal (`confirmed=true`).
+
+`ag mcp stdio` exposes `ag_hosts_list`, `ag_tts_list`, `ag_tts_status`, `ag_image_list`, `ag_image_info`, `ag_audio_list`, `ag_audio_info`, `ag_choices_list`, `ag_loops_list`, `ag_sessions`, `ag_switchboard`, `ag_doctor`, plus `ag_tts_mute` / `ag_tts_unmute` / `ag_choices_answer` / `ag_loops_send` / `ag_sessions_set` / `ag_sessions_act` / `ag_switchboard_send` / `ag_switchboard_set` (require `confirmed=true` after operator approval) and house `config_status`, `config_validate`, `config_schema`, and confirmation-gated `config_init` tools. `ag tools` lists schemas; `ag call TOOL '{...}'` invokes the exact same typed handler. Unending tails and binary downloads are CLI-only. Read operations never mutate archives. Remote peers use a private typed `ag node ...` protocol that ignores fleet config, preventing recursion. Speech-control writes use the same policy implementation as the local CLI and MCP.
 
 Exit codes: `0` success/normal Ctrl-C or closed pipe; `1` command/config/I/O failure; `2` clap usage error; `3` finite fleet result with one or more failed nodes (healthy data is still returned), or an answer that was not accepted. Offline nodes in `choices`/`doctor` are reported but do not set 3. Configured paths/errors are local private diagnostic data. Human output escapes terminal control characters. Limits: 128 nodes, 1000 records per node/request, 8 MiB per speech line, 64 MiB image/response, 256 MiB audio clip, 64 KiB sidecar and a 200000-file archive scan. Incomplete appended lines are held until newline; malformed/oversized records are reported, not interpreted as commands. Images are checksum-verified before download; downloads refuse traversal, symlink escapes and overwrite of existing destinations.
 
@@ -554,4 +667,4 @@ nix run .#ag -- --help
 
 Root `agent-utils` packages/bundle include `bin/ag`; the root overlay exposes `pkgs.ag`. Collective owns permanent installation. After its input pin is updated, `cltv-run ag -- --help` tests the configured package before the next operator-run switch. Do not install a competing Cargo/profile binary. This Nix-only lane deliberately has no self-updater that could overwrite immutable store files, and no feedback submission of private transcripts/images. `mcp-cli-core` and `configurable-cli` provide the shared typed contracts.
 
-`acceptance.json`, `fleet-acceptance.json`, `tts-dash-acceptance.json`, `audio-acceptance.json`, `canvas-acceptance.json`, `switchboard-acceptance.json` and `dash-acceptance.json` map contracts to tests. `node ../scripts/ag-dash-demo.mjs` serves the whole dash over a fake fleet it builds in a temporary directory (drawn images of mixed shapes, ffmpeg clips, a fake `cursive`, `pactl` and `ssh`, the fake pi-daemons): the way to look at the page without the fleet (`AG_DEMO_BIND`, `AG_DEMO_ROOT` to keep the fixture). `node ../scripts/ag-dash-polish-qa.mjs` (`AG_DASH_QA_OUT`) drives that dash in real Chromium at 1440×900 and 390×844: the routes above, the wall's shapes, rows and previews, the full-window preview (wheel, keys, pinch, swipe), syncs arriving in place, the shared theme, and the phone layout with no page scrolling in any view. `cargo test --test switchboard` runs the binary (CLI and dash) against a fake pi-daemon that answers the speech commands as agent-utils does, and a fake `pactl`. `node ../scripts/ag-dash-switchboard-qa.mjs` (Playwright; `cargo build --example fake_paratenic` first; optional `PLAYWRIGHT_MODULE`, `PLAYWRIGHT_CHROMIUM`, `AG_SWITCHBOARD_QA_OUT`) drives the Switchboard tab in real Chromium against three such daemons: selection, cables to sinks, microphones and Off, undo, the hold on large gestures and narrow layouts. Like the other QA scripts it knows only its fixture's daemons, and fails if a command would address anything else: **never drive the tab's gestures against the live fleet to test it**, a selection there is real agents. `cargo test --test canvas` runs the canvas pull against a fake `cursive` speaking the real CLI contract. `node ../scripts/ag-dash-audio-qa.mjs` (ffmpeg + Playwright; optional `PLAYWRIGHT_CHROMIUM`, `AG_AUDIO_QA_OUT`) validates the Audio tab in real Chromium with synthetic clips, including ranged seeking and playback surviving a background sync. `cargo test --test dash_tts` exercises real HTTP/SSE, multi-browser fan-out, replay/reset, rotation, slow consumers, auth, limits and shutdown with isolated real peer processes. `node ../scripts/ag-dash-tts-qa.mjs` (from `ag/`, Playwright installed; optional `AG_TEST_BIN`, `PLAYWRIGHT_MODULE`, `AG_TTS_QA_OUT`) validates actual Chromium rendering, filters, pause, tab/offline reconnect, plain-text safety, keyboard/narrow layouts and event-to-visible latency. It never visits live fleet data. `tests/fleet.rs` runs the real binary against an in-process fake Paratenic AHP host (`tests/support/fake_ahp.rs`) for listing, answering, rejection/staleness fences, offline nodes, the dash's auth/CSRF/gallery rules and a real pseudo-terminal TUI session. `cargo run --example fake_paratenic -- 2` starts demo hosts for visual QA. The process-boundary suite uses isolated state and a fake SSH executable to run real peer processes, test disconnection/cursor recovery, and prove child cleanup; it never connects to the operator's fleet. The current optional AHP bridge exposes input providers only, not attachment/resource registration; this package does not advertise unsupported AHP capabilities.
+`acceptance.json`, `fleet-acceptance.json`, `tts-dash-acceptance.json`, `audio-acceptance.json`, `canvas-acceptance.json`, `switchboard-acceptance.json`, `sessions-acceptance.json` and `dash-acceptance.json` map contracts to tests. `node ../scripts/ag-dash-demo.mjs` serves the whole dash over a fake fleet it builds in a temporary directory (drawn images of mixed shapes, ffmpeg clips, a fake `cursive`, `pactl` and `ssh`, the fake pi-daemons): the way to look at the page without the fleet (`AG_DEMO_BIND`, `AG_DEMO_ROOT` to keep the fixture). `node ../scripts/ag-dash-polish-qa.mjs` (`AG_DASH_QA_OUT`) drives that dash in real Chromium at 1440×900 and 390×844: the routes above, the wall's shapes, rows and previews, the full-window preview (wheel, keys, pinch, swipe), syncs arriving in place, the shared theme, and the phone layout with no page scrolling in any view. `cargo test --test switchboard` runs the binary (CLI and dash) against a fake pi-daemon that answers the speech commands as agent-utils does, and a fake `pactl`. `node ../scripts/ag-dash-switchboard-qa.mjs` (Playwright; `cargo build --example fake_paratenic` first; optional `PLAYWRIGHT_MODULE`, `PLAYWRIGHT_CHROMIUM`, `AG_SWITCHBOARD_QA_OUT`) drives the Switchboard tab in real Chromium against three such daemons: selection, cables to sinks, microphones and Off, undo, the hold on large gestures and narrow layouts. Like the other QA scripts it knows only its fixture's daemons, and fails if a command would address anything else: **never drive the tab's gestures against the live fleet to test it**, a selection there is real agents. `cargo test --test canvas` runs the canvas pull against a fake `cursive` speaking the real CLI contract. `node ../scripts/ag-dash-audio-qa.mjs` (ffmpeg + Playwright; optional `PLAYWRIGHT_CHROMIUM`, `AG_AUDIO_QA_OUT`) validates the Audio tab in real Chromium with synthetic clips, including ranged seeking and playback surviving a background sync. `cargo test --test dash_tts` exercises real HTTP/SSE, multi-browser fan-out, replay/reset, rotation, slow consumers, auth, limits and shutdown with isolated real peer processes. `node ../scripts/ag-dash-tts-qa.mjs` (from `ag/`, Playwright installed; optional `AG_TEST_BIN`, `PLAYWRIGHT_MODULE`, `AG_TTS_QA_OUT`) validates actual Chromium rendering, filters, pause, tab/offline reconnect, plain-text safety, keyboard/narrow layouts and event-to-visible latency. It never visits live fleet data. `tests/fleet.rs` runs the real binary against an in-process fake Paratenic AHP host (`tests/support/fake_ahp.rs`) for listing, answering, rejection/staleness fences, offline nodes, the dash's auth/CSRF/gallery rules and a real pseudo-terminal TUI session. `cargo run --example fake_paratenic -- 2` starts demo hosts for visual QA. The process-boundary suite uses isolated state and a fake SSH executable to run real peer processes, test disconnection/cursor recovery, and prove child cleanup; it never connects to the operator's fleet. The current optional AHP bridge exposes input providers only, not attachment/resource registration; this package does not advertise unsupported AHP capabilities.

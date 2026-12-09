@@ -9,7 +9,7 @@ import { MODULE, MODULE_STATE_DOC, createCacophonyModule, identitySection } from
  * `preview` ({ project, source }); a `--project` listed in `conflicts` is refused as caco
  * refuses a project the checkout's remotes do not match.
  */
-function fakeCaco({ id = "visiting-abc", guidance = "Visiting agents coordinate through beads.", fail, preview = { project: "derived", source: "derived path name" }, conflicts = {}, olderCaco = false } = {}) {
+function fakeCaco({ id = "visiting-abc", guidance = "Visiting agents coordinate through beads.", fail, preview = { project: "derived", source: "derived path name" }, conflicts = {}, olderCaco = false, deregister } = {}) {
   const calls = [];
   const cwds = [];
   const execFileImpl = (command, args, options, callback) => {
@@ -19,6 +19,12 @@ function fakeCaco({ id = "visiting-abc", guidance = "Visiting agents coordinate 
     const sessionId = args[args.indexOf("--session-id") + 1];
     setImmediate(() => {
       if (fail) return callback(new Error("exit 1"), "", "caco: daemon unavailable\nmore");
+      // `caco agent deregister --json`: a refusal is `{ ok: false }` with a zero exit.
+      if (args[1] === "deregister") {
+        const agentId = args[args.indexOf("--id") + 1];
+        const refusal = deregister?.(agentId);
+        return callback(null, JSON.stringify(refusal ? { ok: false, error: refusal } : { ok: true, data: { id: agentId, deregistered: true } }), "");
+      }
       if (olderCaco && args.includes("--ahp-host")) {
         return callback(new Error("exit 1"), "", "Error: bd-4c8fdd: `caco agent register` is a state-mutating command and received unrecognised flag(s): --ahp-host. Refusing to proceed");
       }
@@ -400,4 +406,95 @@ test("auto-registration infers the checkout's project on the first run, uses a s
   clock += 31 * 60_000;
   await quiet.observe({ type: "agent_start" }, scratch.ctx);
   assert.equal(none.calls.length, 2, "asked again after the backoff");
+});
+
+test("/caco-agent-deregister removes the registration, and the session stays unregistered until the operator registers it", async () => {
+  const caco = fakeCaco({ id: "visiting-auto" });
+  const module = createCacophonyModule({ env: { PI_CACO_AUTO_REGISTER: "1", CACO_PROJECT: "home", CACO_BIN: "/opt/caco", HOME: "/nonexistent" }, settings: {}, execFileImpl: caco.execFileImpl, now: () => 7 });
+  const { ctx, env, notices } = sessionContext("pd-leave");
+  const info = { sessionId: ctx.sessionId, state: ctx.state, env: ctx.env, cwd: ctx.cwd };
+  await module.observe({ type: "agent_start" }, info);
+  assert.deepEqual(env, { CACO_AGENT_ID: "visiting-auto", CACO_PROJECT: "home" });
+
+  await module.commands["caco-agent-deregister"].run("now", ctx);
+  assert.equal(notices.at(-1), "Usage: /caco-agent-deregister");
+  await module.commands["caco-agent-deregister"].run("", ctx);
+  assert.deepEqual(caco.calls.at(-1), ["/opt/caco", "agent", "deregister", "--id", "visiting-auto", "--json"]);
+  assert.equal(notices.at(-1), "Deregistered visiting-auto from home; this session stays unregistered until /caco-agent-register.");
+  assert.equal(await ctx.state.get("identity"), undefined);
+  assert.deepEqual(await ctx.state.get("deregistered"), { agentId: "visiting-auto", project: "home", at: 7 });
+  assert.deepEqual(env, {}, "its shell is no longer the agent");
+  // The prompt no longer names an agent.
+  const read = { snapshot: async () => ({ values: { deregistered: await ctx.state.get("deregistered") } }) };
+  assert.equal(await identitySection().render({ read }, {}), undefined);
+
+  // Auto-registration is on, and the session runs again: nothing registers it.
+  const registrations = () => caco.calls.filter((call) => call[2] === "register").length;
+  assert.equal(registrations(), 1);
+  await module.observe({ type: "agent_start" }, info);
+  await module.observe({ type: "agent_start" }, info);
+  assert.equal(registrations(), 1, "no automatic registration after the operator's deregistration");
+  assert.deepEqual(env, {});
+  await module.commands["caco-runtime"].run("", ctx);
+  assert.equal(notices.at(-1), "not registered (was visiting-auto in home, deregistered 1970-01-01T00:00:00.007Z); it stays so until /caco-agent-register");
+  // Again: nothing to remove, and caco is not asked.
+  const before = caco.calls.length;
+  await module.commands["caco-agent-deregister"].run("", ctx);
+  assert.equal(notices.at(-1), "Not registered, and it stays so until /caco-agent-register.");
+  assert.equal(caco.calls.length, before);
+
+  // The operator's command registers it again, and automatic behaviour is as before.
+  await module.commands["caco-agent-register"].run("", ctx);
+  assert.equal(registrations(), 2);
+  assert.match(notices.at(-1), /^Registered as Cacophony visiting agent visiting-auto in project home/);
+  assert.equal(await ctx.state.get("deregistered"), undefined);
+  assert.deepEqual(env, { CACO_AGENT_ID: "visiting-auto", CACO_PROJECT: "home" });
+});
+
+test("/caco-agent-deregister leaves managed agents alone, marks an unregistered session, and says when caco refuses", async () => {
+  // Cacophony no longer knows the agent: the session forgets it all the same.
+  const gone = fakeCaco({ deregister: (id) => ({ code: "agent_not_found", message: `daemon error: agent not found: ${id}` }) });
+  const module = createCacophonyModule({ env: { HOME: "/nonexistent" }, settings: {}, execFileImpl: gone.execFileImpl, now: () => 3 });
+  const stale = sessionContext("pd-stale");
+  await module.commands["caco-agent-register"].run("project=home", stale.ctx);
+  await module.commands["caco-agent-deregister"].run("", stale.ctx);
+  assert.equal(stale.notices.at(-1), "Deregistered visiting-abc from home (Cacophony no longer knew it); this session stays unregistered until /caco-agent-register.");
+  assert.equal(await stale.ctx.state.get("identity"), undefined);
+  assert.deepEqual(stale.env, {});
+
+  // Any other refusal: nothing changes here.
+  const refusing = fakeCaco({ deregister: () => ({ code: "forbidden", message: "daemon error: managed agents are refused" }) });
+  const strict = createCacophonyModule({ env: { HOME: "/nonexistent" }, settings: {}, execFileImpl: refusing.execFileImpl });
+  const kept = sessionContext("pd-kept");
+  await strict.commands["caco-agent-register"].run("project=home", kept.ctx);
+  await strict.commands["caco-agent-deregister"].run("", kept.ctx);
+  assert.equal(kept.notices.at(-1), "Cacophony deregistration failed: daemon error: managed agents are refused");
+  assert.equal((await kept.ctx.state.get("identity")).agentId, "visiting-abc");
+  assert.equal(await kept.ctx.state.get("deregistered"), undefined);
+  assert.deepEqual(kept.env, { CACO_AGENT_ID: "visiting-abc", CACO_PROJECT: "home" });
+
+  // A managed agent's identity is Cacophony's.
+  const caco = fakeCaco();
+  const auto = createCacophonyModule({ env: { PI_CACO_AUTO_REGISTER: "1", CACO_PROJECT: "home", HOME: "/nonexistent" }, settings: {}, execFileImpl: caco.execFileImpl, now: () => 4 });
+  const managed = sessionContext("pd-managed-3", { CACO_AGENT_ID: "cluster-ctrl", CACO_PROJECT: "cacophony" });
+  await auto.commands["caco-agent-deregister"].run("", managed.ctx);
+  assert.equal(managed.notices.at(-1), "This session is a managed Cacophony agent: it is not deregistered here.");
+  assert.deepEqual(caco.calls, []);
+  assert.deepEqual(managed.env, { CACO_AGENT_ID: "cluster-ctrl", CACO_PROJECT: "cacophony" });
+
+  // A session that never registered: the command keeps it that way.
+  const fresh = sessionContext("pd-fresh");
+  await auto.commands["caco-agent-deregister"].run("", fresh.ctx);
+  assert.equal(fresh.notices.at(-1), "Not registered; it now stays so (no automatic registration) until /caco-agent-register.");
+  await auto.observe({ type: "agent_start" }, { sessionId: "pd-fresh", state: fresh.ctx.state, env: fresh.ctx.env, cwd: fresh.ctx.cwd });
+  assert.deepEqual(caco.calls, [], "its first run registers nothing");
+
+  // A visitor carried over by /migrate, before or after its first run here.
+  const carried = sessionContext("pd-carried", { CACO_AGENT_ID: "visiting-tui", CACO_PROJECT: "home" });
+  await auto.commands["caco-agent-deregister"].run("", carried.ctx);
+  assert.deepEqual(caco.calls.at(-1).slice(1), ["agent", "deregister", "--id", "visiting-tui", "--json"]);
+  assert.deepEqual(carried.env, {});
+  await auto.observe({ type: "agent_start" }, { sessionId: "pd-carried", state: carried.ctx.state, env: carried.ctx.env, cwd: carried.ctx.cwd });
+  assert.equal(await carried.ctx.state.get("identity"), undefined, "its variables do not bring it back");
+  assert.equal(caco.calls.filter((call) => call[2] === "register").length, 0);
 });

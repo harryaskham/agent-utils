@@ -83,6 +83,7 @@ let
       ttsLines = 7;
       canvases = false;
       switchboard = false;
+      sessions = false;
       canvasRefreshSeconds = 900;
       canvasCacheDirectory = "/home/test user/canvas cache";
     };
@@ -125,6 +126,7 @@ assert lib.hasInfix "--access auto --token-file '/home/test user/.local/state/ag
 assert lib.hasInfix "--refresh 300 --image-refresh 300 --canvas-refresh 300 --tts-lines 20" script;
 assert !(lib.hasInfix "--no-canvases" script);
 assert !(lib.hasInfix "--no-switchboard" script);
+assert !(lib.hasInfix "--no-sessions" script);
 assert !(lib.hasInfix "--canvas-cache-dir" script);
 assert !(lib.hasInfix "--no-tts" script);
 assert lib.hasInfix "--no-tts" customScript;
@@ -175,6 +177,7 @@ pkgs.runCommand "ag-dash-home-manager-check" { nativeBuildInputs = [ package ]; 
   --no-tts
   --no-canvases
   --no-switchboard
+  --no-sessions
   EOF
     diff -u expected actual
     touch "$out"

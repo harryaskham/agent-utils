@@ -493,6 +493,249 @@ fn commands_reach_the_named_agents_and_the_board_follows() {
 }
 
 #[test]
+fn speech_settings_change_how_agents_sound_and_not_whether_they_speak() {
+    let fixture = Fixture::new(Fake::default());
+    // One that never set anything (asked first), one whose /tts is off.
+    let (code, sent) = fixture.json(&[
+        "switchboard",
+        "set",
+        "-a",
+        "alpha one",
+        "-a",
+        "beta two",
+        "--voice",
+        "en-GB-SoniaNeural",
+        "--speed",
+        "1.2",
+        "--prefix",
+        "Build agent: ",
+        "--choices",
+        "off",
+        "--narrate-phases",
+        "both",
+    ]);
+    assert_eq!(code, 0, "{sent}");
+    let tts = "/tts voice=en-GB-SoniaNeural speed=1.2 prefix='Build agent: ' choices=off";
+    assert_eq!(
+        pair(&fixture.submits()),
+        [
+            ("chord-a", "/tts status"),
+            ("chord-a", tts),
+            ("chord-a", "/narrate status"),
+            ("chord-a", "/narrate phases=both enabled=on"),
+            ("chord-b", tts),
+            ("chord-b", "/tts off"),
+            ("chord-b", "/narrate phases=both enabled=on"),
+        ],
+        "the assumed one is asked; the silent one is silenced again"
+    );
+    assert_eq!(
+        (&sent["data"]["sent"], &sent["data"]["failed"]),
+        (&json!(7), &json!(0))
+    );
+    let (_, listed) = fixture.json(&["switchboard"]);
+    let one = agent(&listed["data"], "alpha one");
+    assert_eq!(
+        one["speech"],
+        json!({"tts": {"voice": "en-GB-SoniaNeural", "speed": 1.2, "prefix": "Build agent: ", "choices": false},
+               "narrate": {"phases": "both"}})
+    );
+    assert_eq!(
+        (&one["tts"]["on"], &one["narrate"]["on"]),
+        (&json!(true), &json!(true))
+    );
+    let two = agent(&listed["data"], "beta two");
+    assert_eq!(two["speech"]["tts"]["voice"], "en-GB-SoniaNeural");
+    assert_eq!(
+        (
+            &two["tts"]["on"],
+            &two["narrate"]["on"],
+            &two["narrate"]["port"]
+        ),
+        (
+            &json!(false),
+            &json!(true),
+            &json!(format!("{SERVER}/vsink_music"))
+        ),
+        "still silent, still narrating on its own sink"
+    );
+    // The listing says what is a session's own.
+    let out = fixture.command().args(["switchboard"]).output().unwrap();
+    let printed = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        printed.contains("Sonia · 1.2× · prefix · choices off · narrate both"),
+        "{printed}"
+    );
+
+    // Now that both said: nothing is asked. Quotes and backslashes arrive as typed.
+    let (code, sent) = fixture.json(&[
+        "switchboard",
+        "set",
+        "-a",
+        "alpha one",
+        "--suffix",
+        r"it's a \ here",
+        "--style",
+        "auto",
+        "--narrate-speed",
+        "2",
+        "--reasoning-summaries",
+        "off",
+    ]);
+    assert_eq!(code, 0, "{sent}");
+    assert_eq!(
+        pair(&fixture.submits()),
+        [
+            ("chord-a", r"/tts style=auto suffix='it\'s a \\ here'"),
+            (
+                "chord-a",
+                "/narrate speed=2 reasoning_summaries=off enabled=on"
+            ),
+        ]
+    );
+    let (_, listed) = fixture.json(&["switchboard"]);
+    let speech = &agent(&listed["data"], "alpha one")["speech"];
+    assert_eq!(speech["tts"]["suffix"], r"it's a \ here");
+    assert_eq!(speech["tts"]["style"], "auto");
+    assert_eq!(
+        speech["narrate"],
+        json!({"phases": "both", "speed": 2.0, "reasoning_summaries": false})
+    );
+    // An empty prefix is none again; a style of none is none.
+    let (code, _) = fixture.json(&[
+        "switchboard",
+        "set",
+        "-a",
+        "alpha one",
+        "--prefix",
+        "",
+        "--style",
+        "none",
+    ]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        pair(&fixture.submits()),
+        [("chord-a", "/tts style=none prefix=''")]
+    );
+    let (_, listed) = fixture.json(&["switchboard"]);
+    let tts = &agent(&listed["data"], "alpha one")["speech"]["tts"];
+    assert!(
+        tts.get("prefix").is_none() && tts.get("style").is_none(),
+        "{tts}"
+    );
+
+    // Refused before anything is sent: what a session would read from its
+    // own environment, what is no setting, and who is not on the board.
+    for (args, why) in [
+        (vec!["--voice", "$HOME"], "/tts voice must be a name"),
+        (vec!["--style", "a b"], "/tts style must be a name"),
+        (
+            vec!["--prefix", "the key is $AZURE_SPEECH_API_KEY"],
+            "/tts prefix cannot contain $",
+        ),
+        (
+            vec!["--narrate-suffix", "two\nlines"],
+            "/narrate suffix must be one line",
+        ),
+        (vec!["--speed", "9"], "/tts speed must be 0.25 to 4"),
+        (
+            vec!["--narrate-speed", "0"],
+            "/narrate speed must be 0.25 to 4",
+        ),
+        (vec![], "name a setting"),
+    ] {
+        let out = fixture
+            .command()
+            .args(["switchboard", "set", "-a", "alpha one"])
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(why), "{args:?}: {stderr}");
+    }
+    let out = fixture
+        .command()
+        .args(["switchboard", "set", "-a", "nobody", "--voice", "x"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no live agent is named"));
+    assert!(fixture.submits().is_empty(), "nothing refused was sent");
+}
+
+#[test]
+fn a_silent_session_stays_silent_and_a_command_goes_only_where_it_is_listed() {
+    // Sessions that follow a node where speech is off, and say so when asked.
+    let fixture = Fixture::new(Fake {
+        speech_defaults: Some(
+            json!({"tts": false, "narrate": false, "sink": "vsink_tts", "narrate_sink": "vsink_narrate"}),
+        ),
+        ..Fake::default()
+    });
+    let (code, sent) = fixture.json(&[
+        "switchboard",
+        "set",
+        "-a",
+        "alpha one",
+        "--voice",
+        "en-US-AvaNeural",
+        "--narrate-style",
+        "auto",
+    ]);
+    assert_eq!(code, 0, "{sent}");
+    assert_eq!(
+        pair(&fixture.submits()),
+        [
+            ("chord-a", "/tts status"),
+            ("chord-a", "/tts voice=en-US-AvaNeural"),
+            ("chord-a", "/tts off"),
+            ("chord-a", "/narrate status"),
+            ("chord-a", "/narrate style=auto enabled=off"),
+        ]
+    );
+    let (_, listed) = fixture.json(&["switchboard"]);
+    let one = agent(&listed["data"], "alpha one");
+    assert_eq!(
+        (&one["tts"]["on"], &one["narrate"]["on"]),
+        (&json!(false), &json!(false)),
+        "as it was"
+    );
+    assert_eq!(one["speech"]["tts"]["voice"], "en-US-AvaNeural");
+    assert_eq!(one["speech"]["narrate"]["style"], "auto");
+
+    // A session that lists /narrate and not /tts: pi-daemon would hand
+    // "/tts …" to its agent as a prompt, so it is not sent.
+    let fixture = Fixture::new(Fake {
+        commands: Some(vec!["narrate".into()]),
+        ..Fake::default()
+    });
+    let (code, sent) = fixture.json(&[
+        "switchboard",
+        "set",
+        "-a",
+        "beta two",
+        "--voice",
+        "en-US-AvaNeural",
+        "--narrate-phases",
+        "after",
+    ]);
+    assert_eq!(code, 3, "{sent}");
+    assert_eq!(
+        pair(&fixture.submits()),
+        [("chord-b", "/narrate phases=after enabled=on")]
+    );
+    let receipts = sent["data"]["receipts"].as_array().unwrap();
+    assert_eq!(
+        (&receipts[0]["ok"], &receipts[0]["error"]),
+        (
+            &json!(false),
+            &json!("/tts is not a command in that session")
+        )
+    );
+    assert_eq!(receipts[1]["ok"], true);
+}
+
+#[test]
 fn a_node_without_the_commands_and_an_unreachable_server_are_reported() {
     let fixture = Fixture::new(Fake {
         speech_defaults: Some(json!({"commands": false})),
@@ -767,6 +1010,45 @@ fn the_dash_serves_the_board_live_and_sends_only_same_origin_commands() {
         [("chord-c", "/call hangup"), ("chord-a", "/call bt")]
     );
     assert_eq!(agent(&done["board"], "alpha one")["call"]["alias"], "bt");
+
+    // How the agents speak: the dash's header and origin, as a command.
+    let voice = json!({"agents": ["alpha/chord-b"], "tts": {"voice": "en-GB-SoniaNeural", "choices": false}, "narrate": {"phases": "both"}});
+    let (status, _) = post_json(address, "/api/switchboard/set", &[], &voice);
+    assert_eq!(status, 403);
+    let (status, _) = post_json(
+        address,
+        "/api/switchboard/set",
+        &["x-ag-dash: 1", "Origin: http://evil.example"],
+        &voice,
+    );
+    assert_eq!(status, 403);
+    for refused in [
+        json!({"agents": ["alpha/chord-b"]}),
+        json!({"agents": ["alpha/chord-b"], "tts": {"voice": "$HOME"}}),
+        json!({"agents": ["alpha/chord-b"], "tts": {"prefix": "a $SECRET"}}),
+        json!({"agents": ["alpha/chord-b"], "narrate": {"phases": "never"}}),
+        json!({"agents": ["alpha/chord-b"], "tts": {"sink": "vsink_music"}}),
+        json!({"agents": [], "tts": {"voice": "x"}}),
+    ] {
+        let (status, body) = post_json(address, "/api/switchboard/set", &mine, &refused);
+        assert!(status == 400 || status == 422, "{refused}: {status} {body}");
+    }
+    assert!(fixture.submits().is_empty());
+    let (status, done) = post_json(address, "/api/switchboard/set", &mine, &voice);
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["failed"], 0, "{done}");
+    assert_eq!(
+        pair(&fixture.submits()),
+        [
+            ("chord-b", "/tts voice=en-GB-SoniaNeural choices=off"),
+            ("chord-b", "/narrate phases=both enabled=on"),
+        ],
+        "its /tts was switched on above: it stays on"
+    );
+    assert_eq!(
+        agent(&done["board"], "beta two")["speech"],
+        json!({"tts": {"voice": "en-GB-SoniaNeural", "choices": false}, "narrate": {"phases": "both"}})
+    );
 
     // Probe and repin.
     let (status, done) = post_json(
