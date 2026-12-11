@@ -19,7 +19,7 @@ It lives in agent-utils' `loop.mjs` (pi-daemon profile extension), on the `/loop
 
 - Each goal is an entry in the session's loops document, numbered with its loops, `/after`s and `/cron`s. `/loop list` and `/loops` list it, and the loops chip counts it. `/loop stop all` stops schedules but not goals.
 - One Durable background task per conversation nudges for all of its goals. It waits until the conversation is idle (the agent's own work and the operator's messages go first), then sends one nudge listing every open goal as a to-do list, with their ids. It waits for that run to end, and repeats while any goal is open. A goal added while others are open joins the same task; the task ends once none is left.
-- A `goal` system prompt section lists the open goals on every request, so the agent knows them between nudges and after a compaction.
+- A goal adds nothing to the system prompt. The agent knows its goals from the nudges alone, as it knows a loop from its ticks: each nudge lists every goal it is for, and one follows every run that ends with a goal open, so after a compaction the next nudge says them again. [Why](#why-a-goal-is-not-in-the-system-prompt).
 - The task is durable: a daemon restart resumes it, and a nudge retried after a crash is the same submission, never a second one.
 
 ## What ends a goal, and what does not
@@ -28,13 +28,22 @@ A goal ends only when it is ended: the agent calls `goal_done`, or you run `/goa
 
 | What happens | The goal |
 | --- | --- |
-| **Its nudge limit** (`--max`, default 50; told when the goal is added) | Stays, **paused**, until you run `/goal resume N`, which starts its count again. The others go on. `/goal` and the loops chip say so, and the agent is told it is no longer nudged for it. Nothing else starts it again: any answered run would otherwise lift the limit (a loop's tick, a background job's notice). Only nudges whose run was answered count. |
+| **Its nudge limit** (`--max`, default 50; told when the goal is added) | Stays, **paused**, until you run `/goal resume N`, which starts its count again. The others go on. `/goal` and the loops chip say so, and the goal's last nudge tells the agent it is the last. Nothing else starts it again: any answered run would otherwise lift the limit (a loop's tick, a background job's notice). Only nudges whose run was answered count. |
 | **You interrupt a nudged run** (Esc in a client, `conversation.abort`) | Stays, **paused**: the agent is not restarted at once. `/goal` and the loops chip say so. It is nudged again once a later run of the conversation is answered, so your next message is answered first and then the goal goes on. Adding a goal also starts the paused ones again, and so does `/goal resume`. |
 | **A message of yours while it runs** (steered or queued) | Stays, and is not paused. |
 | **A run fails** (a provider error, or the daemon restarted while the model answered) | Stays. The next nudge waits a minute, then twice as long after each further failure up to 30 minutes, for as long as it takes. |
 | **Its task is lost** (it ended without ending the goal) | Stays, paused, as after an interruption. `/goal` and `/loop list` find it. |
 
 How a pause ends by itself: the module's `onYield` hook (Durable asks it at each final answer) reads the loops document, and for a conversation with paused goals, other than ones at their nudge limit, asks for a small task that gives them a new goal task. Answers of conversations without paused goals are left alone.
+
+## Why a goal is not in the system prompt
+
+Until 11 Dec 2026 a `goal` system prompt section listed the open goals on every request. It changed whenever a goal was added, ended or paused.
+
+- **What that cost.** Some models take no system message in the middle of a conversation: every Copilot Gemini and Grok, and some Claude and GPT models. For them Pi folds a later system entry into the leading prompt, so the request after it reads none of the conversation from the prompt cache. The whole conversation is sent, and billed, again.
+- **What replaced it.** Nothing: a nudge is a user message at the end of the conversation, and already lists the goals.
+- **What the agent no longer sees.** Its goals between a compaction and the next nudge, and a goal paused at its nudge limit. So the nudge that takes a goal to its limit says it is the last.
+- **At the change.** A conversation that showed the section has it removed by one system entry at its next request: one such re-send, once.
 
 ## Where to see goals
 

@@ -3,6 +3,7 @@
 // conversation nudges for all its open goals in one message until goal_done ends each. A goal ends
 // only when it is ended (goal_done, the operator): an interruption pauses it until a later run
 // is answered, its nudge limit until /goal resume, and failed runs are tried again, further apart.
+// A goal adds nothing to the system prompt (bd-044e99): the nudges are all the agent is told.
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -18,9 +19,10 @@ import {
   createGoalTools,
   goalNudge,
   goalResumeHook,
-  goalSection,
   parseGoalArgs,
 } from "../extensions/lib/durable-goal.js";
+import * as goalModule from "../extensions/lib/durable-goal.js";
+import { extension } from "../extensions/durable/loop.mjs";
 import { liveLoopSchedules, nextLoopIn } from "../extensions/lib/loop-indicator.js";
 import { loopStatus } from "../extensions/durable/loop-client.js";
 
@@ -220,8 +222,13 @@ test("one nudge lists every open goal, counts a nudge for each, and the task end
   assert.equal(store.registry().loops["1"].nudges, 1);
   assert.equal(store.registry().loops["2"].nudges, 1);
 
-  // #2 reaches its limit of 2 and is paused, kept; #1 goes on, alone.
+  // #2 reaches its limit of 2 and is paused, kept; #1 goes on, alone. The nudge that is #2's
+  // last says so of #2 alone: nothing else tells the agent it is no longer nudged for it.
   await task.definition.phases.watch(watch(task, { phase: "watch", nudges: 1, failures: 0 }), run.runtime, {});
+  assert.match(
+    run.submitted.at(-1).content,
+    /\[goals\] Keep working toward these 2 goals:\n- #1: all tests pass\n- #2: docs updated \(nudge 2 of 2, the last: after this run it stays open but paused, with no more nudges until the operator resumes it\)\nWhen one is/,
+  );
   assert.deepEqual(store.registry().loops["2"], { taskId: "1", kind: "goal", prompt: "docs updated", maxNudges: 2, nudges: 2, startedAt: 1, conversationId: 1, lastAt: at, paused: "its nudge limit", pausedAt: at });
   assert.deepEqual(run.results.at(-1), { status: "running", checkpoint: { phase: "watch", nudges: 2, failures: 0 } }, "the task goes on for #1");
   assert.equal(store.registry().loops["1"].nudges, 2);
@@ -247,8 +254,13 @@ test("a goal at its nudge limit is paused until the operator resumes it: no answ
   const { store, task } = await goals(["--max 2 ship it"]);
   let run = goalRuntime(store);
   await task.definition.phases.watch(watch(task), run.runtime, {});
+  assert.doesNotMatch(run.submitted[0].content, /the last/, "its first nudge of two is not its last");
   await task.definition.phases.watch(watch(task, { phase: "watch", nudges: 1, failures: 0 }), run.runtime, {});
-  // Its second nudge was its last: it is kept, paused, and its task ends (no other goal).
+  // Its second nudge was its last, and said so: it is kept, paused, and its task ends (no other goal).
+  assert.equal(
+    run.submitted[1].content,
+    "[2026-11-08 12:00:00 UTC] [goal #1] Keep working toward this goal: ship it\nWhen it is fully done and checked, call goal_done with id 1 and a short summary. If it cannot be done, call goal_done with blocked: true and the reason. Until then, carry on: do not stop to ask whether to continue.\nThis is nudge 2 of 2, the last: after this run it stays open but paused, with no more nudges until the operator resumes it.",
+  );
   assert.deepEqual(run.results.at(-1), { status: "terminal", outcome: { status: "completed", result: { nudges: 2 } } });
   assert.deepEqual(store.registry().loops["1"], { taskId: "1", kind: "goal", prompt: "ship it", maxNudges: 2, nudges: 2, startedAt: 1, conversationId: 1, lastAt: at, paused: "its nudge limit", pausedAt: at });
   store.aborted.push(1); // the goal task has ended
@@ -256,14 +268,12 @@ test("a goal at its nudge limit is paused until the operator resumes it: no answ
   await task.definition.phases.watch(watch(task, { phase: "watch", nudges: 2, failures: 0 }), run.runtime, {});
   assert.equal(run.submitted.length, 2);
 
-  // Listed with how to go on; the chip says paused; the agent is told it is not nudged for it.
+  // Listed with how to go on; the chip says paused. (The agent was told by the goal's last nudge.)
   const { goal } = createGoalCommands({ task, now: () => 61_000 });
   const { ctx, notices } = commandContext(store);
   await goal.run("", ctx);
   assert.equal(notices.at(-1), '#1: goal — "ship it" (2 nudges of 2, running 1m) — paused at its nudge limit: /goal resume 1 continues it');
   assert.match(loopStatus(store.registry(), 0), /^⟳ 1 loop · #1 goal \(paused\)$/);
-  const section = await goalSection().render({ conversationId: 1, read: { snapshot: async () => store.registry() } }, {});
-  assert.match(section, /^The operator set a goal for this conversation:\n- #1: ship it \(paused at its nudge limit: no more nudges for it until the operator resumes it\)\n/);
 
   // An answered run does not start it again (any run would: a loop's tick, a job's notice).
   const resumeTask = createGoalResumeTask({ goalTask: task, now: () => 70_000 });
@@ -382,7 +392,6 @@ test("an interruption pauses the goals and keeps them; the next answered run, or
   await loops.run("", ctx);
   assert.match(notices.at(-1), /^#1: goal .* paused \(interrupted\).*\n#2: goal .* paused \(interrupted\)/);
   assert.match(loopStatus(store.registry(), 0), /^⟳ 2 loops · #1 goal \(paused\) · #2 goal \(paused\)$/);
-  assert.equal(await goalSection().render({ conversationId: 1, read: { snapshot: async () => store.registry() } }, {}) !== undefined, true, "the agent still knows them");
 
   // A run of the conversation is answered: the hook asks for the resume task, which gives the
   // goals a new goal task; that one nudges for both.
@@ -524,16 +533,82 @@ test("a goal whose task is gone is paused, not forgotten; stopping its task (an 
   assert.deepEqual(store.registry().loops, {});
 });
 
-test("the goal section lists the conversation's open goals; the chips count them without a time", async () => {
-  const { store } = await goals(["all tests pass", "docs updated"]);
-  const section = goalSection();
-  const read = { snapshot: async () => store.registry() };
-  assert.equal(
-    await section.render({ conversationId: 1, read }, {}),
-    "The operator set 2 goals for this conversation:\n- #1: all tests pass\n- #2: docs updated\nKeep working toward them. Call goal_done with a goal's id and a summary only once it is fully done and checked (or with blocked: true if it cannot be done). Until then you are nudged to continue whenever you stop.",
-  );
-  assert.equal(await section.render({ conversationId: 2, read }, {}), undefined, "another conversation has no goal");
+test("a goal adds nothing to the system prompt: adding, pausing, resuming and ending one write the loops document and tasks alone", async () => {
+  // The module gives Durable no section to render, so no change of a goal can write a system
+  // entry (bd-044e99): one re-sent a whole conversation, uncached, on a model that takes no
+  // system message mid-conversation.
+  assert.equal(extension.sections, undefined);
+  assert.deepEqual(Object.keys(extension).sort(), ["hooks", "name", "tasks", "tools"]);
+  assert.equal("goalSection" in goalModule, false);
 
+  // So the nudges are all the agent is told: the one that takes a goal to its limit says it is
+  // the last (a goal from before limits were kept has the default, 50).
+  assert.doesNotMatch(goalNudge([{ number: 1, prompt: "x" }]), /the last/);
+  assert.doesNotMatch(goalNudge([{ number: 1, prompt: "x", nudges: 48 }]), /the last/);
+  assert.match(goalNudge([{ number: 1, prompt: "x", nudges: 49 }]), /\nThis is nudge 50 of 50, the last: after this run it stays open but paused, with no more nudges until the operator resumes it\.$/);
+  assert.match(goalNudge([{ number: 1, prompt: "x", maxNudges: 1 }]), /\nThis is nudge 1 of 1, the last: /);
+
+  // What each change of a goal writes: the loops document and tasks, through nothing else of a
+  // transaction; and what it sends: user messages, the nudges.
+  const store = durable();
+  const asked = new Set();
+  const plain = store.commit;
+  store.commit = (change) => plain((tx) => change(new Proxy(tx, { get: (target, key) => (asked.add(String(key)), target[key]) })));
+  const only = (what) => {
+    assert.deepEqual([...store.docs.keys()], [LOOPS_DOC.definition.kind], `${what}: the loops document alone is written`);
+    assert.deepEqual([...asked].filter((key) => key !== "doc" && key !== "createTask"), [], `${what}: a transaction is asked for documents and tasks alone`);
+  };
+  const nudge = (draft) => {
+    assert.deepEqual(Object.keys(draft).sort(), ["content", "requestId", "type", "whenBusy"]);
+    assert.equal(draft.type, "input", "a nudge is a user message");
+    return draft.content;
+  };
+  const task = createGoalTask({ now: () => at, timeZone: "UTC" });
+  const { goal } = createGoalCommands({ task, now: () => 1 });
+  const [goalDone] = createGoalTools({ task, now: () => 9 });
+  const { ctx } = commandContext(store);
+  const taskOf = (number) => Number(store.registry().loops[String(number)].taskId);
+  const paused = () => [store.registry().loops["1"]?.paused, store.registry().loops["2"]?.paused];
+
+  await goal.run("--max 2 one", ctx);
+  await goal.run("two", ctx);
+  only("added");
+
+  // The nudges carry every goal nudged for.
+  let run = goalRuntime(store, { taskId: taskOf(1) });
+  await task.definition.phases.watch(watch(task), run.runtime, {});
+  assert.match(nudge(run.submitted[0]), /\[goals\] Keep working toward these 2 goals:\n- #1: one\n- #2: two\n/);
+  only("nudged");
+
+  // Paused (the operator interrupted the nudged run), and resumed.
+  run = goalRuntime(store, { taskId: taskOf(1), settle: () => ({ status: "unanswered", reason: "aborted" }) });
+  await task.definition.phases.watch(watch(task, { phase: "watch", nudges: 1, failures: 0 }), run.runtime, {});
+  assert.deepEqual(paused(), ["interrupted", "interrupted"]);
+  only("paused by an interruption");
+  await goal.run("resume", ctx);
+  assert.deepEqual(paused(), [undefined, undefined]);
+  only("resumed");
+
+  // Paused at its nudge limit (its last nudge says so, as nothing else does), and resumed.
+  run = goalRuntime(store, { taskId: taskOf(1) });
+  await task.definition.phases.watch(watch(task), run.runtime, {});
+  assert.match(nudge(run.submitted[0]), /- #1: one \(nudge 2 of 2, the last: [^)\n]+\)\n- #2: two\n/);
+  assert.deepEqual(paused(), ["its nudge limit", undefined]);
+  only("paused at its limit");
+  await task.definition.phases.watch(watch(task, { phase: "watch", nudges: 1, failures: 0 }), run.runtime, {});
+  assert.match(nudge(run.submitted[1]), /\[goal #2\] Keep working toward this goal: two\n/, "the next nudge is for the goal still nudged");
+  await goal.run("resume 1", ctx);
+  assert.deepEqual(paused(), [undefined, undefined]);
+  only("resumed from its limit");
+
+  // Ended: by the operator, and by the agent.
+  await goal.run("done 2", ctx);
+  const ended = await goalDone.execute({ id: 1, summary: "done" }, { conversationId: 1, commit: (change) => store.commit(change) }, {});
+  assert.equal(ended.output[0].text, "Goal #1 done. No more nudges.");
+  only("ended");
+});
+
+test("the chips count goals without a time", () => {
   const doc = { loops: { 1: { kind: "goal", prompt: "x", nudges: 3 }, 2: { intervalSecs: 300, startedAt: 0 } } };
   assert.deepEqual(liveLoopSchedules(doc), [{ goal: true }, { startedAt: 0, intervalSecs: 300 }]);
   assert.equal(nextLoopIn(liveLoopSchedules(doc), 60_000), 240_000, "a goal has no next time");

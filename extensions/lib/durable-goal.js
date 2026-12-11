@@ -6,8 +6,14 @@
 // background task per conversation nudges for all of them: whenever the conversation goes idle
 // while any goal is open, it sends one nudge listing every open goal (a to-do list) and waits for
 // that run to end. The agent ends a goal with goal_done (its id); the operator with
-// `/goal done N`, `/goal stop N` (or `all`), or `/loop stop N`. The `goal` system prompt section
-// lists the open goals, so the agent knows them between nudges and after a compaction.
+// `/goal done N`, `/goal stop N` (or `all`), or `/loop stop N`.
+//
+// A goal adds nothing to the system prompt (bd-044e99): the agent knows its goals from the nudges
+// alone, as it knows a loop from its ticks. Each nudge lists every goal it is for, and one follows
+// every run that ends with a goal open, so after a compaction the next nudge says them again. A
+// section that changed whenever a goal was added, ended or paused made every model that takes no
+// system message mid-conversation send its whole conversation again, uncached (pi-daemon
+// bd-51c1a2).
 //
 // A goal ends only when it is ended: by goal_done or by the operator. Nothing else ends one:
 // - At its nudge limit (`maxNudges`, default DEFAULT_GOAL_MAX_NUDGES, told when it is added) a
@@ -39,19 +45,39 @@ export const MAX_GOAL_CHARS = 4000;
 
 const USAGE = "Usage: /goal <what done looks like> [--max N] adds a goal | /goal (list) | /goal done [N|all] | /goal stop [N|all] (off, clear) | /goal resume [N|all]";
 
-/** The nudge for a conversation's open goals: one goal as a sentence, several as a to-do list. */
+/**
+ * How a goal's nudge says it is its last (`nudges` so far, of `maxNudges`): the goal is paused
+ * at its limit once this nudge's run is answered, and nothing else tells the agent so. Undefined
+ * for a nudge that is not the last.
+ */
+function lastNudge(goal) {
+  const limit = Number(goal.maxNudges) || DEFAULT_GOAL_MAX_NUDGES;
+  if ((Number(goal.nudges) || 0) + 1 < limit) return undefined;
+  return `nudge ${limit} of ${limit}, the last: after this run it stays open but paused, with no more nudges until the operator resumes it`;
+}
+
+/**
+ * The nudge for a conversation's open goals: one goal as a sentence, several as a to-do list.
+ * The nudges are all the agent is told of its goals, so one that is a goal's last says so.
+ */
 export function goalNudge(goals) {
   const list = Array.isArray(goals) ? goals : [goals];
   if (list.length === 1) {
     const [goal] = list;
+    const last = lastNudge(goal);
     return [
       `[goal #${goal.number}] Keep working toward this goal: ${goal.prompt}`,
       `When it is fully done and checked, call goal_done with id ${goal.number} and a short summary. If it cannot be done, call goal_done with blocked: true and the reason. Until then, carry on: do not stop to ask whether to continue.`,
+      ...(last === undefined ? [] : [`This is ${last}.`]),
     ].join("\n");
   }
+  const line = (goal) => {
+    const last = lastNudge(goal);
+    return `- #${goal.number}: ${goal.prompt}${last === undefined ? "" : ` (${last})`}`;
+  };
   return [
     `[goals] Keep working toward these ${list.length} goals:`,
-    ...list.map((goal) => `- #${goal.number}: ${goal.prompt}`),
+    ...list.map(line),
     "When one is fully done and checked, call goal_done with its id and a short summary; if one cannot be done, call goal_done with its id, blocked: true and the reason. Until they are all done, carry on: do not stop to ask whether to continue.",
   ].join("\n");
 }
@@ -568,26 +594,4 @@ export function createGoalTools({ task, now = () => Date.now() } = {}) {
       },
     },
   ];
-}
-
-/** The `goal` system prompt section: the conversation's open goals, so the agent knows them between nudges. */
-export function goalSection() {
-  return {
-    key: "goal",
-    async render(input, context) {
-      let doc;
-      try {
-        doc = await input.read.snapshot(LOOPS_DOC, context);
-      } catch {
-        return undefined;
-      }
-      const goals = liveGoals(doc, input.conversationId);
-      if (goals.length === 0) return undefined;
-      return [
-        goals.length === 1 ? "The operator set a goal for this conversation:" : `The operator set ${goals.length} goals for this conversation:`,
-        ...goals.map((goal) => `- #${goal.number}: ${goal.prompt}${goal.paused === GOAL_LIMIT_PAUSE ? " (paused at its nudge limit: no more nudges for it until the operator resumes it)" : ""}`),
-        "Keep working toward them. Call goal_done with a goal's id and a summary only once it is fully done and checked (or with blocked: true if it cannot be done). Until then you are nudged to continue whenever you stop.",
-      ].join("\n");
-    },
-  };
 }
