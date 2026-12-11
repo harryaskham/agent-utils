@@ -405,6 +405,28 @@ Access: `dash.access` / `--access` chooses the token policy. **`auto`** (the def
 
 With a token, the printed URL carries a random per-run token that is exchanged once for an `HttpOnly; SameSite=Strict` cookie. `--token-file` / `dash.token_file` instead reads a persistent token, privately creating one if absent; existing managed symlinks are supported, while dangling links and group/world-readable files fail closed. In this mode stdout contains only the bare public URL and token-file path, **never the token**. Append `?token=<file contents>` for the first visit; the browser is redirected to the clean URL. `--public-origin` / `dash.public_origin` accepts a public HTTP(S) origin independently of the bind IP, advertises that URL and permits its hostname in the Host check. HTTPS public origins also mark the cookie Secure. In token mode every route requires it. Answers and refreshes also require a custom request header and a same-origin `Origin`, so other sites cannot submit forms. The gallery route serves only the generated index and verified archive files inside the cache (no traversal or symlink escape); images are served `nosniff` with a sandboxing CSP. Ctrl-C or service SIGTERM shuts down the HTTP listener. The Home Manager service supervises the entire process group, including image-pull/SSH children.
 
+### In Suplex: each tab a pane
+
+[`suplex/ag.mjs`](suplex/ag.mjs) is a Suplex server plugin: on the node the dash runs on, the dash's tabs are things in every Suplex client's lists (`ag@NODE`: Choices, Health, Sessions, Loops, TTS, Switchboard, Images, Audio, Canvases; not Sessions or Switchboard where the dash hides them), and a pane of one is the dash's page at that tab (`/#health`). A pane stays on its tab. The page still shows the dash's own bar of tabs: it has no pane's mode yet.
+
+It serves nothing and writes nothing. It reads `/api/state` once, as it begins, for which tabs the dash shows, and nothing after.
+
+`AG_MARKS=1` also puts what a tab's badge says after its thing (`2 waiting` after Choices, which then waits for a person; `1 error` after Health), from `/api/events`. **Off unless asked for, because it is not free:** a dash whose event stream is open is a watched one, and re-reads the fleet's questions every 20 s for as long as it is watched. The plugin would watch it day and night.
+
+```sh
+node ag/suplex/ag.mjs                      # with Suplex's `suplex-sdk` where Node finds it
+node --test ag/suplex/ag.test.mjs
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `AG_URL` | Where the dash is, as the plugin reaches it. Default `http://127.0.0.1:7795` |
+| `AG_PAGES` | Where the fleet's clients reach it. Default: the name the node's Suplex daemon says it is reached by, at `AG_URL`'s port; with no such name, `AG_URL` |
+| `AG_NAME` | The backend's name. Default `ag` |
+| `AG_MARKS` | `1`: badges after the tabs, as above |
+
+The tests run against a Suplex daemon of their own and a dash of their own making (a server that says what `ag dash` says of itself); where there is no Suplex (`SUPLEX_BIN`, `SUPLEX_SDK`) they are skipped and say so, and what needs none is still tested. In a node's config it is one of Suplex's plugins (`services.suplex.plugins.ag`), handed the SDK by a two-line shim, as yoneda's is.
+
 ### Streaming speech (ag 0.5)
 
 The **TTS** tab filters by node, speech kind and text/agent. Metadata sits above the message, matching the terminal feed. Scrolling up or **Pause** freezes the rendered history while collection continues; **Live · N new** returns to the tail. Tab switches preserve filters and scroll state. Hidden/background tabs disconnect their EventSource and resume from the last event ID on return. No audio is played, and no microphone or speech-provider settings are changed.

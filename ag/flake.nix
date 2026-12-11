@@ -7,7 +7,8 @@
     source = nixpkgs.lib.cleanSourceWith {
       src = ./.;
       filter = path: type:
-        !(builtins.elem (builtins.baseNameOf path) [ "target" "result" ])
+        # (suplex: the Suplex plugin is one JavaScript file run from the source, and is no part of ag)
+        !(builtins.elem (builtins.baseNameOf path) [ "target" "result" "suplex" ])
         && nixpkgs.lib.cleanSourceFilter path type;
     };
   in {
@@ -59,6 +60,14 @@
     });
     checks = each (system: {
       inherit (self.packages.${system}) ag;
+      # The Suplex plugin (suplex/ag.mjs): what stands after a tab, which tabs are things, what is said of
+      # them. Its other tests need a Suplex daemon and its SDK: skipped here, and saying so.
+      suplex = nixpkgs.legacyPackages.${system}.runCommand "ag-suplex-check" {
+        nativeBuildInputs = [ nixpkgs.legacyPackages.${system}.nodejs ];
+      } ''
+        node --test ${./suplex}/ag.test.mjs
+        touch $out
+      '';
       ag-dash-module = import ./nix/module-test.nix {
         pkgs = nixpkgs.legacyPackages.${system};
         module = self.homeManagerModules.ag-dash;
