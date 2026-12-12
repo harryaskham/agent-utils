@@ -465,7 +465,7 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 <script src="/sessions.js" defer></script>
 <script>
 'use strict';
-const {$,el,icon,theme,ago}=ag;
+const {$,el,icon,theme,ago,calm,put}=ag;
 const keyOf=c=>c.host+'\u001f'+c.session+'\u001f'+c.request_id;
 const narrow=matchMedia('(max-width:900px)');
 let data=null,etag=null,selected=null,wanted=null,shown=null,tab='choices',drafts={},armed=null,sending=false,offline=false,expired=false,opened=false,pollTimer,liveTimer;
@@ -501,9 +501,9 @@ function live(){
   if(offline)bits.push('dash offline');
   bits.push(data.choices_refreshing?'querying fleet…':'choices '+ago(data.choices_ms));
   bits.push(data.doctor_refreshing?'checking health…':'health '+ago(data.doctor_ms));
-  $('live').textContent=bits.join(' · ');$('live').classList.toggle('offline',offline);
+  put($('live'),bits.join(' · '));$('live').classList.toggle('offline',offline);
   $('refresh').classList.toggle('spin',!!(data.choices_refreshing||data.doctor_refreshing));
-  for(const e of document.querySelectorAll('[data-ago]'))e.textContent=(e.dataset.pre||'')+ago(Number(e.dataset.ago));
+  for(const e of document.querySelectorAll('[data-ago]'))put(e,(e.dataset.pre||'')+ago(Number(e.dataset.ago)));
   tickLoops();if(frames[tab])postSync(tab);
 }
 function toast(text,kind){const t=$('toast');t.textContent=text;t.className=kind||'';t.hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>{t.hidden=true},5000)}
@@ -700,7 +700,8 @@ function schedule(l){
   if(l.kind==='cron')return`cron ${l.cron||'?'}${l.time_zone?' '+l.time_zone:''}`;
   return`every ${span((l.interval_secs||0)*1000)}`+(l.steer?' · steer':'');
 }
-function tickLoops(){const now=Date.now();for(const e of document.querySelectorAll('#loops .next[data-at]')){const at=Number(e.dataset.at);e.textContent=at>now?'in '+span(at-now):'due'}}
+// (Where the reader asked for no motion, the last minute is not counted down by the second: see `calm` in ui.js.)
+function tickLoops(){const now=Date.now();for(const e of document.querySelectorAll('#loops .next[data-at]')){const at=Number(e.dataset.at);put(e,at>now?(calm.matches&&at-now<60000?'in under a minute':'in '+span(at-now)):'due')}}
 function renderLoops(){
   const h=$('loops-body');h.replaceChildren();const lp=data?.loops;
   $('loops-refresh').disabled=!lp||!!data.loops_refreshing;$('loops-refresh').classList.toggle('spin',!!data?.loops_refreshing);
@@ -814,5 +815,8 @@ document.addEventListener('keydown',e=>{
   else if(e.key==='i'){const input=document.querySelector('#detail input');if(input){input.focus();e.preventDefault()}}
   else if(e.key==='d'){document.querySelector('#detail .danger')?.click()}
 });
-fromHash();poll();pollTimer=setInterval(poll,4000);liveTimer=setInterval(live,1000);
+// The ages are said again each second; each ten where the reader asked for no motion (they are by the minute there).
+const liveEvery=()=>calm.matches?10000:1000;
+fromHash();poll();pollTimer=setInterval(poll,4000);liveTimer=setInterval(live,liveEvery());
+calm.addEventListener?.('change',()=>{if(expired)return;clearInterval(liveTimer);liveTimer=setInterval(live,liveEvery());live()});
 </script></body></html>

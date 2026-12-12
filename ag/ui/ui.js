@@ -82,7 +82,13 @@ function icon(name,cls){
 /** `<i data-ic="name">` in a page's markup becomes that icon. */
 function hydrate(scope=document){for(const i of scope.querySelectorAll('i[data-ic]'))i.replaceWith(icon(i.dataset.ic,i.className))}
 // ---- numbers
-const ago=ms=>{if(!ms)return'never';const s=Math.max(0,Math.round((Date.now()-ms)/1000));return s<60?s+'s ago':s<3600?Math.round(s/60)+'m ago':s<86400?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'};
+/** The reader asked for no motion: an e-ink screen, or a device with its animations turned off (Android answers
+ * `reduce` where its animation scale is 0). A clock that counts seconds is motion there: each second is a repaint,
+ * and on e-ink a flash. Pages count ages by the minute while it matches and write a text only where it differs. */
+const calm=matchMedia('(prefers-reduced-motion: reduce)');
+/** Writes `text` into `e` only where it differs: the same words written again are still a change to the page. */
+const put=(e,text)=>{if(e&&e.textContent!==text)e.textContent=text};
+const ago=ms=>{if(!ms)return'never';const s=Math.max(0,Math.round((Date.now()-ms)/1000));return s<60?(calm.matches?'just now':s+'s ago'):s<3600?Math.round(s/60)+'m ago':s<86400?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'};
 const size=n=>n>=1048576?(n/1048576).toFixed(1)+' MiB':Math.max(1,Math.ceil(n/1024))+' KiB';
 const pad=n=>String(n).padStart(2,'0');
 const sameDay=(a,b)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate();
@@ -121,7 +127,10 @@ const host={
     draw();box.replaceChildren(status,pause,pull);
     host.on(m=>{
       const s=m.sync;if(!s)return;
-      status.textContent=s.text||'';status.title=s.text||'';status.className='status'+(s.error?' bad':'');
+      // (The dash says this again at each tick: only what differs is written.)
+      const text=s.text||'',cls='status'+(s.error?' bad':'');
+      if(status.textContent!==text){status.textContent=text;status.title=text}
+      if(status.className!==cls)status.className=cls;
       pull.disabled=!s.enabled||!!s.busy;pull.classList.toggle('spin',!!s.busy);
     });
     return ctl;
@@ -207,5 +216,5 @@ function panzoom(stage,img,opts={}){
   return{view:v,fit,apply,zoomTo,zoomBy:f=>zoomTo(v.scale*f),actual:()=>zoomTo(1),fitScale};
 }
 document.readyState==='loading'?document.addEventListener('DOMContentLoaded',()=>hydrate()):hydrate();
-return{$,el,icon,hydrate,theme,host,popover,panzoom,ago,size,day,time,pad};
+return{$,el,icon,hydrate,theme,host,popover,panzoom,ago,size,day,time,pad,calm,put};
 })();
