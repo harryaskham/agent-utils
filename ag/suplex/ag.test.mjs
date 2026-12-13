@@ -50,7 +50,7 @@ async function until(what, holds, seconds = 20) {
 
 /** A dash of the test's own making: `{url, state, summary(said), drop(), asked}`. Its state is what the test sets. */
 async function dash(port = 0, first = () => {}) {
-  const one = { state: { sessions: { enabled: true }, switchboard: { enabled: true }, choices: { actionable: 0 }, doctor: { counts: { error: 0, warn: 0, offline: 0, ok: 1 }, status: "ok" } }, asked: [], feeds: new Set() };
+  const one = { state: { mail: { enabled: true }, sessions: { enabled: true }, switchboard: { enabled: true }, choices: { actionable: 0 }, doctor: { counts: { error: 0, warn: 0, offline: 0, ok: 1 }, status: "ok" } }, asked: [], feeds: new Set() };
   const server = createServer((request, response) => {
     const { pathname } = new URL(request.url, "http://x");
     one.asked.push(pathname);
@@ -150,7 +150,9 @@ test("what stands after a tab is what the dash's badge says, and the tabs it hid
   assert.deepEqual(health({ warn: 2 }), { detail: "2 warnings", activity: "idle" });
   assert.deepEqual(health({ error: 0, warn: 0, offline: 2 }), { detail: "2 offline", activity: "idle" });
   assert.deepEqual(health({ error: 0, warn: 0, offline: 0, ok: 5 }), { activity: "idle" });
-  const all = marks({ loops: { loops: 2, goals: 1 }, switchboard: { calls: 1, routed: 4 }, images: { images: 1234 }, audio: { clips: 12345 }, canvases: { canvases: 7 } });
+  const all = marks({ mail: { idle_pending: 5, pending: 7 }, loops: { loops: 2, goals: 1 }, switchboard: { calls: 1, routed: 4 }, images: { images: 1234 }, audio: { clips: 12345 }, canvases: { canvases: 7 } });
+  assert.deepEqual(all.mail, { detail: "5 held", activity: "blocked" });
+  assert.deepEqual(marks({ mail: { idle_pending: 0, pending: 3 } }).mail, { detail: "3 held", activity: "idle" });
   assert.deepEqual([all.loops.detail, all.switchboard.detail, all.images.detail, all.audio.detail, all.canvases.detail], ["3", "on call", "1.2k", "12k", "7"]);
   assert.equal(marks({ switchboard: { calls: 0, routed: 4 } }).switchboard.detail, "4");
   assert.deepEqual([all.sessions, all.tts], [{ activity: "idle" }, { activity: "idle" }]);
@@ -160,6 +162,7 @@ test("what stands after a tab is what the dash's badge says, and the tabs it hid
   assert.deepEqual(marks({ loops: { loops: "many" }, images: { images: null } }), idle);
 
   const titles = (state) => shown(state).map(([, title]) => title);
+  assert.deepEqual(titles({ mail: { enabled: true }, sessions: { enabled: true }, switchboard: { enabled: true } }), ["Choices", "Health", "Mail", "Sessions", "Loops", "TTS", "Switchboard", "Images", "Audio", "Canvases"]);
   assert.deepEqual(titles({ sessions: { enabled: true }, switchboard: { enabled: true } }), ["Choices", "Health", "Sessions", "Loops", "TTS", "Switchboard", "Images", "Audio", "Canvases"]);
   assert.deepEqual(titles({ sessions: { enabled: false } }), ["Choices", "Health", "Loops", "TTS", "Images", "Audio", "Canvases"]);
   assert.deepEqual(titles(undefined).length, 7);
@@ -207,9 +210,10 @@ test("the dash's tabs are things in every client's list, read once and never aft
     state.switchboard.enabled = false;
   });
   const page = (tab) => `${ag.url}/#${tab}`;
-  assert.deepEqual(await until("its tabs", async () => ((await listed(session, at)).length === 8 ? listed(session, at) : null)), [
+  assert.deepEqual(await until("its tabs", async () => ((await listed(session, at)).length === 9 ? listed(session, at) : null)), [
     ["Choices", undefined, "idle", page("choices")],
     ["Health", undefined, "idle", page("health")],
+    ["Mail", undefined, "idle", page("mail")],
     ["Sessions", undefined, "idle", page("sessions")],
     ["Loops", undefined, "idle", page("loops")],
     ["TTS", undefined, "idle", page("tts")],
@@ -224,7 +228,7 @@ test("the dash's tabs are things in every client's list, read once and never aft
   // And one begun with its dash there reads it once, and not again a moment later.
   ag.asked.length = 0;
   await plugin("again", { AG_URL: ag.url });
-  await until("its tabs", async () => (await listed(session, "again@testnode")).length === 8);
+  await until("its tabs", async () => (await listed(session, "again@testnode")).length === 9);
   await new Promise((resolve) => setTimeout(resolve, 1300));
   assert.deepEqual(ag.asked, ["/api/state"]);
 });
@@ -237,9 +241,10 @@ test("asked for (AG_MARKS=1), what stands after a tab follows the dash's own fee
   const session = await person();
   const at = "ag@testnode";
   const page = (tab) => `${ag.url}/#${tab}`;
-  assert.deepEqual(await until("its tabs", async () => ((await listed(session, at)).length === 9 ? listed(session, at) : null)), [
+  assert.deepEqual(await until("its tabs", async () => ((await listed(session, at)).length === 10 ? listed(session, at) : null)), [
     ["Choices", "2 waiting", "blocked", page("choices")],
     ["Health", undefined, "idle", page("health")],
+    ["Mail", undefined, "idle", page("mail")],
     ["Sessions", undefined, "idle", page("sessions")],
     ["Loops", undefined, "idle", page("loops")],
     ["TTS", undefined, "idle", page("tts")],
@@ -258,26 +263,28 @@ test("asked for (AG_MARKS=1), what stands after a tab follows the dash's own fee
   assert.deepEqual(opened.offers.map((offer) => [offer.class, offer.endpoint]), [["url", page("health")]]);
 
   // What the feed says is what stands after a tab: a question answered, a node in error.
-  ag.summary({ actionable: 0, doctor: { counts: { error: 1, warn: 0, offline: 0 }, status: "error" }, images: { images: 12 } });
+  ag.summary({ actionable: 0, doctor: { counts: { error: 1, warn: 0, offline: 0 }, status: "error" }, mail: { idle_pending: 4, pending: 4 }, images: { images: 12 } });
   const after = await until("what the feed said", async () => ((await listed(session, at))[1][1] === "1 error" ? listed(session, at) : null));
-  assert.deepEqual(after.slice(0, 2).concat([after[6]]), [
+  assert.deepEqual(after.slice(0, 3).concat([after[7]]), [
     ["Choices", undefined, "idle", page("choices")],
     ["Health", "1 error", "error", page("health")],
+    ["Mail", "4 held", "blocked", page("mail")],
     ["Images", "12", "idle", page("images")],
   ]);
   // The same said again is nothing said: no thing is other than it was. (Its revision is what would move.)
   const revs = async () => (await session.call("tree.get", { at, depth: 16 })).entities.map((one) => one.rev).join(" ");
   const was = await revs();
-  ag.summary({ actionable: 0, doctor: { counts: { error: 1, warn: 0, offline: 0 }, status: "error" }, images: { images: 12 } });
+  ag.summary({ actionable: 0, doctor: { counts: { error: 1, warn: 0, offline: 0 }, status: "error" }, mail: { idle_pending: 4, pending: 4 }, images: { images: 12 } });
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.equal(await revs(), was);
   // (Its state was read once, when the feed was joined: nothing is asked on a clock.)
   assert.equal(ag.asked.filter((path) => path === "/api/state").length, 1, ag.asked.join(" "));
 });
 
-test("a dash that hides Sessions and Switchboard has no such things; one whose feed is followed and goes is found again, and what it then shows is what there is", async (t) => {
+test("a dash that hides Mail, Sessions and Switchboard has no such things; one whose feed is followed and goes is found again, and what it then shows is what there is", async (t) => {
   if (!hasSuplex) return t.skip(without);
   const ag = await dash();
+  ag.state.mail.enabled = false;
   ag.state.sessions.enabled = false;
   ag.state.switchboard.enabled = false;
   const child = await plugin("quiet", { AG_URL: ag.url, AG_PAGES: "http://box.example:7795/", AG_MARKS: "1" });
@@ -287,7 +294,7 @@ test("a dash that hides Sessions and Switchboard has no such things; one whose f
   assert.deepEqual(await until("its tabs", async () => ((await titles()).length === 7 ? titles() : null)), ["Choices", "Health", "Loops", "TTS", "Images", "Audio", "Canvases"]);
   assert.equal((await listed(session, at))[0][3], "http://box.example:7795/#choices");
 
-  // The dash goes: its tabs stay as they were. It comes back showing Sessions, with a question that waits.
+  // The dash goes: its tabs stay as they were. It comes back showing Mail and Sessions, with a question that waits.
   const port = new URL(ag.url).port;
   await ag.drop();
   await new Promise((resolve) => setTimeout(resolve, 700));
@@ -296,10 +303,11 @@ test("a dash that hides Sessions and Switchboard has no such things; one whose f
     state.switchboard.enabled = false;
     state.choices.actionable = 1;
   });
-  const now = await until("the dash found again", async () => ((await titles()).length === 8 ? listed(session, at) : null), 40);
-  assert.deepEqual(now.map(([title]) => title), ["Choices", "Health", "Sessions", "Loops", "TTS", "Images", "Audio", "Canvases"]);
+  const now = await until("the dash found again", async () => ((await titles()).length === 9 ? listed(session, at) : null), 40);
+  assert.deepEqual(now.map(([title]) => title), ["Choices", "Health", "Mail", "Sessions", "Loops", "TTS", "Images", "Audio", "Canvases"]);
   assert.deepEqual(now[0].slice(0, 3), ["Choices", "1 waiting", "blocked"]);
-  // And one that hides it again has it gone.
+  // And one that hides them again has them gone.
+  back.state.mail.enabled = false;
   back.state.sessions.enabled = false;
   for (const feed of back.feeds) feed.destroy();
   assert.equal((await until("Sessions gone", async () => ((await titles()).length === 7 ? titles() : null), 40)).includes("Sessions"), false);

@@ -42,6 +42,8 @@ pub struct Fake {
     /// `agent-utils.loops` document (`session.document`), by session id.
     pub chord_sessions: Vec<Value>,
     pub loops_docs: Vec<(String, Value)>,
+    /// Each session's `pi-daemon.a2a` document (`session.document`), by session id.
+    pub mail_docs: Vec<(String, Value)>,
     /// The `/chord` subprotocol each connection asked for.
     pub protocols: Vec<Option<String>>,
     /// Each session's saved `/tts` and `/narrate` settings (the `settings` of
@@ -806,8 +808,47 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 })
             }
             "unsubscribe" => None,
-            // pi-daemon's /chord (`ag loops`): the catalogue, then each session's loops.
-            "sessions.list" => Some(json!({"items": state.lock().unwrap().chord_sessions.clone()})),
+            // pi-daemon's /chord (`ag loops`, `ag mail`): the catalogue with
+            // dynamic `mailPending` counted from `mail_docs`.
+            "sessions.list" => {
+                let s = state.lock().unwrap();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_millis() as u64;
+                let items: Vec<Value> = s
+                    .chord_sessions
+                    .iter()
+                    .map(|row| {
+                        let mut row = row.clone();
+                        if let Some(sid) = row["id"].as_str() {
+                            if let Some((_, doc)) = s.mail_docs.iter().find(|(id, _)| id == sid) {
+                                let held = doc["tasks"]
+                                    .as_object()
+                                    .map(|m| {
+                                        m.values()
+                                            .filter(|t| {
+                                                t["submission"].is_null()
+                                                    && t["ended"].is_null()
+                                                    && t["expiresAt"]
+                                                        .as_u64()
+                                                        .is_none_or(|exp| exp > now)
+                                            })
+                                            .count()
+                                    })
+                                    .unwrap_or(0);
+                                if held > 0 {
+                                    row["mailPending"] = json!(held);
+                                } else if let Some(obj) = row.as_object_mut() {
+                                    obj.remove("mailPending");
+                                }
+                            }
+                        }
+                        row
+                    })
+                    .collect();
+                Some(json!({"items": items}))
+            }
             "session.models" => Some(json!({"items": state.lock().unwrap().models.clone()})),
             "session.usage" => {
                 let s = state.lock().unwrap();
@@ -835,6 +876,7 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                     json!({"name": "compact", "kind": "builtin"}),
                     json!({"name": "model", "kind": "builtin"}),
                     json!({"name": "jobs", "kind": "builtin"}),
+                    json!({"name": "mail", "kind": "builtin"}),
                     json!({"name": "skill:notes", "kind": "skill"}),
                 ];
                 items.extend(
@@ -878,22 +920,81 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 }
                 Some(Value::Null)
             }
-            // pi-daemon's own commands: said as a notice during a run, kept
-            // as an entry on an idle conversation.
+            // pi-daemon's own commands: `/mail cancel ID` cancels a held A2A
+            // task without waking an idle session; other commands act as `/jobs`.
             "conversation.command" => {
                 let mut s = state.lock().unwrap();
                 let mut kept = params.clone();
                 kept.as_object_mut().unwrap().remove("requestId");
                 s.calls.push((method.clone(), kept));
-                let working = s
-                    .chord_sessions
-                    .iter()
-                    .any(|row| row["id"] == params["sessionId"] && row["liveWork"] == true);
-                Some(if working {
-                    json!({"command": "jobs", "status": "done", "notices": ["Stopped 2 background jobs."]})
+                let sid = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                let text = params["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned();
+                if let Some(arg) = text.strip_prefix("/mail cancel ") {
+                    let wanted = arg.trim();
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis() as u64;
+                    let output =
+                        if let Some((_, doc)) = s.mail_docs.iter_mut().find(|(id, _)| id == &sid) {
+                            if let Some(tasks) = doc["tasks"].as_object_mut() {
+                                let matched_key = if tasks.contains_key(wanted) {
+                                    Some(wanted.to_owned())
+                                } else {
+                                    let hits: Vec<String> = tasks
+                                        .keys()
+                                        .filter(|k| k.starts_with(wanted))
+                                        .cloned()
+                                        .collect();
+                                    if hits.len() == 1 {
+                                        Some(hits[0].clone())
+                                    } else {
+                                        None
+                                    }
+                                };
+                                match matched_key {
+                                    None => format!("No mail {wanted} (/mail lists it)"),
+                                    Some(k) => {
+                                        let task = &mut tasks[&k];
+                                        if !task["ended"].is_null() {
+                                            format!(
+                                                "Not canceled: task {k} is {}",
+                                                task["ended"].as_str().unwrap_or("ended")
+                                            )
+                                        } else if !task["submission"].is_null() {
+                                            format!("Not canceled: task {k} is already read")
+                                        } else {
+                                            task["ended"] = json!("canceled");
+                                            task["updatedAt"] = json!(now);
+                                            let short: String = k.chars().take(8).collect();
+                                            format!("Canceled {short}: the agent will not read it.")
+                                        }
+                                    }
+                                }
+                            } else {
+                                format!("No mail {wanted} (/mail lists it)")
+                            }
+                        } else {
+                            format!("No mail {wanted} (/mail lists it)")
+                        };
+                    Some(
+                        json!({"command": "mail", "status": "done", "output": output, "effect": {}}),
+                    )
                 } else {
-                    json!({"submissionId": "s1", "status": "settled", "effect": {}})
-                })
+                    let working = s
+                        .chord_sessions
+                        .iter()
+                        .any(|row| row["id"] == params["sessionId"] && row["liveWork"] == true);
+                    Some(if working {
+                        json!({"command": "jobs", "status": "done", "notices": ["Stopped 2 background jobs."]})
+                    } else {
+                        json!({"submissionId": "s1", "status": "settled", "effect": {}})
+                    })
+                }
             }
             "session.mark" | "session.rename" => {
                 let mut s = state.lock().unwrap();
@@ -936,6 +1037,7 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 let value = match params["kind"].as_str().unwrap_or_default() {
                     "agent-utils.loops" => of(&s.loops_docs),
                     "agent-utils.voice" => of(&s.voice),
+                    "pi-daemon.a2a" => of(&s.mail_docs),
                     // The module state: the saved settings beside the spoken ledger.
                     "pi-daemon.module-state" if params["key"] == "tts" => {
                         let settings = of(&s.speech);
@@ -976,15 +1078,39 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                     .speech_defaults
                     .as_ref()
                     .is_none_or(|d| d["commands"] != false);
-                Some(
-                    commands
-                        .then(|| {
-                            speech_command(&mut fake, &session, &content)
-                                .or_else(|| module_command(&mut fake, &session, &content))
-                        })
-                        .flatten()
-                        .unwrap_or_else(|| json!({"status": "queued", "turnId": "t1"})),
-                )
+                let reply = commands
+                    .then(|| {
+                        speech_command(&mut fake, &session, &content)
+                            .or_else(|| module_command(&mut fake, &session, &content))
+                    })
+                    .flatten();
+                if reply.is_none() {
+                    // A prompt starts a run: simulate pi-daemon's watchMail
+                    // delivering every non-expired held A2A message into it.
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis() as u64;
+                    if let Some((_, doc)) = fake.mail_docs.iter_mut().find(|(id, _)| id == &session)
+                    {
+                        if let Some(tasks) = doc["tasks"].as_object_mut() {
+                            for task in tasks.values_mut() {
+                                if task["submission"].is_null() && task["ended"].is_null() {
+                                    if task["expiresAt"].as_u64().is_some_and(|exp| exp <= now) {
+                                        task["ended"] = json!("expired");
+                                    } else {
+                                        task["submission"] = json!(99);
+                                    }
+                                    task["updatedAt"] = json!(now);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(row) = fake.chord_sessions.iter_mut().find(|r| r["id"] == session) {
+                        row["liveWork"] = json!(true);
+                    }
+                }
+                Some(reply.unwrap_or_else(|| json!({"status": "queued", "turnId": "t1"})))
             }
             "dispatchAction" => {
                 seq += 1;

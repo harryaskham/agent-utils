@@ -52,7 +52,8 @@ let
   ++ lib.optional (!cfg.tts) "--no-tts"
   ++ lib.optional (!cfg.canvases) "--no-canvases"
   ++ lib.optional (!cfg.switchboard) "--no-switchboard"
-  ++ lib.optional (!cfg.sessions) "--no-sessions";
+  ++ lib.optional (!cfg.sessions) "--no-sessions"
+  ++ lib.optional (!cfg.mail) "--no-mail";
   # Use a store-owned launcher so systemd does not reinterpret %, $, quotes or
   # whitespace in user-specified arguments/environment. Never shell-eval config.
   launcher = pkgs.writeShellScript "ag-dash-start" ''
@@ -174,6 +175,11 @@ in
       type = lib.types.bool;
       default = true;
       description = "Serve the sessions' settings (the Sessions tab): each pi-daemon session's model, thinking level, context, visual thoughts and Cacophony registration, with changes to them, messages for the selected agents, and stop, rename and archive, all sent over each node's pi-daemon /chord. The fleet is read for it only while a browser shows the tab. False adds --no-sessions; the Loops view then still stops loops and resumes goals.";
+    };
+    mail = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Serve the fleet's pi-daemon A2A mailboxes (the Mail tab): agents with unread non-waking mail or recent active mail, full message inspection, and wake/cancel actions over each node's pi-daemon /chord. False adds --no-mail.";
     };
     tts = lib.mkOption {
       type = lib.types.bool;

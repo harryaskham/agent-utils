@@ -22,6 +22,7 @@ use crate::{
     dash_tts::{self, Delivery, Feed},
     doctor::{self, DoctorReport},
     gallery::{self, SyncInput, SyncReceipt},
+    mail::{MailBoard, MailFleet},
     model::MediaKind,
     paratenic::{self, AnswerInput, AnswerReceipt, Endpoint, FleetChoices, NodeEndpoints},
     service::Service,
@@ -70,6 +71,8 @@ const SWITCHBOARD_WATCH_MS: u64 = 20_000;
 const MAX_SWITCHBOARD_WATCHERS: usize = 16;
 /// The sessions' settings are read this often while a browser watches them.
 const SESSIONS_EVERY: Duration = Duration::from_secs(10);
+/// The A2A mailboxes are read this often while a browser watches them.
+const MAIL_EVERY: Duration = Duration::from_secs(10);
 /// Loops are a rough overview: read at most this often unless asked.
 const LOOPS_EVERY_MS: u64 = 120_000;
 
@@ -96,6 +99,8 @@ pub struct DashOptions {
     pub switchboard: bool,
     /// Serve the sessions' runtime settings (read only while a browser watches them).
     pub sessions: bool,
+    /// Serve the fleet's pi-daemon A2A mailboxes (the Mail tab).
+    pub mail: bool,
 }
 
 /// The switchboard as last read, for the tab's count.
@@ -114,6 +119,18 @@ pub struct SessionsStatus {
     pub enabled: bool,
     pub sessions: usize,
     pub working: usize,
+    pub observed_ms: Option<u64>,
+}
+
+/// The fleet's A2A mailboxes as last read, for the tab's badge.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct MailStatus {
+    pub enabled: bool,
+    pub mailboxes: usize,
+    pub pending: usize,
+    pub idle_pending: usize,
+    pub waiting_mailboxes: usize,
+    pub idle_mailboxes: usize,
     pub observed_ms: Option<u64>,
 }
 
@@ -190,6 +207,7 @@ pub struct Snapshot {
     pub tts: Option<dash_tts::Summary>,
     pub switchboard: SwitchboardStatus,
     pub sessions: SessionsStatus,
+    pub mail: MailStatus,
 }
 
 /// A view of the fleet that is read only while a browser watches it: what was
@@ -260,6 +278,12 @@ struct FleetState {
     live: Live,
 }
 
+/// The process's one view of the fleet's A2A mailboxes.
+struct MailState {
+    fleet: MailFleet,
+    live: Live,
+}
+
 struct Dash {
     config: Config,
     /// One per node with its Paratenic, pi-daemon and bridge: doctor and speech.
@@ -286,6 +310,7 @@ struct Dash {
     tts: Arc<Feed>,
     board: Option<BoardState>,
     fleet: Option<FleetState>,
+    mail: Option<MailState>,
     /// Limits how many image previews are being made at once.
     previews: tokio::sync::Semaphore,
     /// Limits `/api/events` streams.
@@ -825,6 +850,53 @@ async fn follow_sessions(dash: Shared) {
     }
 }
 
+/// Read the fleet's A2A mailboxes now; publish them when what they say changed.
+async fn read_mail(dash: &Dash, state: &MailState) -> Arc<MailBoard> {
+    let _reading = state.live.reading.lock().await;
+    let read = state.fleet.refresh().await;
+    lock(dash).mail = MailStatus {
+        enabled: true,
+        mailboxes: read.mailboxes.len(),
+        pending: read.pending,
+        idle_pending: read.idle_pending,
+        waiting_mailboxes: read.waiting_mailboxes,
+        idle_mailboxes: read.idle_mailboxes,
+        observed_ms: Some(read.observed_ms),
+    };
+    state.live.publish(&*read);
+    read
+}
+
+/// Refresh mailboxes in the background (used on startup and the slow sweep so
+/// the Mail tab badge stays current without polling while nobody watches).
+fn refresh_mail(dash: &Shared) {
+    if dash.mail.is_none() {
+        return;
+    }
+    let dash = dash.clone();
+    tokio::spawn(async move {
+        if let Some(state) = &dash.mail {
+            let _ = read_mail(&dash, state).await;
+        }
+    });
+}
+
+/// Keep the fleet's mailboxes current while a browser watches the Mail tab.
+async fn follow_mail(dash: Shared) {
+    let Some(state) = &dash.mail else { return };
+    loop {
+        let watched = state.live.watched();
+        if watched {
+            read_mail(&dash, state).await;
+        }
+        tokio::select! {
+            _ = dash.shutdown.cancelled() => return,
+            _ = state.live.wake.notified() => {}
+            _ = tokio::time::sleep(MAIL_EVERY), if watched => {}
+        }
+    }
+}
+
 fn no_store(mut response: Response) -> Response {
     response
         .headers_mut()
@@ -889,6 +961,10 @@ fn board_live(dash: &Dash) -> Option<&Live> {
 }
 fn fleet_live(dash: &Dash) -> Option<&Live> {
     dash.fleet.as_ref().map(|state| &state.live)
+}
+
+fn mail_live(dash: &Dash) -> Option<&Live> {
+    dash.mail.as_ref().map(|state| &state.live)
 }
 
 struct Watching(Shared, Pick);
@@ -1245,6 +1321,132 @@ async fn sessions_act(
     )
 }
 
+fn no_mail() -> Response {
+    (StatusCode::NOT_FOUND, "the mail view is off").into_response()
+}
+
+async fn mail_script(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        include_str!("../dash-mail.js"),
+    )
+        .into_response()
+}
+
+/// The fleet's A2A mailboxes as last read; read now when there are none (or `?fresh=1`).
+async fn mail_get(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.mail else {
+        return no_mail();
+    };
+    state.live.asked_ms.store(now_ms(), Ordering::Release);
+    match state.live.latest().filter(|_| !query.contains_key("fresh")) {
+        Some(json) => {
+            state.live.wake.notify_one();
+            board_json(json)
+        }
+        None => no_store(Json(&*read_mail(&dash, state).await).into_response()),
+    }
+}
+
+/// The fleet's A2A mailboxes, again whenever what they say changes.
+async fn mail_events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    live_events(dash, &headers, mail_live, "mail")
+}
+
+/// One full untruncated mail message (`?session=HOST/SESSION&id=TASK_ID`).
+async fn mail_message_get(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.mail else {
+        return no_mail();
+    };
+    let Some(session) = query
+        .get("session")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "session query parameter is required"})),
+        )
+            .into_response();
+    };
+    let Some(id) = query.get("id").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "id query parameter is required"})),
+        )
+            .into_response();
+    };
+    match state.fleet.show(session, id).await {
+        Ok(detail) => no_store(Json(detail).into_response()),
+        Err(error) => switchboard_refused(&error),
+    }
+}
+
+/// Wake mailboxes (deliver held mail now) or cancel held mail; answers with
+/// the mailboxes read after it.
+async fn mail_act(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(mut input): Json<crate::mail::ActInput>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.mail else {
+        return no_mail();
+    };
+    // The gesture is the operator's explicit confirmation.
+    input.confirmed = true;
+    let receipt = match state.fleet.act(&input).await {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    // Logged for the service journal: which mailbox, what was done; never
+    // message or note text.
+    for r in &receipt.receipts {
+        eprintln!(
+            "ag dash: mail {} {}: {}",
+            r.agent,
+            r.text,
+            if r.ok {
+                "ok"
+            } else {
+                r.error.as_deref().unwrap_or("refused")
+            }
+        );
+    }
+    let read = read_mail(&dash, state).await;
+    no_store(
+        Json(serde_json::json!({
+            "receipts": receipt.receipts,
+            "sent": receipt.sent,
+            "failed": receipt.failed,
+            "mail": &*read,
+        }))
+        .into_response(),
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LoopRequest {
@@ -1457,6 +1659,7 @@ fn summary_of(snapshot: &Snapshot) -> serde_json::Value {
         "canvases": {"finished_ms": snapshot.canvases.finished_ms, "canvases": snapshot.canvases.canvases},
         "switchboard": {"agents": snapshot.switchboard.agents, "routed": snapshot.switchboard.routed, "calls": snapshot.switchboard.calls},
         "sessions": {"sessions": snapshot.sessions.sessions, "working": snapshot.sessions.working},
+        "mail": {"mailboxes": snapshot.mail.mailboxes, "pending": snapshot.mail.pending, "idle_pending": snapshot.mail.idle_pending, "waiting_mailboxes": snapshot.mail.waiting_mailboxes, "idle_mailboxes": snapshot.mail.idle_mailboxes},
     })
 }
 
@@ -1686,6 +1889,9 @@ async fn refresh(
     }
     if all || request.what.iter().any(|w| w == "loops") {
         refresh_loops(&dash, true);
+    }
+    if all || request.what.iter().any(|w| w == "mail") {
+        refresh_mail(&dash);
     }
     if request.what.iter().any(|w| w == "canvases") {
         refresh_canvases(&dash);
@@ -2368,6 +2574,10 @@ pub async fn run(
             enabled: options.sessions,
             ..SessionsStatus::default()
         },
+        mail: MailStatus {
+            enabled: options.mail,
+            ..MailStatus::default()
+        },
         ..Snapshot::default()
     };
     let board = options.switchboard.then(|| BoardState {
@@ -2388,6 +2598,15 @@ pub async fn run(
                 .map(|(host, endpoints)| (host.clone(), endpoints.daemon.clone()))
                 .collect(),
             config.sessions.window_minutes,
+        ),
+        live: Live::new(),
+    });
+    let mail = options.mail.then(|| MailState {
+        fleet: MailFleet::new(
+            targets
+                .iter()
+                .map(|(host, endpoints)| (host.clone(), endpoints.daemon.clone()))
+                .collect(),
         ),
         live: Live::new(),
     });
@@ -2423,6 +2642,7 @@ pub async fn run(
         tts,
         board,
         fleet,
+        mail,
         previews: tokio::sync::Semaphore::new(PREVIEW_WORKERS),
         watchers: Arc::new(tokio::sync::Semaphore::new(MAX_EVENT_WATCHERS)),
         shutdown: shutdown.clone(),
@@ -2446,6 +2666,11 @@ pub async fn run(
         .route("/api/sessions/events", get(sessions_events))
         .route("/api/sessions/set", post(sessions_set))
         .route("/api/sessions/act", post(sessions_act))
+        .route("/mail.js", get(mail_script))
+        .route("/api/mail", get(mail_get))
+        .route("/api/mail/events", get(mail_events))
+        .route("/api/mail/message", get(mail_message_get))
+        .route("/api/mail/act", post(mail_act))
         .route("/api/loops/send", post(loops_send))
         .route("/api/refresh", post(refresh))
         .route("/api/answer", post(answer))
@@ -2500,7 +2725,7 @@ pub async fn run(
             let mut canvases = tokio::time::interval(options.canvas_refresh);
             loop {
                 tokio::select! {
-                    _ = status.tick() => { refresh_choices(&dash); refresh_doctor(&dash); refresh_loops(&dash, false); }
+                    _ = status.tick() => { refresh_choices(&dash); refresh_doctor(&dash); refresh_loops(&dash, false); refresh_mail(&dash); }
                     _ = images.tick() => refresh_media(&dash, true, true),
                     _ = canvases.tick() => refresh_canvases(&dash),
                 }
@@ -2517,6 +2742,10 @@ pub async fn run(
         .fleet
         .is_some()
         .then(|| tokio::spawn(follow_sessions(dash.clone())));
+    let postmaster = dash
+        .mail
+        .is_some()
+        .then(|| tokio::spawn(follow_mail(dash.clone())));
     let stopping = shutdown.clone();
     let serving = axum::serve(listener, router).with_graceful_shutdown(async move {
         tokio::select! {
@@ -2542,6 +2771,9 @@ pub async fn run(
     }
     if let Some(steward) = steward {
         steward.abort();
+    }
+    if let Some(postmaster) = postmaster {
+        postmaster.abort();
     }
     shutdown.cancel();
     if tokio::time::timeout(Duration::from_secs(4), &mut collector)

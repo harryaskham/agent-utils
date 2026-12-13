@@ -131,6 +131,14 @@ enum Commands {
         #[command(subcommand)]
         command: Option<SessionsCommand>,
     },
+    /// Active pi-daemon A2A mailboxes across the fleet (unread held mail, waking vs non-waking); show, wake and cancel act on them.
+    Mail {
+        /// Include active working mailboxes with no unread held mail.
+        #[arg(long)]
+        all: bool,
+        #[command(subcommand)]
+        command: Option<MailCommand>,
+    },
     /// The speech switchboard: which agents speak through which sinks and
     /// listen on which microphones; send, probe and repin change it.
     Switchboard {
@@ -189,6 +197,9 @@ enum Commands {
         /// Do not serve the sessions' settings (the Sessions tab).
         #[arg(long)]
         no_sessions: bool,
+        /// Do not serve the fleet's A2A mailboxes (the Mail tab).
+        #[arg(long)]
+        no_mail: bool,
         /// Canvas poll seconds: list nodes, export changed canvases (default dash.canvas_refresh_seconds).
         #[arg(long)]
         canvas_refresh: Option<u64>,
@@ -345,6 +356,43 @@ enum SessionsCommand {
         session: String,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         title: Vec<String>,
+    },
+}
+#[derive(Subcommand)]
+enum MailCommand {
+    /// Print the full untruncated text of one A2A message: `ag mail show vega/planner af9d4b20`.
+    Show {
+        /// HOST/SESSION, HOST/TITLE or a unique title.
+        session: String,
+        /// Full task id or unique prefix.
+        task_id: String,
+    },
+    /// Wake idle mailboxes so pi-daemon delivers every non-expired held message into a turn now.
+    Wake {
+        /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
+        #[arg(short = 'a', long = "session")]
+        sessions: Vec<String>,
+        /// Wake every idle mailbox holding unread mail.
+        #[arg(long, conflicts_with = "sessions")]
+        all_idle: bool,
+        /// Highlight one held task id when waking a single session.
+        #[arg(long)]
+        task: Option<String>,
+        /// Optional note for the woken agent.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Cancel one held message (or every held message with --all-held) without waking an idle agent.
+    Cancel {
+        /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable with --all-held.
+        #[arg(short = 'a', long = "session", required = true)]
+        sessions: Vec<String>,
+        /// Task id to cancel (single session).
+        #[arg(long, conflicts_with = "all_held")]
+        task: Option<String>,
+        /// Cancel every held message in the named sessions.
+        #[arg(long, conflicts_with = "task")]
+        all_held: bool,
     },
 }
 #[derive(Subcommand)]
@@ -1646,6 +1694,171 @@ fn context_text(context: &ag::sessions::Context) -> String {
     }
 }
 
+fn print_mail(board: &ag::mail::MailBoard, all: bool, color: bool) -> Result<u8> {
+    let now = ag::doctor::now_ms();
+    let shown: Vec<&ag::mail::Mailbox> = board
+        .mailboxes
+        .iter()
+        .filter(|m| all || m.pending > 0)
+        .collect();
+    let mut out = String::new();
+    for node in &board.nodes {
+        match node.state.as_str() {
+            "error" => {
+                out.push_str(&format!(
+                    "{} {}  {}\n",
+                    paint(color, "31", "✗"),
+                    paint(color, "1", &node.host),
+                    terminal_text(node.error.as_deref().unwrap_or("error"))
+                ));
+            }
+            "offline" => {
+                out.push_str(&paint(
+                    color,
+                    "2",
+                    &format!(
+                        "○ {}  offline · {}",
+                        node.host,
+                        node.error.as_deref().unwrap_or("")
+                    ),
+                ));
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    for mb in &shown {
+        let dot = if mb.idle_pending {
+            paint(color, "33", "●")
+        } else if mb.working {
+            paint(color, "32", "●")
+        } else {
+            paint(color, "2", "○")
+        };
+        let state = if mb.idle_pending {
+            paint(color, "33", "idle")
+        } else if mb.working {
+            paint(color, "32", "working")
+        } else {
+            paint(color, "2", "idle")
+        };
+        let held_str = if mb.pending > 0 {
+            let wait = mb
+                .oldest_pending_at_ms
+                .map(|t| format!(" · oldest {} ago", short_duration(now.saturating_sub(t))))
+                .unwrap_or_default();
+            paint(color, "33", &format!("{} held{wait}", mb.pending))
+        } else {
+            paint(color, "2", &format!("{} read", mb.read))
+        };
+        out.push_str(&format!(
+            "{dot} {} {}  {}  {}\n",
+            paint(color, "1", &mb.title),
+            paint(color, "2", &mb.host),
+            state,
+            held_str,
+        ));
+        let preview_items: Vec<&ag::mail::MailItem> = if mb.pending > 0 {
+            mb.items
+                .iter()
+                .filter(|i| i.state == "held")
+                .take(3)
+                .collect()
+        } else {
+            mb.items.iter().take(2).collect()
+        };
+        for item in preview_items {
+            let delivery = if item.wakes {
+                paint(color, "32", "now")
+            } else {
+                paint(color, "33", "next-turn")
+            };
+            let id8: String = item.id.chars().take(8).collect();
+            let who = item.from.as_deref().unwrap_or("unnamed");
+            let first_line: String = item
+                .text
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+                .chars()
+                .take(96)
+                .collect();
+            let age = if item.at_ms > 0 {
+                format!("{} ago", short_duration(now.saturating_sub(item.at_ms)))
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                "    {} {} {}  {}  {}\n",
+                paint(color, "2", &id8),
+                delivery,
+                paint(color, "2", &age),
+                paint(color, "1", who),
+                first_line,
+            ));
+        }
+        if mb.pending > 3 {
+            out.push_str(&paint(
+                color,
+                "2",
+                &format!("    … {} more held", mb.pending - 3),
+            ));
+            out.push('\n');
+        }
+    }
+    if shown.is_empty() {
+        out.push_str(&paint(color, "2", "No unread held mail across the fleet."));
+        out.push('\n');
+    }
+    out.push_str(&paint(
+        color,
+        "2",
+        &format!(
+            "{} idle with unread · {} held · {} active mailbox{}",
+            board.idle_mailboxes,
+            board.pending,
+            board.mailboxes.len(),
+            if board.mailboxes.len() == 1 { "" } else { "es" },
+        ),
+    ));
+    text(&out)?;
+    Ok(0)
+}
+
+fn print_mail_detail(msg: &ag::mail::MailMessageDetail, color: bool) -> Result<u8> {
+    let delivery = if msg.wakes {
+        paint(color, "32", "waking (now)")
+    } else {
+        paint(color, "33", "non-waking (next-turn)")
+    };
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{} {} ({})\n",
+        paint(color, "1", &msg.session_title),
+        paint(color, "2", &msg.session),
+        if msg.working { "working" } else { "idle" }
+    ));
+    out.push_str(&format!("Task:     {}\n", msg.id));
+    out.push_str(&format!(
+        "From:     {}{}\n",
+        msg.from.as_deref().unwrap_or("unnamed"),
+        msg.from_url
+            .as_deref()
+            .map(|u| format!(" ({u})"))
+            .unwrap_or_default()
+    ));
+    out.push_str(&format!("State:    {} · {delivery}\n", msg.state));
+    out.push_str(&format!("Received: {}\n", ag::mail::rfc3339_ms(msg.at_ms)));
+    if let Some(exp) = msg.expires_at_ms {
+        out.push_str(&format!("Expires:  {}\n", ag::mail::rfc3339_ms(exp)));
+    }
+    out.push('\n');
+    out.push_str(&msg.text);
+    text(&out)?;
+    Ok(0)
+}
+
 fn print_sessions(board: &ag::sessions::Sessions, color: bool) -> Result<u8> {
     let width = |text: &str| text.chars().count();
     let rows: Vec<[String; 6]> = board
@@ -2732,6 +2945,69 @@ fn execute(cli: Cli) -> Result<u8> {
             }
             return Ok(if receipt.failed > 0 { 3 } else { 0 });
         }
+        Commands::Mail { all, command } => {
+            use ag::mail::{MailActInput, MailInput, MailShowInput};
+            let color = color_enabled(cli.color);
+            let receipt = match command {
+                None => {
+                    let board = service.mail(MailInput { selection })?;
+                    return if cli.json {
+                        json(&board)?;
+                        Ok(0)
+                    } else {
+                        print_mail(&board, all, color)
+                    };
+                }
+                Some(MailCommand::Show { session, task_id }) => {
+                    let detail = service.mail_show(MailShowInput {
+                        selection,
+                        session,
+                        task_id,
+                    })?;
+                    return if cli.json {
+                        json(&detail)?;
+                        Ok(0)
+                    } else {
+                        print_mail_detail(&detail, color)
+                    };
+                }
+                Some(MailCommand::Wake {
+                    sessions,
+                    all_idle,
+                    task,
+                    note,
+                }) => service.mail_act(MailActInput {
+                    selection,
+                    sessions,
+                    all_idle,
+                    action: "wake".into(),
+                    task_id: task,
+                    items: vec![],
+                    note,
+                    confirmed: true,
+                })?,
+                Some(MailCommand::Cancel {
+                    sessions,
+                    task,
+                    all_held,
+                }) => service.mail_act(MailActInput {
+                    selection,
+                    sessions,
+                    all_idle: false,
+                    action: if all_held { "cancel_all" } else { "cancel" }.into(),
+                    task_id: task,
+                    items: vec![],
+                    note: None,
+                    confirmed: true,
+                })?,
+            };
+            if cli.json {
+                json(&receipt)?;
+            } else {
+                print_receipts(&receipt, color)?;
+            }
+            return Ok(if receipt.failed > 0 { 3 } else { 0 });
+        }
         Commands::Doctor => {
             let report = service.doctor(ag::doctor::DoctorInput { selection })?;
             return if cli.json {
@@ -2762,6 +3038,7 @@ fn execute(cli: Cli) -> Result<u8> {
             no_canvases,
             no_switchboard,
             no_sessions,
+            no_mail,
             canvas_refresh,
             canvas_cache_dir,
         } => {
@@ -2813,6 +3090,7 @@ fn execute(cli: Cli) -> Result<u8> {
                 canvas_cache_dir,
                 switchboard: !no_switchboard && service.config.switchboard.enabled,
                 sessions: !no_sessions && service.config.sessions.enabled,
+                mail: !no_mail && service.config.mail.enabled,
             };
             let as_json = cli.json;
             service.runtime.block_on(ag::dash::run(service.config.clone(), targets, options, |started| {
