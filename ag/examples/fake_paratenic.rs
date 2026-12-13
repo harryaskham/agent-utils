@@ -171,6 +171,53 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                         }}),
                     ),
                 ],
+                mail_docs: vec![
+                    (
+                        "chord-h2".into(),
+                        json!({"next": 4, "tasks": {
+                            "a94f1c02-7e3b-4c11": {
+                                "id": "a94f1c02-7e3b-4c11", "n": 3, "messageId": "msg-p1", "contextId": "ctx-rel",
+                                "at": now - 4_200_000, "updatedAt": now - 4_200_000, "deliver": "next-turn",
+                                "from": {"name": "vega-ctrl on vega", "url": "http://vega:7463/a2a/vega-ctrl", "session": "vega-ctrl"},
+                                "text": "Release gate blocked on the migration checklist (no wake): the canary checksum differed from the staging manifest on two shards.\n\nPlease verify the pinned archive hash before the 18:00 UTC freeze window opens, and reply with the corrected digest so the controller can unblock the rollout.\n\nChecks already confirmed green:\n- Linux x86_64 reproducible build matches sha256 91c4e0\n- Mobile asset bundle signature verified\n- Docs link audit passed with zero broken anchors\n\nOnly the shard-2 delta table needs your sign-off before promotion."
+                            },
+                            "7b31e804-2d1a-49c2": {
+                                "id": "7b31e804-2d1a-49c2", "n": 2, "messageId": "msg-p2", "contextId": "ctx-rel",
+                                "at": now - 9_600_000, "updatedAt": now - 9_600_000, "deliver": "next-turn",
+                                "expiresAt": now + 14_400_000,
+                                "from": {"name": "reviewer on lyra", "url": "http://lyra:7463/a2a/chord-d4"},
+                                "referenceTaskIds": ["5d08c219-9a40-41e7"],
+                                "text": "Review pass complete on PR #118: two minor naming nits left inline, ready to squash once the shard-2 check lands."
+                            },
+                            "5d08c219-9a40-41e7": {
+                                "id": "5d08c219-9a40-41e7", "n": 1, "messageId": "msg-p0", "contextId": "ctx-rel",
+                                "at": now - 21_600_000, "updatedAt": now - 21_500_000, "deliver": "now",
+                                "submission": 14,
+                                "from": {"name": "vega-ctrl on vega"},
+                                "text": "Please cut the release candidate branch and notify reviewer once green."
+                            },
+                        }}),
+                    ),
+                    (
+                        "chord-h1".into(),
+                        json!({"next": 3, "tasks": {
+                            "c4128b90-1f8e-4a09": {
+                                "id": "c4128b90-1f8e-4a09", "n": 2, "messageId": "msg-g1", "contextId": "ctx-gal",
+                                "at": now - 900_000, "updatedAt": now - 880_000, "deliver": "now",
+                                "submission": 22,
+                                "from": {"name": "renderer on lyra"},
+                                "text": "Uploaded 6 refreshed renders to the gallery archive — ready for index regeneration."
+                            },
+                            "e083a471-6b2c-4f10": {
+                                "id": "e083a471-6b2c-4f10", "n": 1, "messageId": "msg-g0", "contextId": "ctx-gal",
+                                "at": now - 7_200_000, "updatedAt": now - 7_100_000, "deliver": "next-turn",
+                                "submission": 19,
+                                "from": {"name": "notes on vega"},
+                                "text": "FYI: renamed two showcase captions in docs/assets."
+                            },
+                        }}),
+                    ),
+                ],
                 ..Default::default()
             },
         ),
@@ -240,6 +287,50 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                         "input": {"device": "source.bt"},
                         "overlay": {"alias": "bt", "voice": {}, "output": {"sink": "vsink_call", "tts": true}}}}),
                 )],
+                mail_docs: vec![
+                    (
+                        "chord-d4".into(),
+                        json!({"next": 5, "tasks": {
+                            "f192d04e-3a7c-4b88": {
+                                "id": "f192d04e-3a7c-4b88", "n": 4, "messageId": "msg-r4", "contextId": "ctx-r",
+                                "at": now - 1_800_000, "updatedAt": now - 1_800_000, "deliver": "next-turn",
+                                "from": {"name": "web-client on lyra", "session": "chord-d2"},
+                                "text": "Schema changed in /api/mail (added idle_pending): please review the client parser diff before tonight's cut."
+                            },
+                            "8e4a6b11-0f5d-4d29": {
+                                "id": "8e4a6b11-0f5d-4d29", "n": 3, "messageId": "msg-r3", "contextId": "ctx-r",
+                                "at": now - 14_400_000, "updatedAt": now - 14_400_000, "deliver": "next-turn",
+                                "from": {"name": "lyra-health-0 on lyra", "session": "lyra-health-0"},
+                                "text": "Broadcast notice: disk headroom on lyra crossed 82%; nightly pruning scheduled for 02:00 UTC."
+                            },
+                            "3b71c920-9e2a-4c61": {
+                                "id": "3b71c920-9e2a-4c61", "n": 2, "messageId": "msg-r2", "contextId": "ctx-r",
+                                "at": now - 28_800_000, "updatedAt": now - 20_000_000, "deliver": "next-turn",
+                                "ended": "canceled",
+                                "from": {"name": "scheduler on juno"},
+                                "text": "Superseded queue notice."
+                            },
+                            "6d20f48a-5c11-4e73": {
+                                "id": "6d20f48a-5c11-4e73", "n": 1, "messageId": "msg-r1", "contextId": "ctx-r",
+                                "at": now - 43_200_000, "updatedAt": now - 30_000_000, "deliver": "next-turn",
+                                "expiresAt": now - 3_600_000,
+                                "from": {"name": "cache on juno"},
+                                "text": "Ephemeral warm-cache probe window."
+                            },
+                        }}),
+                    ),
+                    (
+                        "chord-d6".into(),
+                        json!({"next": 2, "tasks": {
+                            "4c89b315-8d2f-4a17": {
+                                "id": "4c89b315-8d2f-4a17", "n": 1, "messageId": "msg-t1", "contextId": "ctx-t",
+                                "at": now - 18_000_000, "updatedAt": now - 18_000_000, "deliver": "next-turn",
+                                "from": {"name": "ideas on juno"},
+                                "text": "TUI parity check requested: compact badge layout at 80 columns after adding the Mail view."
+                            },
+                        }}),
+                    ),
+                ],
                 ..Default::default()
             },
         ),
@@ -271,6 +362,29 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                     "chord-m3".into(),
                     json!({"last": 1, "loops": {
                         "1": {"taskId": "1", "kind": "goal", "prompt": "the scheduler's queue drains within a minute under the replayed load", "nudges": 20, "maxNudges": 20, "startedAt": now - 7_200_000, "paused": "its nudge limit"},
+                    }}),
+                )],
+                mail_docs: vec![(
+                    "chord-m2".into(),
+                    json!({"next": 4, "tasks": {
+                        "9b5e107c-4f8a-4d21": {
+                            "id": "9b5e107c-4f8a-4d21", "n": 3, "messageId": "msg-c3", "contextId": "ctx-c",
+                            "at": now - 600_000, "updatedAt": now - 600_000, "deliver": "next-turn",
+                            "from": {"name": "vega-ctrl on vega"},
+                            "text": "Urgent: mirror sync stalled on juno after the key rotation — re-seed the index cache and confirm parity."
+                        },
+                        "2a67d419-1c3e-4b05": {
+                            "id": "2a67d419-1c3e-4b05", "n": 2, "messageId": "msg-c2", "contextId": "ctx-c",
+                            "at": now - 3_600_000, "updatedAt": now - 3_600_000, "deliver": "next-turn",
+                            "from": {"name": "scheduler on juno", "session": "chord-m3"},
+                            "text": "Queue replay waiting for fresh warm-cache snapshot from juno/cache."
+                        },
+                        "1f40e93b-7a12-4c90": {
+                            "id": "1f40e93b-7a12-4c90", "n": 1, "messageId": "msg-c1", "contextId": "ctx-c",
+                            "at": now - 10_800_000, "updatedAt": now - 10_800_000, "deliver": "next-turn",
+                            "from": {"name": "notes on vega"},
+                            "text": "Weekly inventory snapshot archived."
+                        },
                     }}),
                 )],
                 ..Default::default()

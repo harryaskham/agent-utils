@@ -44,6 +44,7 @@ const schema = {
 export const TABS = [
   ["choices", "Choices"],
   ["health", "Health"],
+  ["mail", "Mail"],
   ["sessions", "Sessions"],
   ["loops", "Loops"],
   ["tts", "TTS"],
@@ -75,6 +76,11 @@ export function marks(said) {
   else if (off > 0) out.health = { detail: `${off} offline`, activity: "idle" };
   const running = count(said?.loops?.loops) + count(said?.loops?.goals);
   if (running > 0) out.loops.detail = String(running);
+  const mail = said?.mail ?? {};
+  const idleHeld = count(mail.idle_pending);
+  const held = count(mail.pending);
+  if (idleHeld > 0) out.mail = { detail: `${compact(idleHeld)} held`, activity: "blocked" };
+  else if (held > 0) out.mail.detail = `${compact(held)} held`;
   const board = said?.switchboard ?? {};
   if (count(board.calls) > 0) out.switchboard.detail = "on call";
   else if (count(board.routed) > 0) out.switchboard.detail = String(count(board.routed));
@@ -84,9 +90,9 @@ export function marks(said) {
   return out;
 }
 
-/** The tabs the dash shows: all but those it hides (Sessions and Switchboard, where its state says they are not enabled). */
+/** The tabs the dash shows: all but those it hides (Mail, Sessions and Switchboard, where its state says they are not enabled). */
 export function shown(state) {
-  return TABS.filter(([tab]) => !((tab === "sessions" || tab === "switchboard") && state?.[tab]?.enabled !== true));
+  return TABS.filter(([tab]) => !((tab === "mail" || tab === "sessions" || tab === "switchboard") && state?.[tab]?.enabled !== true));
 }
 
 /** A tab's thing: the same after a restart, so that a pane finds its tab again. */

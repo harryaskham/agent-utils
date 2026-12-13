@@ -1,0 +1,8 @@
+{
+  "ok": true,
+  "version": "0.13.0",
+  "viewports": ["1440x900", "390x844"],
+  "themes": ["dark", "light"],
+  "mutations": 2,
+  "script": "scripts/ag-dash-mail-qa.mjs"
+}

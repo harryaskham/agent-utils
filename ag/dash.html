@@ -9,10 +9,10 @@ body{height:100dvh;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gr
 .brand,#tabs,#tools{background:var(--rail);border-bottom:1px solid var(--line)}
 .brand{grid-area:brand;display:flex;align-items:center;padding:0 10px 0 18px;font:700 21px/1 var(--mono);letter-spacing:-.6px;color:var(--accent)}
 #tabs{grid-area:tabs;display:flex;align-items:stretch;min-width:0;overflow:hidden}
-.tab{position:relative;height:auto;border:0;border-radius:0;background:none;color:var(--muted);padding:0 11px;gap:7px;font-size:14px;font-weight:500}
+.tab{position:relative;height:auto;border:0;border-radius:0;background:none;color:var(--muted);padding:0 10px;gap:6px;font-size:14px;font-weight:500}
 .tab:hover,.tab:active{background:none;color:var(--text)}
 .tab[aria-selected=true]{color:var(--text);font-weight:650}
-.tab[aria-selected=true]::after{content:"";position:absolute;left:11px;right:11px;bottom:0;height:2px;border-radius:1px 1px 0 0;background:var(--accent)}
+.tab[aria-selected=true]::after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:2px;border-radius:1px 1px 0 0;background:var(--accent)}
 .tab:focus-visible{outline-offset:-3px}
 .tab .ic{display:none}
 .tab .badge:empty{display:none}
@@ -183,6 +183,80 @@ button.danger.armed{background:var(--bad);border-color:var(--bad);color:var(--ac
 .se-res div{margin-top:3px;padding-left:10px;border-left:2px solid var(--bad)}
 #ss-selection{display:none}
 
+/* Mail: active A2A mailboxes (left), selected mailbox & messages (right). */
+#mail{position:relative;display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
+.mlbar{flex-wrap:wrap;gap:8px 10px}
+.mlbar .seg{flex:0 0 auto}.mlbar .seg button{flex:0 0 auto;height:30px;padding:0 10px;font-size:12px}
+#ml-sort{height:30px;max-width:146px}
+#ml-body{display:grid;grid-template-columns:minmax(330px,450px) minmax(0,1fr);min-height:0}
+#ml-list{overflow:auto;min-height:0;border-right:1px solid var(--line);background:var(--rail);padding:0 0 84px;overscroll-behavior:contain}
+.ml-head{position:sticky;top:0;z-index:2;display:grid;grid-template-columns:24px minmax(0,1fr) auto;gap:0 10px;align-items:center;height:36px;padding:0 14px 0 12px;background:var(--rail);border-bottom:1px solid var(--line)}
+#ml-list .sn{top:36px;padding-left:12px;padding-right:14px;background:var(--rail)}
+.mr{position:relative;display:grid;grid-template-columns:24px minmax(0,1fr);gap:0 10px;align-items:start;padding:10px 14px 10px 12px;border-bottom:1px solid var(--line);cursor:pointer;user-select:none;-webkit-user-select:none}
+.mr::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:transparent}
+.mr.idle-held::before{background:var(--warn)}
+.mr.work-held::before{background:var(--accent)}
+.mr.working::before{background:var(--ok)}
+.mr:hover{background:var(--surface)}
+.mr[aria-current=true],.mr[aria-current=true]:hover{background:var(--select)}
+.mr[aria-current=true]::before{background:var(--accent)}
+.mr>.sk{margin-top:2px}
+.mr-main{min-width:0;display:grid;gap:3px}
+.mr-top{display:flex;align-items:baseline;gap:7px;min-width:0}
+.mr-name{font-size:13.5px;font-weight:650;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.mr-host{font:11.5px var(--mono);color:var(--faint);flex:none}
+.mr-cnt{margin-left:auto;flex:none;font:600 11.5px var(--mono);color:var(--muted)}
+.mr-cnt.hot{color:var(--warn)}.mr-cnt.quiet{font-weight:400;color:var(--faint)}
+.mr-meta{display:flex;flex-wrap:wrap;align-items:center;gap:2px 9px;font:11.5px var(--mono);color:var(--faint)}
+.mr-live{display:inline-flex;align-items:center;gap:5px;color:var(--muted)}
+.mr-live.idle{color:var(--warn)}.mr-live.work{color:var(--ok)}
+.mr-del{padding:0 5px;border-radius:3px;border:1px solid var(--line);font-size:10.5px;line-height:16px}
+.mr-del.next{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 40%,var(--line))}
+.mr-del.now{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,var(--line))}
+.mr-age{color:var(--muted)}
+.mr-snip{font-size:12.5px;line-height:1.35;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mr-snip strong{font-weight:500;color:var(--text)}
+#ml-detail{overflow:auto;min-height:0;padding:20px clamp(18px,3.5vw,44px) 92px;overscroll-behavior:contain}
+.ml-dwrap{max-width:860px}
+.ml-back{display:none}
+.ml-dhead{display:grid;gap:6px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.ml-dtitle{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px}
+.ml-dtitle h2{font-size:20px;line-height:1.25;font-weight:650;letter-spacing:-.01em;overflow-wrap:anywhere}
+.ml-state{display:inline-flex;align-items:center;gap:5px;font:12px var(--mono);color:var(--muted)}
+.ml-state.idle{color:var(--warn)}.ml-state.work{color:var(--ok)}
+.ml-dstats{font:12px var(--mono);color:var(--muted)}
+.ml-dacts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+.ml-dacts button{height:34px;padding:0 13px;gap:6px}
+.ml-dwrap .se-res{margin-top:12px}
+.ml-subbar{display:flex;align-items:center;margin-top:16px}
+.ml-subbar .seg button{flex:0 0 auto;height:28px;padding:0 12px}
+.ml-msgs{display:grid;gap:12px;margin-top:16px}
+.mm{position:relative;padding:12px 14px 12px 16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r)}
+.mm::before{content:"";position:absolute;left:-1px;top:-1px;bottom:-1px;width:3px;border-radius:var(--r) 0 0 var(--r);background:var(--line-strong)}
+.mm.held::before{background:var(--warn)}
+.mm.waking::before{background:var(--ok)}
+.mm.canceled,.mm.expired{opacity:.68}
+.mm-meta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 9px;font:12px/1.5 var(--mono);color:var(--muted)}
+.mm-from{font:650 13px/1.4 var(--sans);color:var(--text);overflow-wrap:anywhere}
+.mm-tag{padding:0 6px;border-radius:3px;font-size:11px;line-height:18px;font-weight:600;background:var(--raised);color:var(--muted)}
+.mm-tag.held{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
+.mm-tag.read{background:color-mix(in srgb,var(--ok) 14%,transparent);color:var(--ok)}
+.mm-tag.canceled,.mm-tag.expired{color:var(--faint)}
+.mm-del{padding:0 6px;border-radius:3px;border:1px solid var(--line);font-size:11px;line-height:16px}
+.mm-del.next{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 38%,var(--line))}
+.mm-del.now{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 38%,var(--line))}
+.mm-exp{color:var(--warn)}.mm-id,.mm-ref{color:var(--faint)}
+.mm-acts{margin-left:auto;display:inline-flex;align-items:center;gap:4px}
+.mm-acts button{height:24px;padding:0 8px;gap:4px;font:11.5px var(--mono)}
+.mm-acts .mm-wake{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,var(--line))}
+.mm-acts .mm-wake:hover{background:var(--select);border-color:var(--accent)}
+.mm-body{margin-top:8px;max-width:78ch;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13.5px;line-height:1.55;color:var(--text)}
+.mm-more{margin-top:10px;height:26px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r);background:var(--surface2);font:12px var(--mono);color:var(--accent)}
+.mm-more:hover{border-color:var(--accent);background:var(--select)}
+#ml-detail{padding-bottom:76px}
+#ml-selection{bottom:16px}
+#ml-selection button.danger.armed{background:var(--bad);border-color:var(--bad);color:var(--accent-ink);font-weight:650}
+
 /* Framed viewers: the frame is the whole view; its bar carries the sync. */
 #images,#audio,#canvases{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
 .frame{min-height:0;display:grid}
@@ -282,7 +356,7 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 #sb-board[aria-busy],#sb-board[aria-busy] *{cursor:progress!important}
 @media(pointer:coarse){.sbbar button,.sbbar select,.sbbar input,.sbsel button,.sbsel select{height:34px}.sba .ph button{height:22px}}
 
-@media(max-width:1280px){#ss-edit{width:292px}#ss-list{--cols:26px minmax(0,1.2fr) minmax(0,1.25fr) 52px minmax(0,1fr) minmax(0,.8fr) minmax(0,1fr)}.sh,.sr{gap:0 10px}}
+@media(max-width:1280px){.tab{padding:0 8px;font-size:13.5px}#ss-edit{width:292px}#ss-list{--cols:26px minmax(0,1.2fr) minmax(0,1.25fr) 52px minmax(0,1fr) minmax(0,.8fr) minmax(0,1fr)}.sh,.sr{gap:0 10px}#ml-body{grid-template-columns:minmax(275px,360px) minmax(0,1fr)}}
 @media(max-width:1120px){#live{display:none}}
 @media(max-width:900px){
   :root{--gut:14px}
@@ -291,7 +365,7 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
   #live{display:block;font-size:11.5px}
   #tabs{border-bottom:0;border-top:1px solid var(--line);padding:0 2px var(--safe-b);overflow-x:auto;scrollbar-width:none}
   #tabs::-webkit-scrollbar{display:none}.tab .lg{display:none}
-  .tab{flex:1 1 auto;flex-direction:column;min-width:38px;height:54px;gap:3px;padding:0 3px;font-size:10px;font-weight:600;letter-spacing:.01em}
+  .tab{flex:1 0 38px;flex-direction:column;min-width:38px;height:54px;gap:3px;padding:0 1px;font-size:9.5px;font-weight:600;letter-spacing:0}
   .tab .ic{display:block;width:20px;height:20px}
   .tab[aria-selected=true]{color:var(--accent)}
   .tab[aria-selected=true]::after{top:0;bottom:auto;left:6px;right:6px;border-radius:0 0 1px 1px}
@@ -325,6 +399,19 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
   .se-apply .primary,.se-apply .ghost{height:42px}
   #ss-selection{display:flex;bottom:12px}#ss-selection.idle{display:none}
   .ssbar .spacer{display:none}.ssbar .search{max-width:none;flex:1 1 90px;min-width:90px}#ss-status{flex:0 1 auto}
+  /* Mail on a phone: mailboxes, then the opened mailbox full screen. */
+  .mlbar{gap:6px}.mlbar .spacer{display:none}.mlbar .search{flex:1 1 100%;max-width:none}#ml-status{flex:1 1 100%}#ml-sort{flex:1 1 110px;max-width:none}
+  #ml-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+  #ml-list,#ml-detail{grid-area:1/1}
+  #ml-list{border-right:0;background:var(--bg)}
+  #ml-list .ml-head,#ml-list .sn{background:var(--bg)}
+  #ml-detail{padding:0 14px 88px}
+  #mail:not(.open) #ml-detail,#mail.open #ml-list,#mail.open #ml-selection,#mail.open .mlbar{display:none}
+  .ml-back{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:6px;margin:0 -14px 12px;padding:6px 8px;background:var(--bg);border-bottom:1px solid var(--line)}
+  .mr>.sk{width:18px;height:18px}
+  .mm-acts{flex-basis:100%;margin-left:0;margin-top:4px}
+  .mm-acts button{height:30px;padding:0 10px}
+  #ml-selection{left:8px;right:8px;bottom:12px;transform:none;max-width:none;flex-wrap:wrap}#ml-selection b{flex:1 0 100%}#ml-selection button{flex:1 1 0;height:34px}
   .feedbar .search{order:5;flex-basis:100%;max-width:none}.feedbar select{flex:1 1 0;max-width:none}#tts-count{display:none}
   .speech-text{font-size:14.5px}
   #sb-grid{grid-template-columns:minmax(0,.9fr) minmax(0,2.1fr) minmax(0,1.2fr);gap:0 16px;padding:10px 4px 32px}
@@ -359,6 +446,7 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 <nav id="tabs" role="tablist" aria-label="Views">
   <button class="tab" role="tab" id="tab-choices" aria-controls="choices" aria-selected="true"><i data-ic="choices"></i>Choices<span class="badge" id="b-choices"></span></button>
   <button class="tab" role="tab" id="tab-health" aria-controls="health" aria-selected="false"><i data-ic="health"></i>Health<span class="badge" id="b-health"></span></button>
+  <button class="tab" role="tab" id="tab-mail" aria-controls="mail" aria-selected="false"><i data-ic="mail"></i>Mail<span class="badge" id="b-mail"></span></button>
   <button class="tab" role="tab" id="tab-sessions" aria-controls="sessions" aria-selected="false"><i data-ic="sessions"></i>Sessions</button>
   <button class="tab" role="tab" id="tab-loops" aria-controls="loops" aria-selected="false"><i data-ic="loops"></i>Loops<span class="badge" id="b-loops"></span></button>
   <button class="tab" role="tab" id="tab-tts" aria-controls="tts" aria-selected="false"><i data-ic="speech"></i>TTS<span class="badge" id="b-tts"></span></button>
@@ -380,6 +468,34 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 <section id="health" role="tabpanel" aria-labelledby="tab-health" hidden>
   <div class="toolbar" id="health-bar"></div>
   <div class="scroll" id="health-body"></div>
+</section>
+<section id="mail" role="tabpanel" aria-labelledby="tab-mail" hidden>
+  <div class="toolbar mlbar">
+    <span class="status" id="ml-status" role="status">Connecting…</span>
+    <div class="seg" id="ml-filter-mode" role="group" aria-label="Mailbox filter">
+      <button data-v="unread" aria-pressed="true">Unread</button>
+      <button data-v="idle" aria-pressed="false">Idle</button>
+      <button data-v="all" aria-pressed="false">All</button>
+    </div>
+    <select id="ml-sort" aria-label="Sort mailboxes">
+      <option value="urgent">Idle first</option>
+      <option value="oldest">Oldest waiting</option>
+      <option value="most">Most unread</option>
+      <option value="node">By node</option>
+    </select>
+    <span class="spacer"></span>
+    <label class="search"><i data-ic="search"></i><input id="ml-search" type="search" placeholder="Agent, sender, node or text" aria-label="Filter mailboxes" autocomplete="off"></label>
+  </div>
+  <div id="ml-body">
+    <div id="ml-list" role="listbox" aria-multiselectable="true" aria-label="Active mailboxes"></div>
+    <div id="ml-detail" aria-label="Selected mailbox"></div>
+  </div>
+  <div class="sbsel idle" id="ml-selection">
+    <b id="ml-sel-count"></b>
+    <button id="ml-sel-wake" class="primary">Wake</button>
+    <button id="ml-sel-cancel" class="danger">Cancel held</button>
+    <button id="ml-sel-clear" class="icon ghost" aria-label="Clear the selection" title="Clear the selection (Esc)"><i data-ic="close"></i></button>
+  </div>
 </section>
 <section id="sessions" role="tabpanel" aria-labelledby="tab-sessions" hidden>
   <div class="toolbar ssbar">
@@ -463,6 +579,7 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 <script src="/tts.js" defer></script>
 <script src="/switchboard.js" defer></script>
 <script src="/sessions.js" defer></script>
+<script src="/mail.js" defer></script>
 <script>
 'use strict';
 const {$,el,icon,theme,ago,calm,put}=ag;
@@ -491,7 +608,7 @@ async function poll(force){
     if(r.status!==304){if(!r.ok)throw new Error('HTTP '+r.status);etag=r.headers.get('etag');data=await r.json();render()}
   }catch(e){
     offline=true;
-    if(e.message==='auth'){expired=true;clearInterval(pollTimer);clearInterval(liveTimer);window.agTts?.close();window.agSwitchboard?.close();window.agSessions?.close();document.body.replaceChildren(el('div',{class:'empty',style:'grid-area:1/1/-1/-1;min-height:100dvh'},icon('alert'),el('strong',{text:'Session expired'}),'Open the URL printed by ag dash again.'));return}
+    if(e.message==='auth'){expired=true;clearInterval(pollTimer);clearInterval(liveTimer);window.agTts?.close();window.agSwitchboard?.close();window.agSessions?.close();window.agMail?.close();document.body.replaceChildren(el('div',{class:'empty',style:'grid-area:1/1/-1/-1;min-height:100dvh'},icon('alert'),el('strong',{text:'Session expired'}),'Open the URL printed by ag dash again.'));return}
   }
   live();
 }
@@ -507,6 +624,7 @@ function live(){
   tickLoops();if(frames[tab])postSync(tab);
 }
 function toast(text,kind){const t=$('toast');t.textContent=text;t.className=kind||'';t.hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>{t.hidden=true},5000)}
+window.agDashToast=toast;window.agDashPoll=poll;
 function flat(){
   const out=[];if(!data?.choices)return out;
   for(const n of data.choices.nodes)for(const a of n.agents)for(const c of a.choices)out.push({node:n,agent:a,choice:c});
@@ -525,6 +643,7 @@ function render(){
   badge('b-audio',data?.audio?.clips?compact(data.audio.clips):'');
   badge('b-canvases',data?.canvases?.canvases||'');
   $('tab-sessions').hidden=!data?.sessions?.enabled;
+  const ml=data?.mail;$('tab-mail').hidden=!ml?.enabled;const mp=ml?.idle_pending||ml?.pending||0;badge('b-mail',mp?compact(mp):'',ml?.idle_pending?'hot':'');
   const sb=data?.switchboard;$('tab-switchboard').hidden=!sb?.enabled;badge('b-switchboard',sb?.observed_ms?sb.calls||sb.routed||'':'',sb?.calls?'call':'',sb?.calls?' on call':'');
   window.agTts?.status(data.tts);
   document.title=(waiting?`(${waiting}) `:'')+'ag · fleet';
@@ -780,10 +899,10 @@ addEventListener('message',e=>{
   else if(e.data.action==='modal')document.body.classList.toggle('immersive',!!e.data.open&&tab===name);
   else if(e.data.action==='pull')api('/api/refresh',{what:[name]}).then(()=>setTimeout(()=>poll(),300)).catch(()=>{});
 });
-const views=['choices','health','sessions','loops','tts','switchboard','images','audio','canvases'];
+const views=['choices','health','mail','sessions','loops','tts','switchboard','images','audio','canvases'];
 function show(name){
   tab=name;document.body.classList.remove('immersive');for(const t of views){$('tab-'+t).setAttribute('aria-selected',String(t===name));$('tab-'+t).tabIndex=t===name?0:-1;$(t).hidden=t!==name}
-  window.agTts?.visibility(name==='tts');window.agSwitchboard?.visibility(name==='switchboard');window.agSessions?.visibility(name==='sessions');
+  window.agTts?.visibility(name==='tts');window.agSwitchboard?.visibility(name==='switchboard');window.agSessions?.visibility(name==='sessions');window.agMail?.visibility(name==='mail');
   if(frames[name]&&data)renderFrame(name);
 }
 // Deep links: #choices, #health, #sessions, #loops, #tts, #switchboard, #images, #audio, #canvases, and
@@ -798,7 +917,7 @@ for(const t of views){$('tab-'+t).onclick=()=>go(t);$('tab-'+t).onkeydown=e=>{
   // Only the views this dash serves.
   const open=views.filter(v=>!$('tab-'+v).hidden),i=open.indexOf(t),next=open[e.key==='Home'?0:e.key==='End'?open.length-1:(i+(e.key==='ArrowRight'?1:-1)+open.length)%open.length];
   go(next);$('tab-'+next).focus()}}
-$('refresh').onclick=()=>{if(tab==='switchboard')window.agSwitchboard?.refresh();if(tab==='sessions')window.agSessions?.refresh();api('/api/refresh',{what:tab==='loops'?['choices','doctor','loops']:['choices','doctor']}).then(()=>setTimeout(()=>poll(),300)).catch(()=>{})};
+$('refresh').onclick=()=>{if(tab==='switchboard')window.agSwitchboard?.refresh();if(tab==='sessions')window.agSessions?.refresh();if(tab==='mail')window.agMail?.refresh();api('/api/refresh',{what:tab==='loops'?['choices','doctor','loops']:tab==='mail'?['choices','doctor','mail']:['choices','doctor']}).then(()=>setTimeout(()=>poll(),300)).catch(()=>{})};
 $('loops-refresh').onclick=()=>api('/api/refresh',{what:['loops']}).then(()=>setTimeout(()=>poll(),800)).catch(()=>{});
 $('loops-search').oninput=()=>renderLoops();
 $('sb-tools-toggle').onclick=()=>{const open=$('sb-tools').classList.toggle('open');$('sb-tools-toggle').setAttribute('aria-expanded',String(open))};

@@ -1,5 +1,5 @@
 {
-  description = "Agent speech, images, audio, choices, health, sessions and the speech switchboard across configured nodes";
+  description = "Agent speech, images, audio, choices, health, mail, sessions and the speech switchboard across configured nodes";
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
   outputs = { self, nixpkgs }: let
     systems = nixpkgs.lib.systems.flakeExposed;
@@ -17,7 +17,7 @@
     packages = each (system: let pkgs = nixpkgs.legacyPackages.${system}; in rec {
       ag = pkgs.rustPlatform.buildRustPackage {
         pname = "ag";
-        version = "0.12.0";
+        version = "0.13.0";
         src = source;
         cargoDeps = (pkgs.rustPlatform.importCargoLock.override {
           fetchurl = attrs: pkgs.fetchurl (attrs // {
@@ -42,7 +42,7 @@
           # pactl (the switchboard reads Pulse with it) after the user's own.
           wrapProgram $out/bin/ag --prefix PATH : ${pkgs.lib.makeBinPath ([ pkgs.openssh pkgs.rsync ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [ pkgs.xdg-utils ])} ${pkgs.lib.optionalString pkgs.stdenv.isLinux "--suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.pulseaudio ]}"}
           mkdir -p $out/share/doc/ag
-          cp README.md acceptance.json gallery-acceptance.json fleet-acceptance.json tts-dash-acceptance.json audio-acceptance.json canvas-acceptance.json switchboard-acceptance.json sessions-acceptance.json dash-acceptance.json $out/share/doc/ag/
+          cp README.md acceptance.json gallery-acceptance.json fleet-acceptance.json tts-dash-acceptance.json audio-acceptance.json canvas-acceptance.json switchboard-acceptance.json sessions-acceptance.json mail-acceptance.json dash-acceptance.json $out/share/doc/ag/
           cp fonts/LICENSE.txt $out/share/doc/ag/fonts-LICENSE.txt
         '';
         meta = {

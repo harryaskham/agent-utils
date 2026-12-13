@@ -466,6 +466,20 @@ impl Default for SessionsConfig {
     }
 }
 
+/// The fleet's pi-daemon A2A mailboxes (`ag mail`, the dash's Mail tab):
+/// sessions holding unread non-waking mail or with recent active mail, read
+/// over each node's `/chord`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct MailConfig {
+    pub enabled: bool,
+}
+impl Default for MailConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -478,6 +492,7 @@ pub struct Config {
     pub canvases: CanvasConfig,
     pub switchboard: SwitchboardConfig,
     pub sessions: SessionsConfig,
+    pub mail: MailConfig,
     pub hosts: Vec<Host>,
     /// SSH executable (primarily useful for an isolated transport fixture).
     pub ssh_command: String,
@@ -499,6 +514,7 @@ impl Default for Config {
             canvases: CanvasConfig::default(),
             switchboard: SwitchboardConfig::default(),
             sessions: SessionsConfig::default(),
+            mail: MailConfig::default(),
             ssh_command: "ssh".into(),
             connect_timeout_seconds: 10,
             command_timeout_seconds: 20,

@@ -35,6 +35,8 @@ function el(tag,props,...kids){
 const ICONS={
   choices:'<path d="M2.5 3.5h11v7.5H7.6l-3.1 2.5V11h-2z"/>',
   health:'<path d="M1.5 8.5h2.8l1.7-4.5 3 8.5 1.7-4h3.8"/>',
+  mail:'<rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="M2.5 4.6L8 8.9l5.5-4.3"/>',
+  wake:'<path d="M9.2 1.8L3.6 9h4.1l-.9 5.2L12.4 7H8.3z"/>',
   sessions:'<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.8 6.3l2 1.7-2 1.7M8.6 9.9h2.6"/>',
   stop:'<rect x="4" y="4" width="8" height="8" rx="1.2"/>',
   edit:'<path d="M3 13l.6-2.9 7.3-7.3a1.2 1.2 0 0 1 1.7 0l.6.6a1.2 1.2 0 0 1 0 1.7L5.9 12.4zM9.9 3.8l2.3 2.3"/>',

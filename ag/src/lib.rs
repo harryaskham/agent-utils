@@ -12,6 +12,7 @@ pub mod error;
 pub mod gallery;
 pub mod http;
 pub mod loops;
+pub mod mail;
 pub mod model;
 pub mod paratenic;
 pub mod service;
