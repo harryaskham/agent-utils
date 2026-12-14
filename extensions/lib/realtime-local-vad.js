@@ -93,12 +93,13 @@ export function describeLocalVadConfig(config = {}) {
 ///     (incremental partials) still render live, so the operator sees transcription
 ///     progress just like normal VAD mode; only the send trigger moves to release.
 export class LocalVadController {
-  constructor({ segmenter, config, transcribe, insertPartial, sendTurn, onError, onState, frameBytes, placeholder, overlongHintMs, isSuppressed, holdCommits } = {}) {
-    if (typeof transcribe !== "function") {
+  constructor({ segmenter, config, transcribe, insertPartial, sendTurn, onError, onState, frameBytes, placeholder, overlongHintMs, isSuppressed, holdCommits, skipTranscribe } = {}) {
+    if (typeof transcribe !== "function" && typeof skipTranscribe !== "function" && !skipTranscribe) {
       throw new Error("LocalVadController requires a transcribe(audio) function");
     }
     this.segmenter = segmenter || new VadSegmenter(config || {});
-    this.transcribe = transcribe;
+    this.transcribe = typeof transcribe === "function" ? transcribe : async () => "";
+    this.skipTranscribe = typeof skipTranscribe === "function" ? skipTranscribe : () => Boolean(skipTranscribe);
     this.insertPartial = insertPartial || (() => {});
     this.sendTurn = sendTurn || (() => {});
     this.onError = onError || (() => {});
@@ -148,9 +149,9 @@ export class LocalVadController {
   /// ("" when nothing was captured). Safe to call in non-hold mode too, where it
   /// degrades to a plain flush (the last turn already sent) returning "".
   async commitHeld() {
-    const text = await this._finalizeHeldText();
-    if (text) {
-      try { this.sendTurn(text); } catch (err) { this.onError(err); }
+    const { text, audio } = await this._finalizeHeld({ allowSkipTranscribe: true });
+    if (text || (audio && audio.length > 0 && this.skipTranscribe())) {
+      try { this.sendTurn(text, audio && audio.length > 0 ? { type: "commit", audio } : undefined); } catch (err) { this.onError(err); }
     }
     try { this.onState("idle"); } catch { /* best-effort */ }
     return text;
@@ -177,7 +178,7 @@ export class LocalVadController {
   /// edit the text and send it manually. Returns the finalized text ("" when
   /// nothing was captured). No sendTurn is called, so no message is dispatched.
   async finalizeHeldToEditor() {
-    const text = await this._finalizeHeldText();
+    const { text } = await this._finalizeHeld({ allowSkipTranscribe: false });
     if (text) {
       try { this.insertPartial(text); } catch (err) { this.onError(err); }
     }
@@ -186,11 +187,15 @@ export class LocalVadController {
   }
 
   async _finalizeHeldText() {
+    return (await this._finalizeHeld({ allowSkipTranscribe: false })).text;
+  }
+
+  async _finalizeHeld({ allowSkipTranscribe = false } = {}) {
     const generation = this._generation;
     const signal = this._abort.signal;
     if (!this.holdCommits) {
       await this.flush();
-      return "";
+      return { text: "", audio: Buffer.alloc(0) };
     }
     // Stop future VAD jobs, reset segmentation, and let any already-running
     // preview finish before the authoritative whole-hold transcription.
@@ -200,19 +205,25 @@ export class LocalVadController {
     this._pendingCommit = null;
     try { this.segmenter.flush(); } catch {}
     await this._drain();
-    if (generation !== this._generation || this._disposed) return "";
+    if (generation !== this._generation || this._disposed) return { text: "", audio: Buffer.alloc(0) };
     const raw = Buffer.concat(this._heldRawChunks);
     this._heldRawChunks = [];
     const previewFallback = this._held.join(" ").replace(/\s+/g, " ").trim();
     this._held = [];
-    if (!raw.length) return previewFallback;
+    if (!raw.length) return { text: previewFallback, audio: raw };
+    if (allowSkipTranscribe && this.skipTranscribe()) {
+      return { text: previewFallback, audio: raw };
+    }
     try {
       const finalText = String(await this.transcribe(raw, { signal }) ?? "").trim();
-      return generation === this._generation && !this._disposed ? finalText || previewFallback : "";
+      return {
+        text: generation === this._generation && !this._disposed ? finalText || previewFallback : "",
+        audio: raw,
+      };
     } catch (err) {
-      if (signal.aborted || err?.name === "AbortError" || generation !== this._generation) return "";
+      if (signal.aborted || err?.name === "AbortError" || generation !== this._generation) return { text: "", audio: raw };
       this.onError(err);
-      return previewFallback;
+      return { text: previewFallback, audio: raw };
     }
   }
 
@@ -296,6 +307,24 @@ export class LocalVadController {
   // caller. Drafts (insert) re-draft the whole turn, latest-wins; commit is
   // prioritized and supersedes any pending draft.
   _dispatch(event) {
+    if (this.skipTranscribe()) {
+      // Raw-audio mode (bd-6d0132): skip STT completely on live drafts and commits so the user
+      // turn fires as soon as VAD/PTT commits without waiting for transcription.
+      if (event.type === "insert") {
+        this._turnInserted = true;
+      } else if (event.type === "commit") {
+        this._hasPartial = false;
+        if (this.holdCommits) {
+          try { this.onState("held", event); } catch { /* best-effort */ }
+        } else {
+          if (event.audio && event.audio.length > 0) {
+            try { this.sendTurn("", event); } catch (err) { this.onError(err, event); }
+          }
+          try { this.onState("idle", event); } catch { /* best-effort */ }
+        }
+      }
+      return;
+    }
     if (event.type === "insert") {
       this._turnInserted = true; // this turn had a silence gap (not stuck/runaway)
       if (!this._hasPartial && this.placeholder) {

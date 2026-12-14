@@ -8,7 +8,8 @@
 //   alias's settings (`/ptt bt`, settings.json agentUtils.voice.aliases), with any typed after it,
 //   and typed sink=, pan=, tts= (the agent's speech while it runs, call-audio.js).
 import { callOutputFrom, splitCallValues } from "./call-audio.js";
-import { normalizeVoiceSend } from "./voice-settings.js";
+import { isVoiceInsertModeValue, normalizeVoiceInsert, normalizeVoiceSend } from "./voice-settings.js";
+import { parseBooleanValue } from "./realtime-helpers.js";
 
 /** Keys that choose the microphone: `source=` and `device=` are one setting. */
 export const LOCAL_MIC_KEYS = Object.freeze(["device", "source", "server"]);
@@ -23,31 +24,43 @@ function pulseName(value, key, surface) {
 
 /**
  * The parts of a set of voice values: `mic` ({ source?, server? }, "" clears one), `send`
- * (steer|followUp|interrupt), `mode` (vad|ptt) and `stt` (the rest, TUI /stt's settings).
- * Throws on a bad value.
+ * (steer|followUp|interrupt), `insert` (auto|audio|transcription|both), `transcriptNotice` (bool),
+ * `mode` (vad|ptt) and `stt` (the rest, TUI /stt's settings). Throws on a bad value.
  */
 export function splitLocalVoiceValues(values = {}, surface = "/stt") {
   const mic = {};
   const stt = {};
   let send;
+  let insert;
+  let transcriptNotice;
   let mode;
   for (const [key, value] of Object.entries(values)) {
     if (key === "device" || key === "source") mic.source = pulseName(value, key, surface);
     else if (key === "server") mic.server = pulseName(value, key, surface);
     else if (key === "send" || key === "deliver") send = normalizeVoiceSend(value, surface);
-    else if (key === "mode") {
+    else if (key === "voice_insert" || key === "audio_input") {
+      insert = String(value ?? "").trim() === "" ? "" : normalizeVoiceInsert(value, surface);
+    } else if (key === "insert") {
+      const trimmed = String(value ?? "").trim();
+      if (trimmed === "") insert = "";
+      else if (isVoiceInsertModeValue(trimmed)) insert = normalizeVoiceInsert(trimmed, surface);
+      else stt[key] = value; // numeric ms remains VAD insert_silence_ms
+    } else if (key === "transcript_notice") {
+      transcriptNotice = String(value ?? "").trim() === "" ? undefined : parseBooleanValue(value);
+    } else if (key === "mode") {
       const text = String(value ?? "").trim().toLowerCase();
       if (!["vad", "ptt"].includes(text)) throw new Error(`${surface}: mode must be vad or ptt`);
       mode = text;
     } else if (!CALL_ONLY_KEYS.has(key)) stt[key] = value;
   }
-  return { mic, send, mode, stt };
+  return { mic, send, insert, transcriptNotice, mode, stt };
 }
 
 /**
  * What a local /stt or /ptt asks: `kept` (values to keep as the session's own: STT settings,
- * microphone, delivery) and `overlay` (this run's own: `{ alias?, mic, send?, mode?, stt, output }`,
- * or null). With an alias every value is this run's; without one only sink=, pan= and tts= are.
+ * microphone, delivery, insert mode) and `overlay` (this run's own:
+ * `{ alias?, mic, send?, insert?, transcriptNotice?, mode?, stt, output }`, or null).
+ * With an alias every value is this run's; without one only sink=, pan= and tts= are.
  */
 export function planLocalVoice(values = {}, { alias, aliasValues = {}, surface = "/stt" } = {}) {
   const typed = splitCallValues(values);
@@ -55,7 +68,13 @@ export function planLocalVoice(values = {}, { alias, aliasValues = {}, surface =
   const output = callOutputFrom({ ...named.output, ...typed.output }, surface);
   if (alias) {
     const own = splitLocalVoiceValues({ ...named.voice, ...typed.voice }, surface);
-    return { kept: {}, overlay: { alias, mic: own.mic, send: own.send, mode: own.mode, stt: own.stt, output } };
+    return {
+      kept: {},
+      overlay: {
+        alias, mic: own.mic, send: own.send, insert: own.insert, transcriptNotice: own.transcriptNotice,
+        mode: own.mode, stt: own.stt, output,
+      },
+    };
   }
   const own = splitLocalVoiceValues(typed.voice, surface);
   const kept = Object.fromEntries(Object.entries(typed.voice).filter(([key]) => key !== "mode" && !CALL_ONLY_KEYS.has(key)));

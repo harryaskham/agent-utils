@@ -36,14 +36,47 @@ import { sttEnvUpdates } from "./stt-session-values.js";
 import { labelUntrustedTranscript } from "./untrusted-transcript.js";
 import { VOICE_DOC } from "./voice-doc.js";
 import { callOutputFrom, describeCallOutput, lastSpeechActivity, setCallOutput as publishCallOutput, splitCallValues } from "./call-audio.js";
-import { DEFAULT_VOICE_SEND, VOICE_WORDS, normalizeVoiceSend, voiceAliases, voiceSendLabel } from "./voice-settings.js";
+import { parseBooleanValue } from "./realtime-helpers.js";
+import {
+  DAEMON_SESSION_MEDIA_SYMBOL,
+  DAEMON_SESSION_NOTICE_SYMBOL,
+  audioExtension,
+  buildVoiceTurnContent,
+  daemonAttachmentText,
+  encodeVoiceAudio,
+  formatTranscriptNotice,
+  resolveVoiceInsertMode,
+} from "./voice-audio-input.js";
+import {
+  DEFAULT_VOICE_INSERT,
+  DEFAULT_VOICE_SEND,
+  VOICE_WORDS,
+  isVoiceInsertModeValue,
+  normalizeVoiceInsert,
+  normalizeVoiceSend,
+  voiceAliases,
+  voiceInsertLabel,
+  voiceSendLabel,
+} from "./voice-settings.js";
 import { sessionLabel, speechStreamName } from "./stream-names.js";
 
 export { VOICE_DOC };
 export const VOICE_TASK = "agent-utils.voice";
 export const DEFAULT_HANGUP_AFTER_MS = 5 * 60_000;
-/** Settings of the call itself (not STT): its default mode, delivery (send=, or deliver=) and silence hang-up. */
-export const VOICE_CALL_KEYS = Object.freeze(["mode", "send", "deliver", "hangup_after"]);
+/** Shape-compatible read token for Durable's built-in `pi.agent` doc (reads live model across switches). */
+const AGENT_DOC_READ = {
+  definition: {
+    kind: "pi.agent",
+    version: 1,
+    scope: "conversation",
+    history: "rewindable",
+    fork: "asOf",
+    initial: () => ({}),
+    checkpointWhen: () => true,
+  },
+};
+/** Settings of the call itself (not STT): mode, delivery, insert mode, transcript notice and silence hang-up. */
+export const VOICE_CALL_KEYS = Object.freeze(["mode", "send", "deliver", "hangup_after", "voice_insert", "audio_input", "transcript_notice"]);
 const MAX_PARTIAL = 2000;
 const MAX_ERROR = 300;
 const AUDIO_INSTANCE = Symbol.for("agent-utils.durable-agent-audio.v1");
@@ -58,9 +91,19 @@ export function parseDurationMs(value) {
   return Math.round(Number(match[1]) * unit);
 }
 
+/** Whether `values` gives `insert=` as a voice insert mode (`audio`/`transcription`/`both`/`auto`) rather than VAD ms. */
+function explicitInsertValue(values) {
+  if (values.voice_insert !== undefined) return values.voice_insert;
+  if (values.audio_input !== undefined) return values.audio_input;
+  if (values.insert !== undefined && isVoiceInsertModeValue(values.insert)) return values.insert;
+  return undefined;
+}
+
 function validateCallValues(values, surface) {
   if (values.mode !== undefined && !["vad", "ptt"].includes(String(values.mode).toLowerCase())) throw new Error(`${surface}: mode must be vad or ptt`);
   for (const key of ["send", "deliver"]) if (values[key] !== undefined) normalizeVoiceSend(values[key], surface);
+  for (const key of ["voice_insert", "audio_input"]) if (values[key] !== undefined) normalizeVoiceInsert(values[key], surface);
+  if (values.insert !== undefined && isVoiceInsertModeValue(values.insert)) normalizeVoiceInsert(values.insert, surface);
   if (values.hangup_after !== undefined && parseDurationMs(values.hangup_after) === null) throw new Error(`${surface}: hangup_after must be a duration such as 5m, or off`);
 }
 
@@ -68,14 +111,20 @@ function validateCallValues(values, surface) {
  * A session's environment and resolved settings: the worker's environment with the session's
  * values over it, and settings.json's agentUtils.stt under both.
  */
-export function voiceSettings(values = {}, { env = process.env, persisted = {}, audioProviders, surface = "/call", send = DEFAULT_VOICE_SEND } = {}) {
-  const sttValues = Object.fromEntries(Object.entries(values).filter(([key]) => !VOICE_CALL_KEYS.includes(key)));
+export function voiceSettings(
+  values = {},
+  { env = process.env, persisted = {}, audioProviders, surface = "/call", send = DEFAULT_VOICE_SEND, insert = DEFAULT_VOICE_INSERT, transcriptNotice = true } = {},
+) {
+  const sttValues = Object.fromEntries(
+    Object.entries(values).filter(([key, value]) => !VOICE_CALL_KEYS.includes(key) && !(key === "insert" && isVoiceInsertModeValue(value))),
+  );
   const { updates, clear } = sttEnvUpdates(sttValues, { env, persisted, audioProviders, surface, devices: true });
   const sessionEnv = { ...env };
   for (const key of clear) delete sessionEnv[key];
   Object.assign(sessionEnv, updates);
   const stt = resolveSttSettings(sessionEnv, persisted, {}, audioProviders);
   const hangup = values.hangup_after === undefined ? DEFAULT_HANGUP_AFTER_MS : parseDurationMs(values.hangup_after);
+  const chosenInsert = explicitInsertValue(values);
   return {
     env: sessionEnv,
     stt,
@@ -86,6 +135,10 @@ export function voiceSettings(values = {}, { env = process.env, persisted = {}, 
     mode: String(values.mode ?? "vad").toLowerCase() === "ptt" ? "ptt" : "vad",
     // How a turn reaches a busy agent: steer (the default), followUp, or interrupt (stop its turn first).
     deliver: normalizeVoiceSend(values.send ?? values.deliver ?? send, surface),
+    // What gets inserted to trigger the user turn: auto (audio on astra, transcription otherwise), audio, transcription, or both.
+    insert: normalizeVoiceInsert(chosenInsert ?? insert, surface),
+    // When insert=audio, show a display-only transcript notice in the background.
+    transcriptNotice: values.transcript_notice !== undefined ? parseBooleanValue(values.transcript_notice) : transcriptNotice !== false,
     hangupAfterMs: hangup ?? DEFAULT_HANGUP_AFTER_MS,
   };
 }
@@ -161,8 +214,8 @@ const isLive = (call) => Boolean(call) && !call.end;
  * `patch` commits fields of the call; `submit` delivers a turn; `requestEnd` asks to hang up.
  */
 class VoiceCall {
-  constructor({ sessionId, taskId, deps, patch, submit, interrupt, requestEnd, sent }) {
-    Object.assign(this, { sessionId, taskId, deps, patch, submit, interrupt, requestEnd });
+  constructor({ sessionId, conversationId, taskId, deps, patch, submit, interrupt, requestEnd, readModel, emitNotice, sent }) {
+    Object.assign(this, { sessionId, conversationId, taskId, deps, patch, submit, interrupt, requestEnd, readModel, emitNotice });
     this.sent = sent;
     this.seen = {};
     this.capture = null;
@@ -173,9 +226,26 @@ class VoiceCall {
     this.ended = new Promise((resolve) => { this.finish = resolve; });
     this.timer = null;
     this.done = false;
+    this.currentModel = null;
   }
 
   get muted() { return this.seen.muted === true || this.deps.speaking(this.sessionId); }
+
+  /** Refresh the conversation's active model (for `insert=auto`), best-effort. */
+  async refreshModel() {
+    try {
+      const model = await this.readModel?.();
+      if (model) this.currentModel = model;
+    } catch {}
+    return this.currentModel;
+  }
+
+  /** Effective insert mode (`audio`, `transcription`, or `both`) given the active model and host media bridge. */
+  effectiveInsert(model = this.currentModel) {
+    const resolved = resolveVoiceInsertMode(this.settings?.insert ?? DEFAULT_VOICE_INSERT, model, { audioModels: this.deps.audioModels });
+    if (resolved !== "transcription" && !this.deps.sessionMedia()) return "transcription";
+    return resolved;
+  }
 
   /** The document changed: follow it. */
   async apply(doc) {
@@ -204,6 +274,7 @@ class VoiceCall {
         this.requestEnd({ reason: "settings invalid" });
         return;
       }
+      await this.refreshModel();
       // Where the microphone is, for clients that sample its level alongside (voice-client.js).
       const input = { device: this.settings.device, server: this.settings.server };
       if (JSON.stringify(input) !== JSON.stringify(call.input ?? null)) this.patch({ input });
@@ -257,6 +328,7 @@ class VoiceCall {
       holdCommits: hold,
       placeholder: "…",
       isSuppressed: () => this.muted,
+      skipTranscribe: () => this.effectiveInsert() === "audio",
       transcribe: (pcm, options = {}) => deps.transcribe(pcm, {
         ...settings.stt, model: settings.stt.model, timeoutMs: settings.timeoutMs, ...options,
         persisted: deps.persisted, audioProviders: deps.audioProviders, env: settings.env,
@@ -269,7 +341,7 @@ class VoiceCall {
         } else if (state === "transcribing" || state === "transcribing-final") this.setPhase("transcribing");
         else if (state === "idle" || state === "held") this.setPhase(this.idlePhase());
       },
-      sendTurn: (text) => { void this.deliver(text); },
+      sendTurn: (text, event) => { void this.deliver(text, event?.audio); },
       onError: (error) => this.fail(error),
     });
     let capture;
@@ -322,14 +394,63 @@ class VoiceCall {
     if (discard) this.patch({ partial: null, discard: false });
   }
 
-  async deliver(text) {
-    const content = String(text ?? "").trim();
-    if (!content) return;
+  async deliver(text, pcmAudio) {
+    const model = await this.refreshModel();
+    const insertMode = this.effectiveInsert(model);
+    let transcript = String(text ?? "").trim();
+    const hasPcm = Buffer.isBuffer(pcmAudio) && pcmAudio.length > 0;
     const number = this.sent + 1;
+
+    // If the model switched away from audio-capable while VAD skipped transcription, transcribe now.
+    if (insertMode !== "audio" && !transcript && hasPcm) {
+      try {
+        transcript = String(await this.deps.transcribe(pcmAudio, {
+          ...this.settings.stt, model: this.settings.stt.model, timeoutMs: this.settings.timeoutMs,
+          persisted: this.deps.persisted, audioProviders: this.deps.audioProviders, env: this.settings.env,
+        }) ?? "").trim();
+      } catch (error) {
+        this.fail(error);
+        return;
+      }
+    }
+
+    let attachmentBlockText = null;
+    if ((insertMode === "audio" || insertMode === "both") && hasPcm) {
+      const media = this.deps.sessionMedia();
+      if (media) {
+        try {
+          const encoded = await this.deps.encodeAudio(pcmAudio, { ffmpeg: this.deps.executables.ffmpeg || "ffmpeg" });
+          const stored = await media.put(this.sessionId, encoded.bytes, encoded.mimeType);
+          const label = `voice-turn-${number}.${audioExtension(stored.mimeType)}`;
+          const formatRef = typeof media.attachmentText === "function" ? media.attachmentText : daemonAttachmentText;
+          attachmentBlockText = formatRef({ label, uri: stored.uri, mimeType: stored.mimeType, size: stored.size });
+        } catch (error) {
+          if (insertMode === "audio") {
+            // Audio store failed: fall back to transcription so the user's speech isn't lost.
+            this.fail(error);
+            if (!transcript) {
+              try {
+                transcript = String(await this.deps.transcribe(pcmAudio, {
+                  ...this.settings.stt, model: this.settings.stt.model, timeoutMs: this.settings.timeoutMs,
+                  persisted: this.deps.persisted, audioProviders: this.deps.audioProviders, env: this.settings.env,
+                }) ?? "").trim();
+              } catch { return; }
+            }
+          } else {
+            this.fail(error);
+          }
+        }
+      }
+    }
+
+    const labelled = transcript ? labelUntrustedTranscript(transcript, this.settings.env) : "";
+    const turnContent = buildVoiceTurnContent({ mode: insertMode, attachmentBlockText, transcriptText: labelled });
+    if (!turnContent) return;
+
     try {
       // interrupt: stop the agent's turn first (the session's own background work goes on).
       if (this.settings.deliver === "interrupt") await this.interrupt?.();
-      await this.submit(labelUntrustedTranscript(content, this.settings.env), {
+      await this.submit(turnContent, {
         requestId: `voice:${this.taskId}:${number}`,
         whenBusy: this.settings.deliver === "followUp" ? "followUp" : "steer",
       });
@@ -339,7 +460,30 @@ class VoiceCall {
       this.patch({ partial: null, sent: number, lastHeardAt: this.lastHeardAt, error: null }, { sent: number });
     } catch (error) {
       this.fail(error);
+      return;
     }
+
+    // Raw-audio mode: optionally transcribe in the background and show it as a display-only notice
+    // (never entering model context or disturbing the prompt cache).
+    if (insertMode === "audio" && attachmentBlockText && this.settings.transcriptNotice && hasPcm) {
+      this.emitBackgroundTranscriptNotice(pcmAudio);
+    }
+  }
+
+  emitBackgroundTranscriptNotice(pcmAudio) {
+    const settings = this.settings;
+    const { deps } = this;
+    Promise.resolve()
+      .then(() => deps.transcribe(pcmAudio, {
+        ...settings.stt, model: settings.stt.model, timeoutMs: settings.timeoutMs,
+        persisted: deps.persisted, audioProviders: deps.audioProviders, env: settings.env,
+      }))
+      .then((raw) => {
+        const line = formatTranscriptNotice(raw);
+        if (!line) return;
+        return this.emitNotice?.({ type: "notice", texts: [line] });
+      })
+      .catch(() => undefined); // best-effort display-only notice
   }
 
   /** When the call last had activity: the operator's speech, or the agent's (tts.mjs). */
@@ -430,7 +574,32 @@ export function createVoiceTask(options = {}) {
           const interrupt = async () => {
             if (typeof conversation?.abort === "function") await conversation.abort(context);
           };
-          const call = new VoiceCall({ sessionId: String(task.input?.sessionId ?? ""), taskId, deps, patch, submit, interrupt, requestEnd, sent });
+          const readModel = async () => {
+            try {
+              let chosen;
+              if (typeof runtime.snapshot === "function") {
+                const state = await runtime.snapshot(AGENT_DOC_READ, runtime.conversationId, context);
+                chosen = state?.model;
+              }
+              if (!chosen && typeof runtime.agent === "function") {
+                const agent = await runtime.agent(context);
+                chosen = agent?.model;
+              }
+              if (!chosen && typeof conversation?.agent === "function") {
+                const agent = await conversation.agent(context);
+                chosen = agent?.model;
+              }
+              if (!chosen) return null;
+              const catalogModel = typeof runtime.models?.getModel === "function" ? runtime.models.getModel(chosen.provider, chosen.modelId) : undefined;
+              return catalogModel ?? chosen;
+            } catch { return null; }
+          };
+          const sessionId = String(task.input?.sessionId ?? "");
+          const emitNotice = async (event) => {
+            const bridge = deps.sessionNotice();
+            if (bridge && typeof bridge.emit === "function") await bridge.emit(sessionId, runtime.conversationId, event);
+          };
+          const call = new VoiceCall({ sessionId, conversationId: runtime.conversationId, taskId, deps, patch, submit, interrupt, requestEnd, readModel, emitNotice, sent });
           const onAbort = () => { void call.stop({ discard: true }).then(() => call.finish("aborted")); };
           runtime.signal?.addEventListener?.("abort", onAbort, { once: true });
           // Follow the document in order: the value read, then every change.
@@ -487,6 +656,12 @@ function voiceDeps({
   capture,
   spawnImpl,
   transcribe = (pcm, options) => transcribeSpeech(pcm, options),
+  encodeAudio = (pcm, options) => encodeVoiceAudio(pcm, options),
+  sessionMedia = () => globalThis[DAEMON_SESSION_MEDIA_SYMBOL] ?? null,
+  sessionNotice = () => globalThis[DAEMON_SESSION_NOTICE_SYMBOL] ?? null,
+  audioModels,
+  insert = DEFAULT_VOICE_INSERT,
+  transcriptNotice = true,
   speaking = (sessionId) => globalThis[AUDIO_INSTANCE]?.isSpeaking?.(sessionId) === true,
   now = () => Date.now(),
   setInterval: setTimer = setInterval,
@@ -500,7 +675,10 @@ function voiceDeps({
   lastSpeech = lastSpeechActivity,
 } = {}) {
   return {
-    env, persisted, audioProviders, executables, transcribe, speaking, now, tickMs, log,
+    env, persisted, audioProviders, executables, transcribe, encodeAudio, sessionMedia, sessionNotice, audioModels,
+    insert: normalizeVoiceInsert(insert, "agentUtils.voice.insert"),
+    transcriptNotice: transcriptNotice !== false,
+    speaking, now, tickMs, log,
     aliases: callAliases(aliases), send: normalizeVoiceSend(send, "agentUtils.voice.send"), setCallOutput, lastSpeech,
     capture: capture ?? ((options) => defaultCapture({ ...options, ...(spawnImpl ? { spawnImpl } : {}) })),
     listSources: listSources ?? ((options) => defaultListSources({ executables, ...options, ...(spawnImpl ? { spawnImpl } : {}) })),
@@ -602,7 +780,8 @@ export function voiceStatus(state, deps, now = Date.now()) {
   let resolved;
   const overlay = state.call?.overlay ?? null;
   try { resolved = voiceSettings(withCallSettings(state.settings, overlay?.voice ?? {}), deps); } catch (error) { return `voice: settings invalid: ${error.message}`; }
-  const where = `device:${resolved.device ?? "default"} · server:${resolved.server ?? "default"} · send:${voiceSendLabel(resolved.deliver)}`;
+  const insertTag = resolved.insert !== DEFAULT_VOICE_INSERT ? ` · insert:${voiceInsertLabel(resolved.insert)}` : "";
+  const where = `device:${resolved.device ?? "default"} · server:${resolved.server ?? "default"} · send:${voiceSendLabel(resolved.deliver)}${insertTag}`;
   const stt = `provider:${resolved.stt.providerName && resolved.stt.providerName !== resolved.stt.provider ? `${resolved.stt.providerName}(${resolved.stt.provider})` : resolved.stt.provider} · model:${resolved.stt.model ?? "default"}`;
   const call = state.call;
   if (!call) {
@@ -615,9 +794,9 @@ export function voiceStatus(state, deps, now = Date.now()) {
 }
 
 const USAGE = {
-  call: "/call [ALIAS] [vad|ptt] [key=value …] starts a voice call (or changes the live one); /call ALIAS uses an alias from settings (agentUtils.voice.aliases; /call aliases lists them), whose settings last until hang-up; /call talk (PTT: start, then send), send, cancel, mute, unmute, hangup, status; /call devices lists the microphones (Pulse sources). Settings: device= (source=) server= provider= model= language= energy= … mode= send=steer|followup|interrupt (how a turn reaches a busy agent; steer by default) hangup_after=5m|off (after the last speech, either side); for this call only: sink= pan= tts=on|off (the agent's speech).",
-  stt: "/stt [ALIAS] [on|ptt|off|cancel|status|key=value …]: dictation run by the daemon, each turn sent as your message. Settings and aliases as /call (device=, server=, send=, sink=, pan=, …); an alias's, and sink=/pan=, last until it stops.",
-  ptt: "/ptt [ALIAS] [on|talk|send|cancel|off|status|key=value …]: push-to-talk run by the daemon. /ptt talk starts recording; /ptt talk (or send) sends. Settings and aliases as /call.",
+  call: "/call [ALIAS] [vad|ptt] [key=value …] starts a voice call (or changes the live one); /call ALIAS uses an alias from settings (agentUtils.voice.aliases; /call aliases lists them), whose settings last until hang-up; /call talk (PTT: start, then send), send, cancel, mute, unmute, hangup, status; /call devices lists the microphones (Pulse sources). Settings: device= (source=) server= provider= model= language= energy= … mode= send=steer|followup|interrupt insert=auto|audio|transcription|both (raw audio on audio-capable models like gpt-6.3-astra by default; numeric ms stays VAD insert silence) transcript_notice=on|off hangup_after=5m|off (after the last speech, either side); for this call only: sink= pan= tts=on|off (the agent's speech).",
+  stt: "/stt [ALIAS] [on|ptt|off|cancel|status|key=value …]: dictation run by the daemon, each turn sent as your message. Settings and aliases as /call (device=, server=, send=, insert=auto|audio|transcription|both, sink=, pan=, …); an alias's, and sink=/pan=, last until it stops.",
+  ptt: "/ptt [ALIAS] [on|talk|send|cancel|off|status|key=value …]: push-to-talk run by the daemon. /ptt talk starts recording; /ptt talk (or send) sends. Settings and aliases as /call (insert=auto|audio|transcription|both).",
 };
 
 /** /call, /stt and /ptt for pi-daemon sessions. */

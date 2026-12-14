@@ -7,6 +7,10 @@
 // - Delivery: how a finished turn reaches a busy agent. `steer` (the default) delivers it at the
 //   agent's next step; `followup` waits for the agent's whole turn to end; `interrupt` stops the
 //   agent's turn, then sends. `agentUtils.voice.send` (or PI_VOICE_SEND) sets the default.
+// - Insert mode (bd-6d0132): what gets inserted to trigger the user turn. `auto` (the default:
+//   `audio` on audio-capable models like gpt-6.3-astra, `transcription` on others), `audio`,
+//   `transcription`, or `both`. Set via `insert=audio|transcription|both|auto` (numeric `insert=`
+//   remains the VAD insert-silence threshold in ms), `agentUtils.voice.insert` or `PI_VOICE_INSERT`.
 import { parseEnvStyleArgs } from "./env-args.js";
 
 /** Words of /call, /stt and /ptt: never alias names. */
@@ -46,6 +50,53 @@ const SEND_MODES = Object.freeze({
 });
 
 export const DEFAULT_VOICE_SEND = "steer";
+
+const INSERT_MODES = Object.freeze({
+  auto: "auto",
+  audio: "audio",
+  raw: "audio",
+  transcription: "transcription",
+  transcript: "transcription",
+  text: "transcription",
+  both: "both",
+});
+
+export const DEFAULT_VOICE_INSERT = "auto";
+
+/** Whether a typed `insert=` value names a voice insert mode rather than a numeric VAD silence ms. */
+export function isVoiceInsertModeValue(value) {
+  const key = String(value ?? "").trim().toLowerCase();
+  return Object.hasOwn(INSERT_MODES, key);
+}
+
+/** `auto`, `audio`, `transcription` or `both` for a typed `insert=` / `voice_insert=` / `audio_input=`; throws otherwise. */
+export function normalizeVoiceInsert(value, surface = "/stt") {
+  const key = String(value ?? "").trim().toLowerCase();
+  if (!Object.hasOwn(INSERT_MODES, key)) {
+    throw new Error(`${surface}: insert must be auto, audio, transcription, both (or a silence duration in ms)`);
+  }
+  return INSERT_MODES[key];
+}
+
+/** The default insert mode: PI_VOICE_INSERT, else settings.json `agentUtils.voice.insert`, else `auto`. */
+export function voiceInsertFromSettings(agentUtils = {}, env = process.env) {
+  const configured = env?.PI_VOICE_INSERT ?? plainObject(plainObject(agentUtils).voice).insert;
+  if (configured === undefined || configured === null || String(configured).trim() === "") return DEFAULT_VOICE_INSERT;
+  try { return normalizeVoiceInsert(configured); } catch { return DEFAULT_VOICE_INSERT; }
+}
+
+/** Whether to show a display-only transcript notice when `insert=audio` (default true). */
+export function voiceTranscriptNoticeFromSettings(agentUtils = {}, env = process.env) {
+  const raw = env?.PI_VOICE_TRANSCRIPT_NOTICE ?? plainObject(plainObject(agentUtils).voice).transcriptNotice;
+  if (raw === undefined || raw === null || String(raw).trim() === "") return true;
+  if (typeof raw === "boolean") return raw;
+  return !["0", "false", "no", "off"].includes(String(raw).trim().toLowerCase());
+}
+
+/** How an insert mode reads in status lines. */
+export function voiceInsertLabel(mode) {
+  return mode === "audio" || mode === "transcription" || mode === "both" ? mode : "auto";
+}
 
 /** `steer`, `followUp` or `interrupt` for a typed `send=` (or the older `deliver=`); throws otherwise. */
 export function normalizeVoiceSend(value, surface = "/stt") {

@@ -85,7 +85,20 @@ import { parseEnvStyleArgs } from "./lib/env-args.js";
 import { sttEnvUpdates } from "./lib/stt-session-values.js";
 import { setCallOutput as publishSpeechOutput, describeCallOutput } from "./lib/call-audio.js";
 import { effectiveLocalMic, overlayCommand, planLocalVoice, splitLocalVoiceValues } from "./lib/local-voice.js";
-import { LOCAL_VOICE_OUTPUT_KEY, VOICE_WORDS, aliasesFromSettings, piSendOptions, voiceSendFromSettings, voiceSendLabel } from "./lib/voice-settings.js";
+import { LOCAL_VOICE_OUTPUT_KEY, VOICE_WORDS, aliasesFromSettings, piSendOptions, voiceInsertFromSettings, voiceInsertLabel, voiceSendFromSettings, voiceSendLabel, voiceTranscriptNoticeFromSettings } from "./lib/voice-settings.js";
+import {
+  LocalVoiceAudioStore,
+  audioExtension,
+  audioModelsFromSettings,
+  buildVoiceTurnContent,
+  daemonAttachmentText,
+  encodeVoiceAudio,
+  formatTranscriptNotice,
+  localAudioMarkerText,
+  modelSupportsAudioInput,
+  resolveVoiceInsertMode,
+  rewriteLocalTuiAudioPayload,
+} from "./lib/voice-audio-input.js";
 import { defaultListSources, sourcesText } from "./lib/durable-voice.js";
 import { agentSettingsPath, readAgentSettings } from "./pi-graphics/agent-io.js";
 import { sessionLabel, speechStreamName } from "./lib/stream-names.js";
@@ -2970,9 +2983,30 @@ export default function realtimeAgentExtension(pi) {
   const voiceSettingsRoot = (() => { try { return readAgentSettings(agentSettingsPath())?.agentUtils ?? {}; } catch { return {}; } })();
   const localAliases = aliasesFromSettings(voiceSettingsRoot);
   const defaultLocalSend = voiceSendFromSettings(voiceSettingsRoot, process.env);
-  const localVoice = { mic: {}, send: undefined, overlay: null, restoreEnv: null, outputTarget: null };
+  const defaultLocalInsert = voiceInsertFromSettings(voiceSettingsRoot, process.env);
+  const defaultLocalTranscriptNotice = voiceTranscriptNoticeFromSettings(voiceSettingsRoot, process.env);
+  const localAudioModels = audioModelsFromSettings(voiceSettingsRoot, process.env);
+  const localVoice = { mic: {}, send: undefined, insert: undefined, transcriptNotice: undefined, overlay: null, restoreEnv: null, outputTarget: null };
   const localSend = () => localVoice.overlay?.send ?? localVoice.send ?? defaultLocalSend;
+  const localInsertSetting = () => (localVoice.overlay?.insert ? localVoice.overlay.insert : localVoice.insert) || defaultLocalInsert;
+  const localTranscriptNotice = () => localVoice.overlay?.transcriptNotice ?? localVoice.transcriptNotice ?? defaultLocalTranscriptNotice;
   const localMic = () => effectiveLocalMic(localVoice.mic, localVoice.overlay?.mic);
+  let localAudioStore = null;
+  let localAudioStoreDir = null;
+  let localVoiceTurnSeq = 0;
+  const getLocalAudioStore = (ctx) => {
+    let dir = null;
+    try {
+      const sessionDir = ctx?.sessionManager?.getSessionDir?.();
+      if (typeof sessionDir === "string" && sessionDir.trim() !== "") dir = join(sessionDir, "voice-audio");
+    } catch {}
+    if (!localAudioStore || localAudioStoreDir !== dir) {
+      localAudioStore = new LocalVoiceAudioStore(dir);
+      localAudioStoreDir = dir;
+    }
+    return localAudioStore;
+  };
+  const effectiveLocalInsert = (ctx) => resolveVoiceInsertMode(localInsertSetting(), ctx?.model, { audioModels: localAudioModels });
   const localAliasesText = () => {
     const names = Object.keys(localAliases);
     return names.length === 0
@@ -2984,6 +3018,8 @@ export default function realtimeAgentExtension(pi) {
     const parts = [`source=${mic.source || "default"}`, `server=${mic.server || process.env.PULSE_SERVER || "default"}`, `send=${voiceSendLabel(localSend())}`];
     if (localVoice.overlay?.alias) parts.push(`alias=${localVoice.overlay.alias}`);
     if (localVoice.overlay?.output) parts.push(`speech ${describeCallOutput(localVoice.overlay.output)} (until it stops)`);
+    const insertMode = localInsertSetting();
+    if (insertMode !== "auto") parts.push(`insert=${voiceInsertLabel(insertMode)}`);
     return parts.join(" ");
   };
   // The run's speech output. TUI Pi speaks in this process (tts-narration.js, choice.js read it);
@@ -3085,6 +3121,16 @@ export default function realtimeAgentExtension(pi) {
   pi.on("context", (event) => ({
     messages: event.messages.filter((m) => !(m.role === "custom" && m.customType === RT_CUSTOM_TYPE)),
   }));
+
+  // Standalone TUI Pi raw-audio voice input (bd-6d0132): rewrite local voice audio markers to
+  // Responses API `input_audio` when the active model natively understands audio. In pi-client,
+  // pi-daemon's own worker performs the equivalent rewrite on `ahp-session:` audio attachments.
+  pi.on("before_provider_request", async (event, ctx) => {
+    if (!modelSupportsAudioInput(ctx?.model, localAudioModels)) return undefined;
+    const store = getLocalAudioStore(ctx);
+    const replaced = await rewriteLocalTuiAudioPayload(event.payload, (id) => store.read(id));
+    return replaced === event.payload ? undefined : replaced;
+  });
 
   pi.on("session_start", (_event, ctx) => {
     session.lastCtx = ctx;
@@ -3447,6 +3493,7 @@ export default function realtimeAgentExtension(pi) {
       placeholder: "…",
       overlongHintMs: 7000,
       isSuppressed: () => isAssistantSpeaking(),
+      skipTranscribe: () => !freeformSessionId && !localVad.quickfile && effectiveLocalInsert(target) === "audio",
       transcribe: (buf, options) => transcribeLocal(buf, { ...resolveSttSettings(process.env, persistedStt), model, timeoutMs, ...options }, () => controller.discardHeld()),
       insertPartial: (text) => {
         if (freeformSessionId) {
@@ -3472,12 +3519,15 @@ export default function realtimeAgentExtension(pi) {
         localVad.vadState = state === "held" ? "idle" : state;
         refreshSpeechIndicator();
       },
-      sendTurn: (text) => {
+      sendTurn: (text, vadEvent) => {
+        const pcmAudio = vadEvent?.audio;
+        const hasPcm = Buffer.isBuffer(pcmAudio) && pcmAudio.length > 0;
+        const insertMode = (!freeformSessionId && !localVad.quickfile) ? effectiveLocalInsert(target) : "transcription";
         // bd-0c008d: send the editor's current text (honoring any operator edits),
         // falling back to the raw transcript; then clear the editor.
         const finalText = freeformSessionId ? String(text || "").trim() : editorMirror.takeFinal(text);
         localVad.lastTranscript = finalText;
-        if (!finalText) { refreshSpeechIndicator(); return; }
+        if (!finalText && !(hasPcm && (insertMode === "audio" || insertMode === "both"))) { refreshSpeechIndicator(); return; }
         if (freeformSessionId) {
           freeformDelivery.submitted = true;
           try { pi.events?.emit?.(INPUT_ACTION_EVENT, { action: INPUT_ACTIONS.FREEFORM_SUBMIT, text: finalText, source: "ptt", sessionId: freeformSessionId }); }
@@ -3512,15 +3562,77 @@ export default function realtimeAgentExtension(pi) {
         // send=: a steer by default (reaches a busy agent at its next step), followup (after its
         // whole turn), or interrupt (its turn stops first, then this is sent).
         const mode = localSend();
-        const deliver = () => {
-          const sendOptions = piSendOptions(mode);
-          if (target !== ctx && typeof target.sendUserMessage === "function") target.sendUserMessage(labelUntrustedTranscript(finalText), sendOptions);
-          else pi.sendUserMessage(labelUntrustedTranscript(finalText), sendOptions);
-        };
         const failed = (e) => { localVad.lastError = `sendUserMessage failed: ${e?.message || e}`; ctx.ui.notify(localVad.lastError, "warning"); };
-        if (mode === "interrupt") void interruptAgentTurn(target).then(deliver).catch(failed);
-        else { try { deliver(); } catch (e) { failed(e); } }
-        flashSpeechIndicator("sent", localVad.surface || "STT", "sent", 900);
+        const sendPayload = (payload) => {
+          const sendOptions = piSendOptions(mode);
+          if (target !== ctx && typeof target.sendUserMessage === "function") target.sendUserMessage(payload, sendOptions);
+          else pi.sendUserMessage(payload, sendOptions);
+        };
+        const submitFinal = (payload) => {
+          if (mode === "interrupt") return interruptAgentTurn(target).then(() => sendPayload(payload));
+          sendPayload(payload);
+          return Promise.resolve();
+        };
+
+        if (insertMode === "transcription" || !hasPcm) {
+          if (!finalText) { refreshSpeechIndicator(); return; }
+          Promise.resolve().then(() => submitFinal(labelUntrustedTranscript(finalText))).catch(failed);
+          flashSpeechIndicator("sent", localVad.surface || "STT", "sent", 900);
+          return;
+        }
+
+        // Raw-audio voice input (bd-6d0132): encode captured PCM and store it in the daemon's
+        // session media (pi-client) or local session audio store (standalone TUI Pi).
+        const seq = ++localVoiceTurnSeq;
+        void (async () => {
+          let attachmentBlockText = null;
+          let fallbackTranscript = finalText;
+          try {
+            const encoded = await encodeVoiceAudio(pcmAudio);
+            const label = `voice-turn-${seq}.${audioExtension(encoded.mimeType)}`;
+            if (typeof target?.chord?.call === "function") {
+              const stored = await target.chord.call("session.putMedia", {
+                data: encoded.bytes.toString("base64"),
+                mimeType: encoded.mimeType,
+              });
+              if (stored && typeof stored.uri === "string") {
+                attachmentBlockText = daemonAttachmentText({
+                  label, uri: stored.uri, mimeType: stored.mimeType || encoded.mimeType, size: stored.size ?? encoded.bytes.length,
+                });
+              }
+            } else {
+              const stored = await getLocalAudioStore(target).put(encoded.bytes, encoded.mimeType);
+              attachmentBlockText = localAudioMarkerText({ label, id: stored.id, mimeType: stored.mimeType, size: stored.size });
+            }
+          } catch (error) {
+            // Older daemon without session.putMedia or encoding error: degrade cleanly to transcription.
+            if (!fallbackTranscript) {
+              try {
+                fallbackTranscript = String(await transcribeLocal(pcmAudio, { ...resolveSttSettings(process.env, persistedStt), model, timeoutMs }) ?? "").trim();
+              } catch (sttErr) {
+                failed(sttErr);
+                return;
+              }
+            }
+            if (!fallbackTranscript) { failed(error); return; }
+          }
+          const labelled = fallbackTranscript ? labelUntrustedTranscript(fallbackTranscript) : "";
+          const payload = buildVoiceTurnContent({ mode: insertMode, attachmentBlockText, transcriptText: labelled });
+          if (!payload) { refreshSpeechIndicator(); return; }
+          await submitFinal(payload);
+          flashSpeechIndicator("sent", localVad.surface || "STT", "sent", 900);
+          // Display-only transcript notice in the background when insert=audio (never enters LLM context).
+          if (insertMode === "audio" && attachmentBlockText && localTranscriptNotice()) {
+            void transcribeLocal(pcmAudio, { ...resolveSttSettings(process.env, persistedStt), model, timeoutMs })
+              .then((raw) => {
+                const line = formatTranscriptNotice(raw);
+                if (!line) return;
+                localVad.lastTranscript = String(raw || "").trim();
+                try { target.ui?.notify?.(line, "info"); } catch {}
+              })
+              .catch(() => undefined);
+          }
+        })().catch(failed);
       },
       onError: (e) => {
         localVad.lastError = e?.message || String(e);
@@ -4244,9 +4356,9 @@ export default function realtimeAgentExtension(pi) {
   });
 
   function applyLocalSttSettings(values, ctx, { restoring = false } = {}) {
-    // The microphone (source=, server=) and delivery (send=) are this session's own, never
-    // process.env (TTS reads PULSE_SERVER too); the rest are TUI /stt's environment settings.
-    const { mic, send, stt } = splitLocalVoiceValues(values, "/stt");
+    // The microphone (source=, server=), delivery (send=) and insert mode (insert=audio|transcription|both|auto)
+    // are this session's own, never process.env; the rest are TUI /stt's environment settings.
+    const { mic, send, insert, transcriptNotice, stt } = splitLocalVoiceValues(values, "/stt");
     if (!restoring) rejectSurfaceAuthKeys(stt, "/stt", { providerName: stt.provider || process.env.PI_STT_PROVIDER || readPersistedSttSettings().provider || "azure", audioProviders: audioBinding.providers });
     // The shared mapping (lib/stt-session-values.js): pi-daemon sessions keep the same updates
     // as their own overlay instead.
@@ -4258,6 +4370,8 @@ export default function realtimeAgentExtension(pi) {
       else delete localVoice.mic[key];
     }
     if (send !== undefined) localVoice.send = send;
+    if (insert !== undefined) localVoice.insert = insert || undefined;
+    if (transcriptNotice !== undefined) localVoice.transcriptNotice = transcriptNotice;
     const persisted = readPersistedSttSettings();
     const cfg = parseLocalVadConfig(process.env, persisted);
     const model = resolveSttSettings(process.env, persisted).model ?? "daemon-default";

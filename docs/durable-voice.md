@@ -38,7 +38,29 @@ Settings belong to each session. They are saved in the session's document and co
 restart:
 - **Microphone:** `device=` (or `source=`, the Pulse source) and `server=` (the Pulse server).
 - **STT, as TUI `/stt`:** `provider=`, `model=`, `language=`, `endpoint=`, `daemon_url=`,
-  `energy=`, `insert=`, `commit=`, `min_speech=`, `timeout=` and the Azure auth keys.
+  `energy=`, `insert=<ms>` (VAD insert-silence threshold), `commit=`, `min_speech=`, `timeout=` and the Azure auth keys.
+- **Insert mode (`insert=auto|audio|transcription|both`):** what gets inserted to trigger the user
+  turn (bd-6d0132). Also accepted as `voice_insert=` or `audio_input=`; a numeric `insert=` keeps
+  its existing meaning as the VAD insert-silence threshold in ms.
+  - `auto` (the default): sends raw audio (`audio`) when the session's active model natively
+    understands audio over the Responses API (starting with `gpt-6.3-astra`, models declaring
+    `"audio"` in `input`, or patterns in `agentUtils.voice.audioModels` / `PI_VOICE_AUDIO_MODELS`),
+    and `transcription` on other models.
+  - `audio`: skips STT on the critical path, encodes the captured clip (Ogg/Opus 24 kbps via
+    `ffmpeg` when available, with WAV fallback), stores it in the session media store, and submits
+    the attachment block directly as the user turn. When `transcript_notice=on` (the default), a
+    background transcription is shown as a display-only notice (`🎙 …`) that never enters model
+    context or disturbs the prompt cache.
+  - `transcription`: classic STT-only text user turns.
+  - `both`: attaches the raw audio clip alongside the transcript text in the user turn.
+
+  settings.json `agentUtils.voice.insert` (or `PI_VOICE_INSERT`) sets the default for every
+  session; `agentUtils.voice.transcriptNotice` (or `PI_VOICE_TRANSCRIPT_NOTICE`) controls the
+  display-only transcript notice; `agentUtils.voice.audioModels` (or `PI_VOICE_AUDIO_MODELS`;
+  `none` disables defaults) overrides the audio-capable model allowlist. On an older pi-daemon
+  without session media bridges, `audio` degrades cleanly to `transcription`. Works the same on
+  local `/stt` and `/ptt` (uploading via `/chord` `session.putMedia` in pi-client, or rewriting
+  stored local clips in `before_provider_request` in standalone TUI Pi).
 - **Delivery:** `send=steer|followup|interrupt` (`deliver=` is the older name). How a finished
   turn reaches an agent that is still working:
   - `steer` (the default): at the agent's next step, between tool calls.

@@ -18,7 +18,8 @@ import { createAudioProviders } from "../lib/audio-providers.js";
 import { readPersistedSttSettings } from "../lib/realtime-settings.js";
 import { agentSettingsPath, readAgentSettings } from "../pi-graphics/agent-io.js";
 import { createVoiceCommands, createVoiceTask, createVoiceTools } from "../lib/durable-voice.js";
-import { aliasesFromSettings, voiceSendFromSettings } from "../lib/voice-settings.js";
+import { audioModelsFromSettings } from "../lib/voice-audio-input.js";
+import { aliasesFromSettings, voiceInsertFromSettings, voiceSendFromSettings, voiceTranscriptNoticeFromSettings } from "../lib/voice-settings.js";
 
 function readSlice(read) {
   try { return read(); } catch { return {}; }
@@ -47,6 +48,9 @@ const task = createVoiceTask({
   executables: packagedExecutables(),
   aliases: aliasesFromSettings(agentUtils),
   send: voiceSendFromSettings(agentUtils, process.env),
+  insert: voiceInsertFromSettings(agentUtils, process.env),
+  transcriptNotice: voiceTranscriptNoticeFromSettings(agentUtils, process.env),
+  audioModels: audioModelsFromSettings(agentUtils, process.env),
 });
 
 // The call task, and the agent's end_call.
