@@ -23,6 +23,7 @@ import { accessSync, constants as fsConstants } from "node:fs";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { parseEnvStyleArgs, expandEnvReferences } from "./env-args.js";
 import { createStyleAutoResolver, formatStyleHistory, isAutoStyle, resolveStyleAutoSettings } from "./tts-style-auto.js";
+import { createSpeechPreprocessor, previewText, resolvePreprocessorSettings } from "./tts-preprocess.js";
 import {
   applyAgentTtsConfig,
   assistantPlainText,
@@ -288,7 +289,7 @@ export function createDurableAgentAudio({
   // Each session routes its own speech (/tts focus, /tts solo): the worker's environment
   // (PULSE_SERVER, PULSE_SINK) is every session's default, and a session's routing overlays
   // the output of each of its utterances.
-  const speechFactory = createSpeech || (({ config, routing, env: speechEnv = env, resolveStyle }) => createAgentSpeechController({ env: speechEnv, initialConfig: config, routing, player: makePlayer(), resolveStyle }));
+  const speechFactory = createSpeech || (({ config, routing, env: speechEnv = env, resolveStyle, preprocess }) => createAgentSpeechController({ env: speechEnv, initialConfig: config, routing, player: makePlayer(), resolveStyle, preprocess }));
   const choiceFactory = createChoiceSpeech || (({ routing, env: choiceEnv = env, persisted = startupPersisted }) => createChoiceSpeaker({ env: choiceEnv, persisted: plainObject(persisted.tts), routing, audioProviders, player: makePlayer() }));
 
   /** sessionId -> runtime record; bounded, least recently used first. */
@@ -411,16 +412,24 @@ export function createDurableAgentAudio({
       // ctx.env.all(): the profile's env files and the session's own), where the classifier's keys
       // are; the worker's environment has none.
       const styleRef = { registry: ctx?.modelRegistry, variables: typeof ctx?.env?.all === "function" ? ctx.env : undefined, session: null };
+      const childEnv = async () => {
+        let variables = {};
+        try { variables = styleRef.variables ? sessionEnvValues(await styleRef.variables.all()) : {}; }
+        catch (error) { log(`agent-utils durable audio: session variables unavailable for speech commands: ${error?.message || error}`); }
+        return { ...sessionEnvValue, ...variables };
+      };
       const styleAuto = createStyleAutoResolver({
         settings: resolveStyleAutoSettings(persisted.tts?.styleAuto, sessionEnvValue),
-        env: async () => {
-          let variables = {};
-          try { variables = styleRef.variables ? sessionEnvValues(await styleRef.variables.all()) : {}; }
-          catch (error) { log(`agent-utils durable audio: session variables unavailable for ssml: ${error?.message || error}`); }
-          return { ...sessionEnvValue, ...variables };
-        },
+        env: childEnv,
         getRegistry: () => styleRef.registry,
         onIssue: (reason) => { if (styleRef.session) report(styleRef.session, "style=auto", new Error(`${reason.replace(/^style=auto: /, "")}; speaking in the voice's own manner`)); },
+      });
+      // preprocessor.command (tts-preprocess.js): each line rewritten before its style is decided,
+      // run with the session's variables as ssml is.
+      const preprocessor = createSpeechPreprocessor({
+        settings: resolvePreprocessorSettings(persisted.tts?.preprocessor, sessionEnvValue),
+        env: childEnv,
+        onIssue: (reason) => { if (styleRef.session) report(styleRef.session, "tts preprocessor", new Error(reason)); },
       });
       const session = {
         sessionId,
@@ -433,9 +442,10 @@ export function createDurableAgentAudio({
         narrate,
         sinks: base.sinks,
         routing,
-        speech: speechFactory({ sessionId, config, env: sessionEnvValue, routing, resolveStyle: (text, speechConfig, options) => styleAuto.resolve(text, speechConfig, options) }),
+        speech: speechFactory({ sessionId, config, env: sessionEnvValue, routing, resolveStyle: (text, speechConfig, options) => styleAuto.resolve(text, speechConfig, options), preprocess: (text, options) => preprocessor.preprocess(text, options) }),
         styleRef,
         styleAuto,
+        preprocessor,
         choices: null,
         ledger: new SpokenLedger(ledger.slice(-DURABLE_AUDIO_LEDGER_LIMIT)),
         batches: new Map(),
@@ -753,6 +763,7 @@ export function createDurableAgentAudio({
       `provider:${config.providerName && config.providerName !== config.provider ? `${config.providerName}(${config.provider})` : config.provider}`,
       `voice:${optional(config.voice)}`,
       `speed:${optional(config.speed)}`,
+      ...(session.preprocessor?.settings.command ? [`preprocessor:${session.preprocessor.describe()}`] : []),
       ...(isAutoStyle(config.style) ? [`style:${session.styleAuto?.describe() ?? "auto"}`] : config.style ? [`style:${config.style}`] : []),
       `pan:${optional(config.pan == null ? null : Number(config.pan).toFixed(2))}`,
       credentials,
@@ -822,6 +833,12 @@ export function createDurableAgentAudio({
       }
       if (simple === "status") return reply(ctx, ttsStatus(session, { check: true }));
       if (simple === "styles") return reply(ctx, formatStyleHistory(session.styleAuto?.history() ?? []));
+      if (/^preview(?:\s|$)/i.test(raw)) {
+        // What preprocessor.command makes of a line, without speaking it.
+        const sample = raw.replace(/^preview\s*/i, "");
+        if (!sample.trim()) throw new Error("Usage: /tts preview TEXT");
+        return reply(ctx, previewText(session.preprocessor, sample, await session.preprocessor.preprocess(sample)));
+      }
       if (/^overlay(?:\s|$)/.test(simple)) {
         // A client's speech output while its own voice input runs (pi-client's local /stt and
         // /ptt with sink=, pan= or an alias): `/tts overlay sink=… pan=… tts=on|off`, `/tts overlay off`.
@@ -950,7 +967,7 @@ export function createDurableAgentAudio({
 
   const commands = {
     tts: {
-      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|styles|harry|key=value …]; style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
+      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|styles|preview TEXT|harry|key=value …]; style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
       run: runTts,
     },
     narrate: {

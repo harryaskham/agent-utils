@@ -268,6 +268,9 @@ export function createAgentSpeechController({
   // style=auto: (text, config, { signal }) => { style, styleDegree } | {} (tts-style-auto.js).
   // Without one, an "auto" style is dropped and the voice speaks in its own manner.
   resolveStyle,
+  // What a line says, rewritten before its delivery is decided (tts-preprocess.js): after narration's
+  // model wrote it, before style=auto and every provider.
+  preprocess,
 } = {}) {
   let config = initialConfig ? { ...initialConfig, streamName: "/tts" } : defaultAgentTtsConfig(env);
   const requests = createSpeechRequests({ interruptPlayback: () => player.interrupt?.() });
@@ -285,18 +288,24 @@ export function createAgentSpeechController({
     const request = requests.start({ ...effective, speechKind: speechKind(effective) || "tts" });
     try {
       return await withSpeechControl({ ...effective, speechKind: speechKind(effective) || "tts", signal: request.signal, env }, async (controlled) => {
+        let spoken = body;
+        if (typeof preprocess === "function") {
+          try { spoken = String((await preprocess(body, { signal: controlled.signal, kind: controlled.speechKind })) ?? body); } catch { spoken = body; }
+          if (controlled.signal.aborted) return { interrupted: true };
+          if (!spoken.trim()) return { skipped: true };
+        }
         let chosen = {};
         if (isAutoStyle(effective.style)) {
           if (typeof resolveStyle === "function") {
             // Rich delivery (an SSML fragment, tts-style-rich.js) where this plugin builds the SSML itself.
-            try { chosen = (await resolveStyle(body, effective, { signal: controlled.signal, rich: passesSsml(effective) })) || {}; } catch { chosen = {}; }
+            try { chosen = (await resolveStyle(spoken, effective, { signal: controlled.signal, rich: passesSsml(effective) })) || {}; } catch { chosen = {}; }
           }
           if (controlled.signal.aborted) return { interrupted: true };
           effective.style = chosen.style || undefined;
           effective.styleDegree = chosen.style ? chosen.styleDegree : undefined;
           if (chosen.fragment) effective.ssmlFragment = chosen.fragment;
         }
-        if (["command", "local"].includes(effective.provider)) return withSpeechOutputRouting(route, controlled, output => playTtsCommand(body, output));
+        if (["command", "local"].includes(effective.provider)) return withSpeechOutputRouting(route, controlled, output => playTtsCommand(spoken, output));
         // A style (or rich fragment) auto chose that the provider refuses (HTTP 400) is dropped,
         // and the line said plainly.
         const withStyleFallback = async (run) => {
@@ -311,8 +320,8 @@ export function createAgentSpeechController({
             return run(ttsSynthesisOptions(effective, { signal: controlled.signal, env }));
           }
         };
-        if (usesDaemonPlayback(effective)) { route?.assertPlayable(effective); return withStyleFallback((options) => playDaemonSpeech(body, options)); }
-        const pcm = await withStyleFallback((options) => synthesize(body, options));
+        if (usesDaemonPlayback(effective)) { route?.assertPlayable(effective); return withStyleFallback((options) => playDaemonSpeech(spoken, options)); }
+        const pcm = await withStyleFallback((options) => synthesize(spoken, options));
         if (controlled.signal.aborted) return { interrupted: true };
         return withSpeechOutputRouting(route, {
           backend: effective.backend,

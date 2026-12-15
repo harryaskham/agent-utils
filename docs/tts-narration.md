@@ -220,6 +220,44 @@ slice, followed by shared built-in defaults. These direct surfaces share
 interruptible `/tts` playback where applicable; credentials are still never
 read from settings.
 
+### Rewriting lines before they are spoken: `preprocessor.command`
+
+`agentUtils.tts.preprocessor.command` names a command that rewrites each line
+before it is spoken. Agents write URLs, commit hashes, IDs, paths and long
+numbers, which a voice reads out character by character. tools' `speech` turns
+them into words:
+
+| Written | Said |
+|---|---|
+| `blah https://www.github.com/a/b/pull/1` | blah b PR 1 |
+| `merged as 5eefb915 (bd-cf8fb7)` | merged as a commit |
+| `edited /home/harry/x/docs/tts.md` | edited tts.md |
+
+```json
+{
+  "agentUtils": {
+    "tts": {
+      "preprocessor": { "command": "speech", "timeoutMs": 1500 }
+    }
+  }
+}
+```
+
+The command gets the line on stdin, and what it prints on stdout is spoken. It
+runs through `sh -c`, so pipes work, for example `speech | sed 's/Merlin/merlin/'`.
+It runs after narration's model has written its line, and before the line's
+style is chosen (`style=auto`, `ssml --tag`), so styles are chosen for the words
+that are said. It applies to `/tts` and `/narrate` in TUI Pi and in pi-daemon.
+pi-daemon runs it with the session's variables, as the agent's bash has them.
+
+If the command is not on PATH, fails, prints nothing or takes longer than
+`timeoutMs` (1500 by default), the line is spoken as it came. A missing command
+gives no warning; it is expected until `speech` is installed. Any other failure
+gives one warning. `/tts status` shows the preprocessor and what it did with the
+last line. `/tts preview TEXT` shows what a line would become, without speaking
+it. `PI_TTS_PREPROCESSOR_COMMAND` (empty turns it off) and
+`PI_TTS_PREPROCESSOR_TIMEOUT_MS` override the settings.
+
 ### Speaking style chosen per line: `style=auto`
 
 `/tts style=auto`, `/narrate style=auto`, or `"style": "auto"` in
