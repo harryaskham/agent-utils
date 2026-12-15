@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The dash's Mail tab in real Chromium, against fake pi-daemons:
-// active mailboxes with idle unread held mail, delivery badges (waking vs
-// non-waking), filter modes (Unread / Idle / All), sorting (Idle first /
+// active mailboxes with idle unread held mail, delivery badges (next turn,
+// timed, overdue and untimed soon), filter modes (Unread / Idle / All), sorting (Idle first /
 // Oldest waiting / Most unread / By node), search, expanding truncated
 // messages via GET /api/mail/message, canceling one held message (two-press
 // confirmation, without waking the agent), waking an idle mailbox (delivering
@@ -91,8 +91,13 @@ try{
 
   // Inspect planner (has long truncated message + held message with expiry + earlier waking read message).
   const row=title=>page.locator('#ml-list .mr',{has:page.locator('.mr-name',{hasText:new RegExp('^'+title+'$')})});
+  assert.equal(await row('planner').locator('.mr-del').textContent(),'soon · no timer');
+  assert.equal(await row('cache').locator('.mr-del').textContent(),'next turn');
+  assert.match(await row('reviewer').locator('.mr-del').textContent(),/^wake \d\d:\d\d:\d\d/);
+  assert.equal(await row('tui-client').locator('.mr-del.late').textContent(),'overdue');
   await row('planner').click();
   await page.locator('#ml-detail h2',{hasText:'planner'}).waitFor();
+  assert.deepEqual(await page.locator('#ml-detail .mm-del').allTextContents(),['next turn','soon · no timer']);
   assert.equal(await page.locator('#ml-detail .mm').count(),2,'2 held messages shown under Held filter');
   assert.ok(await page.locator('#ml-detail .mm-more').count()===1,'truncated message has Show full message button');
   await shot('mail-dark-1440x900');

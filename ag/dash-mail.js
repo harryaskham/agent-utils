@@ -1,6 +1,6 @@
 /* Active pi-daemon A2A mailboxes across the fleet: which agents hold unread
- * non-waking mail, whether each message was waking (now) or non-waking
- * (next-turn), and controls to read the full text, wake idle agents (so
+ * mail, whether a wake is scheduled, and controls to read the full text,
+ * wake idle agents (so
  * pi-daemon delivers every held message into a turn) or cancel held mail
  * without waking them.
  *
@@ -36,7 +36,35 @@ const firstLine=text=>{
   for(const line of String(text||'').split('\n')){const t=line.trim();if(t)return t}
   return '';
 };
-const deliveryLabel=m=>m.wakes?'waking':'non-waking';
+function deliveryBadge(item,cls){
+  const held=item.state==='held',due=item.wake_at_ms;
+  let style='next',text=item.deliver,title=null;
+  if(item.deliver==='soon'&&held){
+    if(due){
+      const at=new Date(due),late=due<=data.observed_ms;
+      style=late?'late':'now';
+      text=late?'overdue':'wake '+at.toLocaleTimeString([],{hourCycle:'h23'});
+      title='Scheduled wake: '+at.toLocaleString();
+    }else{
+      text='soon · no timer';
+      title='No wake scheduled by this message. It waits for the next turn.';
+    }
+  }else if(item.deliver==='next-turn'){
+    text='next turn';
+    title='Does not start a turn';
+  }else if(item.deliver==='now'){
+    style='now';
+    title='Starts a turn even when idle';
+  }
+  return el('span',{class:cls+' '+style,text,title});
+}
+
+// A timed message starts a turn that reads the whole mailbox. Ignore old read tasks.
+function pendingDelivery(m){
+  const held=m.items.filter(i=>i.state==='held');
+  return held.filter(i=>i.wake_at_ms).sort((a,b)=>a.wake_at_ms-b.wake_at_ms)[0]
+    ||held.find(i=>i.deliver==='soon')||held[0];
+}
 const stateLabel=s=>s==='held'?'held':s;
 const expiresLabel=ms=>{
   if(!ms)return '';
@@ -167,14 +195,11 @@ function mailboxRow(m){
   }else{
     meta.append(el('span',{class:'mr-live'},'idle'));
   }
-  if(m.non_waking_pending>0){
-    meta.append(el('span',{class:'mr-del next',text:'non-waking'}));
-  }else if(m.waking_count>0){
-    meta.append(el('span',{class:'mr-del now',text:'waking'}));
-  }
+  const delivery=pendingDelivery(m);
+  if(delivery)meta.append(deliveryBadge(delivery,'mr-del'));
   const waitMs=m.oldest_pending_at_ms||m.last_mail_at_ms;
   if(waitMs){
-    const pre=m.pending>0?'waiting ':'';
+    const pre=m.pending>1?'oldest ':'';
     meta.append(el('span',{class:'mr-age','data-ago':waitMs,'data-pre':pre,text:pre+ago(waitMs),title:new Date(waitMs).toLocaleString()}));
   }
 
@@ -262,7 +287,7 @@ function renderMessage(m,item){
   const meta=el('div',{class:'mm-meta'});
   meta.append(el('b',{class:'mm-from',text:item.from||'unnamed',title:item.from_url||item.from||null}));
   meta.append(el('span',{class:'mm-tag '+item.state,text:stateLabel(item.state)}));
-  meta.append(el('span',{class:'mm-del '+(item.wakes?'now':'next'),title:item.wakes?'deliver: now — wakes an idle agent':'deliver: next-turn — held while idle, wakes nobody',text:deliveryLabel(item)}));
+  meta.append(deliveryBadge(item,'mm-del'));
   if(item.at_ms){
     meta.append(el('time',{'data-ago':item.at_ms,text:ago(item.at_ms),title:new Date(item.at_ms).toLocaleString()}));
   }
@@ -345,11 +370,12 @@ function renderDetail(rows){
 
   const stats=[];
   if(m.pending)stats.push(`${m.pending} held`);
-  if(m.non_waking_pending)stats.push(`${m.non_waking_pending} non-waking`);
+  const delivery=pendingDelivery(m);
+  if(delivery&&!delivery.wake_at_ms&&!delivery.wakes)stats.push('waiting for next turn');
   if(m.read)stats.push(`${m.read} read`);
   if(m.canceled)stats.push(`${m.canceled} canceled`);
   if(m.expired)stats.push(`${m.expired} expired`);
-  if(m.oldest_pending_at_ms)stats.push(`oldest waiting ${ago(m.oldest_pending_at_ms)}`);
+  if(m.oldest_pending_at_ms)stats.push(`oldest ${ago(m.oldest_pending_at_ms)}`);
   dhead.append(el('div',{class:'ml-dstats',text:stats.join(' · ')}));
 
   const acts=el('div',{class:'ml-dacts'});

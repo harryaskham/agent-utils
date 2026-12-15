@@ -131,7 +131,7 @@ enum Commands {
         #[command(subcommand)]
         command: Option<SessionsCommand>,
     },
-    /// Active pi-daemon A2A mailboxes across the fleet (unread held mail, waking vs non-waking); show, wake and cancel act on them.
+    /// Active pi-daemon A2A mailboxes across the fleet (held mail and scheduled wakes); show, wake and cancel act on them.
     Mail {
         /// Include active working mailboxes with no unread held mail.
         #[arg(long)]
@@ -1694,6 +1694,27 @@ fn context_text(context: &ag::sessions::Context) -> String {
     }
 }
 
+fn mail_delivery(mode: &str, state: &str, wake_at: Option<u64>, now: u64, color: bool) -> String {
+    match wake_at {
+        Some(at) => {
+            let (style, label) = if at <= now {
+                ("31", "overdue since")
+            } else {
+                ("32", "wake at")
+            };
+            paint(
+                color,
+                style,
+                &format!("soon · {label} {}", ag::mail::rfc3339_ms(at)),
+            )
+        }
+        None if mode == "soon" && state == "held" => {
+            paint(color, "33", "soon · next turn (no timer)")
+        }
+        None => paint(color, if mode == "now" { "32" } else { "33" }, mode),
+    }
+}
+
 fn print_mail(board: &ag::mail::MailBoard, all: bool, color: bool) -> Result<u8> {
     let now = ag::doctor::now_ms();
     let shown: Vec<&ag::mail::Mailbox> = board
@@ -1768,11 +1789,7 @@ fn print_mail(board: &ag::mail::MailBoard, all: bool, color: bool) -> Result<u8>
             mb.items.iter().take(2).collect()
         };
         for item in preview_items {
-            let delivery = if item.wakes {
-                paint(color, "32", "now")
-            } else {
-                paint(color, "33", "next-turn")
-            };
+            let delivery = mail_delivery(&item.deliver, &item.state, item.wake_at_ms, now, color);
             let id8: String = item.id.chars().take(8).collect();
             let who = item.from.as_deref().unwrap_or("unnamed");
             let first_line: String = item
@@ -1827,11 +1844,13 @@ fn print_mail(board: &ag::mail::MailBoard, all: bool, color: bool) -> Result<u8>
 }
 
 fn print_mail_detail(msg: &ag::mail::MailMessageDetail, color: bool) -> Result<u8> {
-    let delivery = if msg.wakes {
-        paint(color, "32", "waking (now)")
-    } else {
-        paint(color, "33", "non-waking (next-turn)")
-    };
+    let delivery = mail_delivery(
+        &msg.deliver,
+        &msg.state,
+        msg.wake_at_ms,
+        ag::doctor::now_ms(),
+        color,
+    );
     let mut out = String::new();
     out.push_str(&format!(
         "{} {} ({})\n",

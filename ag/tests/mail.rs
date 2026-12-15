@@ -494,6 +494,50 @@ async fn cancel_all_and_unsafe_task_id_guard() {
 }
 
 #[test]
+fn soon_only_has_a_timer_while_held_with_a_wake_time() {
+    let fixture = Fixture::new("");
+    let due = now_ms() + 60_000;
+    {
+        let mut fake = fixture.fake.lock().unwrap();
+        let tasks = &mut fake.mail_docs[0].1["tasks"];
+        for id in [
+            "task-crit-001",
+            "task-noise-002",
+            "task-expired-003",
+            "task-read-004",
+        ] {
+            tasks[id]["deliver"] = json!("soon");
+            if id != "task-crit-001" {
+                tasks[id]["wakeAt"] = json!(due);
+            }
+        }
+    }
+    let (code, board) = fixture.json(&["mail"]);
+    assert_eq!(code, 0);
+    let planner = &board["mailboxes"][0];
+    assert_eq!(planner["pending"], 2);
+    assert_eq!(planner["non_waking_pending"], 1);
+    assert_eq!(planner["waking_count"], 0);
+    for item in planner["items"].as_array().unwrap() {
+        assert_eq!(item["deliver"], "soon");
+        let scheduled = item["id"] == "task-noise-002";
+        assert_eq!(item["wakes"], scheduled);
+        if scheduled {
+            assert_eq!(item["wake_at_ms"], due);
+        } else {
+            assert!(item.get("wake_at_ms").is_none());
+        }
+    }
+    let (_, detail) = fixture.json(&["mail", "show", "planner", "task-noise"]);
+    assert_eq!(detail["wake_at_ms"], due);
+    let human = fixture.command().arg("mail").output().unwrap();
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(stdout.contains("soon · next turn (no timer)"));
+    assert!(stdout.contains("soon · wake at"));
+    assert!(fixture.fake.lock().unwrap().submits.is_empty());
+}
+
+#[test]
 fn cli_and_mcp_mail_commands_list_show_cancel_and_wake() {
     let fixture = Fixture::new("");
 

@@ -183,7 +183,7 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                             },
                             "7b31e804-2d1a-49c2": {
                                 "id": "7b31e804-2d1a-49c2", "n": 2, "messageId": "msg-p2", "contextId": "ctx-rel",
-                                "at": now - 9_600_000, "updatedAt": now - 9_600_000, "deliver": "next-turn",
+                                "at": now - 9_600_000, "updatedAt": now - 9_600_000, "deliver": "soon",
                                 "expiresAt": now + 14_400_000,
                                 "from": {"name": "reviewer on lyra", "url": "http://lyra:7463/a2a/chord-d4"},
                                 "referenceTaskIds": ["5d08c219-9a40-41e7"],
@@ -293,7 +293,7 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                         json!({"next": 5, "tasks": {
                             "f192d04e-3a7c-4b88": {
                                 "id": "f192d04e-3a7c-4b88", "n": 4, "messageId": "msg-r4", "contextId": "ctx-r",
-                                "at": now - 1_800_000, "updatedAt": now - 1_800_000, "deliver": "next-turn",
+                                "at": now - 5_000, "updatedAt": now - 5_000, "deliver": "soon", "wakeAt": now + 55_000,
                                 "from": {"name": "web-client on lyra", "session": "chord-d2"},
                                 "text": "Schema changed in /api/mail (added idle_pending): please review the client parser diff before tonight's cut."
                             },
@@ -324,7 +324,7 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                         json!({"next": 2, "tasks": {
                             "4c89b315-8d2f-4a17": {
                                 "id": "4c89b315-8d2f-4a17", "n": 1, "messageId": "msg-t1", "contextId": "ctx-t",
-                                "at": now - 18_000_000, "updatedAt": now - 18_000_000, "deliver": "next-turn",
+                                "at": now - 18_000_000, "updatedAt": now - 18_000_000, "deliver": "soon", "wakeAt": now - 17_940_000,
                                 "from": {"name": "ideas on juno"},
                                 "text": "TUI parity check requested: compact badge layout at 80 columns after adding the Mail view."
                             },
