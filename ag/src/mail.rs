@@ -1,6 +1,5 @@
 //! The fleet's pi-daemon A2A mailboxes (`pi-daemon.a2a`): which agents have
-//! unread mail held for their next turn, whether each message was waking
-//! (`deliver: "now"`) or non-waking (`deliver: "next-turn"`), and whether the
+//! unread mail held for their next turn, whether a wake is scheduled, and whether the
 //! agent is idle or working.
 //!
 //! Reads go over each node's `/chord`: `sessions.list` returns `mailPending`
@@ -78,9 +77,11 @@ pub struct MailItem {
     /// A held message past this time is never delivered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<u64>,
-    /// `now` (waking) or `next-turn` (held while idle, wakes nobody).
+    /// `now`, `soon` or `next-turn`. Only a held `soon` can have a scheduled wake.
     pub deliver: String,
-    /// True when `deliver == "now"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_at_ms: Option<u64>,
+    /// Immediate delivery or a held message with a scheduled wake.
     pub wakes: bool,
     /// `held`, `read`, `canceled`, or `expired`.
     pub state: String,
@@ -121,6 +122,8 @@ pub struct MailMessageDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<u64>,
     pub deliver: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_at_ms: Option<u64>,
     pub wakes: bool,
     pub state: String,
     /// Full untruncated message text (control and bidi characters cleaned).
@@ -155,7 +158,7 @@ pub struct Mailbox {
     pub total: usize,
     /// Kept tasks that had `deliver == "now"` (waking).
     pub waking_count: usize,
-    /// Currently held tasks that had `deliver == "next-turn"` (non-waking).
+    /// Held tasks that will not start a turn themselves, including untimed `soon`.
     pub non_waking_pending: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oldest_pending_at_ms: Option<u64>,
@@ -393,7 +396,9 @@ fn parse_tasks(doc: &Value, now_ms: u64) -> Vec<ParsedTask> {
         let deliver = match obj.get("deliver").and_then(Value::as_str) {
             Some("now") => "now",
             Some("next-turn") => "next-turn",
-            _ => "now",
+            Some("soon") => "soon",
+            None => "now",
+            _ => "unknown",
         };
         let ended = obj.get("ended").and_then(Value::as_str);
         let has_submission = obj.get("submission").is_some_and(|v| !v.is_null());
@@ -404,6 +409,9 @@ fn parse_tasks(doc: &Value, now_ms: u64) -> Vec<ParsedTask> {
             _ if expires_at_ms.is_some_and(|t| t <= now_ms) => "expired",
             _ => "held",
         };
+        // Unlike ListTasks, the raw Chord record can retain wakeAt after delivery.
+        let wake_at_ms =
+            number(obj.get("wakeAt")).filter(|&t| state == "held" && deliver == "soon" && t > 0);
         let from_obj = obj.get("from").and_then(Value::as_object);
         let clean_opt = |key: &str, max: usize| -> Option<String> {
             from_obj
@@ -443,7 +451,8 @@ fn parse_tasks(doc: &Value, now_ms: u64) -> Vec<ParsedTask> {
                 updated_at_ms,
                 expires_at_ms,
                 deliver: deliver.to_owned(),
-                wakes: deliver == "now",
+                wake_at_ms,
+                wakes: deliver == "now" || wake_at_ms.is_some(),
                 state: state.to_owned(),
                 text: shown,
                 more,
@@ -484,7 +493,7 @@ fn build_mailbox(host: &str, row: &Value, doc: &Value, now_ms: u64) -> Option<Ma
 
     for task in parsed {
         let item = task.item;
-        if item.wakes {
+        if item.deliver == "now" {
             waking_count += 1;
         }
         if item.at_ms > 0 {
@@ -955,6 +964,7 @@ impl MailFleet {
             updated_at_ms: item.updated_at_ms,
             expires_at_ms: item.expires_at_ms,
             deliver: item.deliver.clone(),
+            wake_at_ms: item.wake_at_ms,
             wakes: item.wakes,
             state: item.state.clone(),
             text: matched.full_text.clone(),
