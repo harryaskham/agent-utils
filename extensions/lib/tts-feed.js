@@ -36,12 +36,12 @@ export async function prepareTtsFeed(env = process.env) {
 
 // One append per request, independent of the ephemeral PCM queue. JSONL keeps
 // exact text, escaping embedded newlines/control characters. Not a playback ack.
-export async function appendTtsFeed({ text, kind, session, agent, host, cwd }, { env = process.env, now = Date.now } = {}) {
+export async function appendTtsFeed({ text, kind, session, agent, host, cwd, priority, threshold, filtered }, { env = process.env, now = Date.now } = {}) {
   if (!ttsFeedEnabled(env) || !String(text || "").trim()) return;
   const destination = await prepareTtsFeed(env);
   const record = Buffer.from(JSON.stringify({
     version: 1, id: randomUUID(), timestamp: new Date(now()).toISOString(),
-    kind, agent: agent || session, session, host: host || hostname(), pid: process.pid, cwd, text: String(text),
+    kind, agent: agent || session, session, host: host || hostname(), pid: process.pid, cwd, text: String(text), priority, threshold, filtered,
   }) + "\n");
   const file = await open(destination, "a", 0o600);
   try {

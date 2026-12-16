@@ -218,7 +218,7 @@ const voiceLabel=voice=>{
   return(m?m[1]:name).replace(/(MultilingualNeural|Neural|Multilingual)$/,'')||voice;
 };
 /** What agent-utils does where nothing is set, under the fleet's defaults (this machine's Pi settings). */
-const BUILTIN={tts:{choices:true,rewrite:'off'},narrate:{phases:'before',reasoning_summaries:true}};
+const BUILTIN={tts:{choices:true,rewrite:'off',priority:'p3'},narrate:{phases:'before',reasoning_summaries:true}};
 const speechDefault=(group,key)=>data?.speech_defaults?.[group]?.[key]??BUILTIN[group][key];
 /** What is a session's own, in a few words. Its saved settings carry its node's defaults: what equals the fleet's is not said. */
 function speechSummary(sp){
@@ -236,6 +236,8 @@ function speechSummary(sp){
   const out=part('tts'),nar=part('narrate'),choices=own('tts','choices'),summaries=own('narrate','reasoning_summaries'),rewrite=own('tts','rewrite');
   if(choices!==undefined)out.push('choices '+(choices?'on':'off'));
   if(rewrite)out.push('rewrite '+rewrite);
+  const priority=own('tts','priority');
+  if(priority)out.push('priority '+priority.toUpperCase());
   if(summaries!==undefined)nar.push(summaries?'summaries':'no summaries');
   if(nar.length)out.push('narrate '+nar.join(' '));
   return out;
@@ -348,6 +350,13 @@ function speechOpen(){
       two(speechInput('tts','speed','Speed','speed','1'),speechInput('tts','style','Style','name','auto','sb-styles')),
       two(speechInput('tts','prefix','Prefix','affix','Said before'),speechInput('tts','suffix','Suffix','affix','Said after')),
       speechSeg('tts','choices','Questions',[['Spoken',true],['Silent',false]]),
+      speechSeg('tts','priority','Priority threshold',[
+        ['P0','p0','Urgent alerts and direct requests only'],
+        ['P1','p1','Also news, results and ordinary questions'],
+        ['P2','p2','Also routine progress updates'],
+        ['P3 · All','p3','All messages, including no change'],
+        ['Default','default','Follow settings'],
+      ]),
       // Each line through a profile's pipe before it is spoken (/tts and /narrate): Pi's settings name them.
       speechSeg('tts','rewrite','Rewrite',(data.rewrite_profiles?.length?data.rewrite_profiles:[{name:'off'},{name:'tts-friendly'}]).map(p=>[p.name,p.name,p.description||''])),
     ]),

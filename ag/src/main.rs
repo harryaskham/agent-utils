@@ -443,6 +443,9 @@ enum SwitchboardCommand {
         /// spoken (off, tts-friendly, or one Pi's settings name; default: settings').
         #[arg(long)]
         rewrite: Option<String>,
+        /// Speak through this priority (p0 urgent, p1 news, p2 progress, p3 all). Not a sink.
+        #[arg(long)]
+        priority: Option<String>,
         /// /narrate: before each tool batch, after it, or both.
         #[arg(long, value_parser = ["before", "after", "both"])]
         narrate_phases: Option<String>,
@@ -2801,6 +2804,7 @@ fn execute(cli: Cli) -> Result<u8> {
                     suffix,
                     choices,
                     rewrite,
+                    priority,
                     narrate_phases,
                     narrate_speed,
                     narrate_style,
@@ -2818,6 +2822,7 @@ fn execute(cli: Cli) -> Result<u8> {
                         suffix,
                         choices: choices.map(|c| c == "on"),
                         rewrite,
+                        priority,
                     },
                     narrate: NarrateSpeech {
                         phases: narrate_phases,

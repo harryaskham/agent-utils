@@ -115,6 +115,51 @@ const toolCall = (id, name, args = {}) => ({ type: "toolCall", id, name, argumen
 const toolStart = (toolCallId, toolName, args = {}) => ({ type: "tool_execution_start", toolCallId, toolName, args });
 const toolEnd = (toolCallId, toolName, isError = false) => ({ type: "tool_execution_end", toolCallId, toolName, entry: { id: `r-${toolCallId}`, kind: "tool_result", model: [{ role: "toolResult", toolCallId, toolName, isError, content: [text("ok")] }] } });
 
+test("priority: durable per-session gate runs before speech, retains filtered feed rows and leaves sinks alone", async () => {
+  const store = durableStore(), env = baseEnv(), states = [];
+  const make = () => fakeHost({
+    env, store, persistedSettings: { tts: { priority: { threshold: "p3" } } },
+    modelRegistry: {
+      getModelOfType: (type, provider, id) => ({ type, provider, id }),
+      classify(model, { state }) {
+        states.push({ model, state });
+        return { stopReason: "stop", answers: { priority: { choice: state.current_message === "Shipped." ? "p1" : "p2" } } };
+      },
+    },
+  });
+  let h = make();
+  await h.command("a", "/tts off");
+  await h.command("a", "/tts priority p1");
+  await h.command("a", "/tts status");
+  assert.match(h.notifications.at(-1).text, /tts:off.*priority:p1/);
+  await h.command("a", "/tts p0");
+  await h.audio.dispose();
+  h = make();
+  await h.command("a", "/tts status");
+  assert.match(h.notifications.at(-1).text, /priority:p1 \(session\)/);
+  assert.equal((await store.forSession("a").get(DURABLE_AUDIO_SETTINGS_KEY)).tts.speech.sink, "vsink_agent_tts_p0");
+  await h.emit("a", { type: "message_end", entry: { model: [{ role: "user", content: [text("Any news?")] }] } });
+  await h.emit("a", assistantEnd([text("Checking.")]));
+  assert.deepEqual(h.spoken, []);
+  assert.equal(states[0].model.id, "microsoft-decision-1");
+  assert.deepEqual(states[0].state.recent, [{ role: "user", text: "Any news?" }]);
+  await h.emit("a", assistantEnd([text("Shipped.")]));
+  await h.command("b", "/tts on");
+  await h.emit("b", assistantEnd([text("Checking.")]));
+  assert.deepEqual(states.at(-1).state.recent, []);
+  await h.command("a", "/narrate on");
+  await h.emit("a", assistantEnd([text("Checking."), toolCall("t", "read")]));
+  assert.deepEqual(h.spoken.map(r => r.text), ["Shipped.", "Checking."]);
+  const rows = readFileSync(env.PI_TTS_FEED_PATH, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(rows.map(r => [r.kind, r.priority, r.threshold, r.filtered]), [
+    ["tts", "p2", "p1", true], ["tts", "p1", "p1", false], ["tts", "p2", "p3", false], ["narrate", "p2", "p1", true],
+  ]);
+  assert.equal(rows[0].text, "Checking.");
+  await h.command("a", "/tts priority=default");
+  assert.match(h.notifications.at(-1).text, /priority:p3 \(settings/);
+  await h.audio.dispose();
+});
+
 test("/tts on then a message_end speaks the final answer exactly once", async () => {
   const host = fakeHost();
   await host.command("s1", "/tts on");

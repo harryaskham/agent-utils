@@ -78,6 +78,36 @@ pub struct SpeechRecord {
     pub extra: std::collections::BTreeMap<String, Value>,
 }
 
+/// Optional speech admission metadata. Older nodes forward it in SpeechRecord.extra.
+#[derive(Clone, Debug, Serialize)]
+pub struct SpeechPriority {
+    pub priority: String,
+    pub threshold: String,
+    pub filtered: bool,
+}
+
+impl SpeechRecord {
+    pub fn priority(&self) -> Option<SpeechPriority> {
+        let level = |key: &str| {
+            self.extra
+                .get(key)?
+                .as_str()
+                .filter(|p| matches!(*p, "p0" | "p1" | "p2" | "p3"))
+        };
+        let priority = level("priority").or_else(|| {
+            self.extra
+                .get("priority")?
+                .as_str()
+                .filter(|p| *p == "unknown")
+        })?;
+        Some(SpeechPriority {
+            priority: priority.into(),
+            threshold: level("threshold")?.into(),
+            filtered: self.extra.get("filtered")?.as_bool()?,
+        })
+    }
+}
+
 /// One registered image or audio sidecar. Audio sidecars may add optional
 /// `title`, `description`, `durationMs`, `sampleRate` and `channels`, retained
 /// in `extra`.

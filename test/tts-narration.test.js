@@ -352,6 +352,36 @@ test("persisted enabled modes are active immediately at extension startup", asyn
   ]);
 });
 
+test("TUI /tts priority filters before speech, logs the original line and keeps session commands separate from sinks", async () => {
+  const spoken = [], seen = [];
+  const h = harness({ speech: {
+    getConfig: () => ({ provider: "azure", backend: "pulse" }),
+    apply() {}, interrupt() {}, dispose() {}, async speak(value) { spoken.push(value); },
+  } });
+  h.ctx.modelRegistry.findOfType = () => ({});
+  h.ctx.modelRegistry.classify = (model, { state }) => {
+    seen.push(state);
+    return { stopReason: "stop", answers: { priority: { choice: "p2" } } };
+  };
+  const run = args => h.commands.get("tts").handler(args, h.ctx);
+  await run("priority p1");
+  await run("on");
+  const message = (role, value) => h.emit("message_end", { message: { role, content: [{ type: "text", text: value }] } });
+  message("user", "Any news?");
+  message("assistant", "Running tests.");
+  await waitFor(() => h.feed.length === 1);
+  assert.equal(h.feed[0].filtered, true);
+  assert.equal(h.feed[0].text, "Running tests.");
+  assert.deepEqual(spoken, []);
+  assert.equal(seen[0].recent[0].text, "Any news?");
+  await run("priority=p2");
+  message("assistant", "Checking logs.");
+  await waitFor(() => h.feed.length === 2);
+  assert.deepEqual(spoken, ["Checking logs."]);
+  await run("priority default");
+  assert.match(h.notifications.at(-1).message, /priority:p3 \(settings/);
+});
+
 test("/tts speaks every plain assistant message verbatim without a speak tool call", async () => {
   const spoken = [];
   const speech = {

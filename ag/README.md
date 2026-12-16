@@ -333,6 +333,7 @@ ag switchboard send -a harbour call hangup
 ag switchboard set -a harbour --voice en-GB-SoniaNeural --speed 1.2 --style auto
 ag switchboard set -a 3 -a 4 --prefix 'Build agent: ' --choices off
 ag switchboard set -a harbour --rewrite summary
+ag switchboard set -a harbour --priority p1
 ag switchboard set -a harbour --narrate-phases both --narrate-speed 2 --reasoning-summaries off
 ```
 
@@ -341,6 +342,7 @@ ag switchboard set -a harbour --narrate-phases both --narrate-speed 2 --reasonin
 | `--voice NAME` | The voice (`none`: the provider's own). | `/tts voice=NAME` |
 | `--speed N`, `--style NAME` | Speed (0.25 to 4) and speaking style: a style's name, `auto` (a classifier picks each line's) or `none`. | `/tts speed=N style=NAME` |
 | `--prefix TEXT`, `--suffix TEXT` | What is said before and after each message (`""` for none). | `/tts prefix='TEXT'` |
+| `--priority p0…p3` | Speak through this tier: P0 urgent/direct requests, P1 also news/questions, P2 also progress, P3 all. `default` follows settings; independent of sink. | `/tts priority=p1` |
 | `--rewrite NAME` | The rewrite profile each `/tts` and `/narrate` line goes through before it is spoken: `off`, `tts-friendly` or one Pi's `agentUtils.tts.rewrite.profiles` names (`default`: settings'). | `/tts rewrite=NAME` |
 | `--choices on\|off` | Whether the agent's questions are spoken. | `/tts choices=on` |
 | `--narrate-phases before\|after\|both` | When narration speaks of a tool batch. | `/narrate phases=both` |
@@ -617,7 +619,7 @@ Agent Utils writes to:
 
 `PI_AGENT_UTILS_STATE_DIR` overrides the common producer root. `PI_TTS_FEED_PATH`, `PI_SHARED_IMAGES_DIR` and `PI_SHARED_AUDIO_DIR` override individual producer destinations. Configure matching `paths` in `ag` if the sources are customized; artifact reads never rewrite another node's producer configuration, and mute commands change only the runtime policy file.
 
-The speech feed records requests, not playback success. New-format entries include identity, timestamp, host, cwd, kind and full text; legacy entries remain readable. On first write to a missing durable feed, the old queue-adjacent `speech.jsonl` is atomically copied once, without deleting the original. Reload old Pi sessions so they stop appending to the old cache location. Late writes by still-old processes are not silently merged. Archives and feeds are intentionally retained indefinitely; queue cleanup, session teardown and preview clearing do not delete them. Protect/back up this private project data accordingly.
+The speech feed records requests, not playback success. When [priority filtering](../docs/tts-narration.md#priority-filtering) is configured, even filtered text is retained: `P2 · filtered at P1` means a routine update was not sent for synthesis. Look for `priority`, `threshold` and `filtered` in JSON; search for `filtered` in the TTS tab. New-format entries include identity, timestamp, host, cwd, kind and full text; legacy entries remain readable. On first write to a missing durable feed, the old queue-adjacent `speech.jsonl` is atomically copied once, without deleting the original. Reload old Pi sessions so they stop appending to the old cache location. Late writes by still-old processes are not silently merged. Archives and feeds are intentionally retained indefinitely; queue cleanup, session teardown and preview clearing do not delete them. Protect/back up this private project data accordingly.
 
 Producers can opt out with `PI_TTS_FEED_ENABLED=0`, `PI_SHARED_IMAGES_ENABLED=0` and `PI_SHARED_AUDIO_ENABLED=0`. `PI_INCOGNITO=1` always suppresses all three, bypasses the shared speech queue and disables automatic Cacophony/AHP publishing. It does not delete old archives or sandbox explicitly configured model/audio/profile endpoints.
 

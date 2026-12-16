@@ -177,6 +177,15 @@ restart. Its solo sink is removed when the worker lets the session go.
 Both pi-daemon's event shape (`message_end.entry.model`) and the coding agent's
 (`message_end.message`) are understood.
 
+## Priority threshold
+
+`/tts priority p1` sets this session's threshold across assistant speech
+and narration. `/tts priority default` follows settings again. Only an explicit
+choice is stored in `tts.priority`. The worker uses the session's classifier
+registry; filtered lines still appear in the feed without starting synthesis.
+See [priority filtering](tts-narration.md#priority-filtering) for the rubric,
+context bounds and failure policy.
+
 ## The speech feed
 
 Every line the module speaks (`tts`, `narrate` and `choices`) is also appended to

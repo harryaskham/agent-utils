@@ -553,11 +553,14 @@ fn speech_settings_change_how_agents_sound_and_not_whether_they_speak() {
         "Build agent: ",
         "--choices",
         "off",
+        "--priority",
+        "P1",
         "--narrate-phases",
         "both",
     ]);
     assert_eq!(code, 0, "{sent}");
-    let tts = "/tts voice=en-GB-SoniaNeural speed=1.2 prefix='Build agent: ' choices=off";
+    let tts =
+        "/tts voice=en-GB-SoniaNeural speed=1.2 prefix='Build agent: ' choices=off priority=p1";
     assert_eq!(
         pair(&fixture.submits()),
         [
@@ -579,7 +582,7 @@ fn speech_settings_change_how_agents_sound_and_not_whether_they_speak() {
     let one = agent(&listed["data"], "alpha one");
     assert_eq!(
         one["speech"],
-        json!({"tts": {"voice": "en-GB-SoniaNeural", "speed": 1.2, "prefix": "Build agent: ", "choices": false},
+        json!({"tts": {"voice": "en-GB-SoniaNeural", "speed": 1.2, "prefix": "Build agent: ", "choices": false, "priority":"p1"},
                "narrate": {"phases": "both"}})
     );
     assert_eq!(
@@ -605,7 +608,7 @@ fn speech_settings_change_how_agents_sound_and_not_whether_they_speak() {
     let out = fixture.command().args(["switchboard"]).output().unwrap();
     let printed = String::from_utf8_lossy(&out.stdout);
     assert!(
-        printed.contains("Sonia · 1.2× · prefix · choices off · narrate both"),
+        printed.contains("Sonia · 1.2× · prefix · choices off · priority P1 · narrate both"),
         "{printed}"
     );
 

@@ -55,7 +55,19 @@ impl SpeechOutput {
             "{} {} {} {}\n{}\n\n",
             self.styled(TIMESTAMP, &record.timestamp),
             self.styled(HOST, &format!("[{host}]")),
-            self.styled(kind_style, &format!("[{}]", record.kind)),
+            self.styled(
+                kind_style,
+                &match record.priority() {
+                    Some(p) => format!(
+                        "[{}] [{} · {} at {}]",
+                        record.kind,
+                        p.priority.to_ascii_uppercase(),
+                        if p.filtered { "filtered" } else { "passed" },
+                        p.threshold.to_ascii_uppercase()
+                    ),
+                    None => format!("[{}]", record.kind),
+                }
+            ),
             self.styled(AGENT, agent),
             message_line(&record.text),
         )
@@ -119,6 +131,19 @@ mod tests {
             ),
             "2026-10-07T08:09:09.894Z [ms-dev-2] [narrate] android-improvements\nFirst paragraph. Second paragraph.\n\n"
         );
+    }
+
+    #[test]
+    fn priority_and_filter_are_shown_without_hiding_the_text() {
+        let mut line = record("Checking logs.");
+        line.extra.extend([
+            ("priority".into(), json!("p2")),
+            ("threshold".into(), json!("p1")),
+            ("filtered".into(), json!(true)),
+        ]);
+        let out = SpeechOutput { color: false }.entry("node", &line);
+        assert!(out.contains("[P2 · filtered at P1]"));
+        assert!(out.contains("Checking logs."));
     }
 
     #[test]
