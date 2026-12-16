@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createSpeechPriority } from "../extensions/lib/tts-priority.js";
+
+const answer = choice => ({ stopReason: "stop", answers: { priority: { choice } } });
+const levels = ["p0", "p1", "p2", "p3"];
+function harness(classify, settings = {}) {
+  const registry = { findOfType: (...args) => args, classify };
+  const gate = createSpeechPriority({ settings, getRegistry: () => registry });
+  const feed = [], spoken = [];
+  const submit = (text, kind = "tts") => gate.submit(kind, text, row => feed.push({ text, ...row }), () => spoken.push(text));
+  return { gate, submit, feed, spoken };
+}
+
+test("priority: inclusive thresholds, session overrides, settings examples and invalid values", async () => {
+  const seen = [];
+  const { gate, feed, spoken, submit } = harness((model, input) => {
+    seen.push({ model, input });
+    return answer(input.state.current_message);
+  }, { model: "typesafe/jev-latest", threshold: "p2", examples: { p0: ["Pick up the phone."] } });
+  assert.match(gate.list(), /P0: .*Pick up the phone/);
+  for (const [i, limit] of levels.entries()) {
+    assert.equal(gate.choose(limit.toUpperCase()), limit);
+    for (const line of levels) await submit(line);
+    assert.deepEqual(spoken.splice(0), levels.slice(0, i + 1));
+    assert.deepEqual(feed.splice(0), levels.map((priority, n) => ({ text: priority, priority, threshold: limit, filtered: n > i })));
+  }
+  assert.deepEqual(seen[0].model, ["classifier", "typesafe", "jev-latest"]);
+  assert.match(seen[0].input.questions.priority.criteria.p0, /Pick up the phone/);
+  assert.throws(() => gate.choose("p4"), /Usage/);
+  assert.equal(gate.choose("default"), undefined);
+  assert.match(gate.describe(), /priority:p2 \(settings/);
+});
+
+test("priority: P3 never waits for its classification; stricter thresholds gate playback and preserve order", async () => {
+  const requests = [];
+  const { gate, spoken, feed, submit } = harness((model, input, { signal }) => new Promise(resolve => requests.push({ resolve, signal })));
+  const first = submit("first");
+  assert.deepEqual(spoken, ["first"]);
+  assert.deepEqual(feed, []);
+  gate.choose("p1");
+  const second = submit("progress", "narrate");
+  const third = submit("release");
+  requests[2].resolve(answer("p1"));
+  requests[1].resolve(answer("p2"));
+  requests[0].resolve(answer("p3"));
+  await Promise.all([first, second, third]);
+  assert.deepEqual(spoken, ["first", "release"]);
+  assert.deepEqual(feed.map(r => r.text), ["first", "progress", "release"]);
+  const late = submit("never play");
+  gate.cancel("tts");
+  await late;
+  assert.ok(requests[3].signal.aborted);
+  assert.deepEqual(spoken, ["first", "release"]);
+});
+
+test("priority: no classifier, invalid answer, error and timeout pass without pretending to know the tier", async () => {
+  for (const classify of [undefined, () => answer("bad"), () => { throw Error("offline"); }, () => new Promise(() => {})]) {
+    const { submit, feed, spoken } = harness(classify, { threshold: "p0", timeoutMs: 100 });
+    await submit("alert");
+    assert.deepEqual(spoken, ["alert"]);
+    assert.deepEqual(feed, [{ text: "alert", priority: "unknown", threshold: "p0", filtered: false }]);
+  }
+});
+
+test("priority: bounded text-only context, no history after a session change", async () => {
+  const states = [];
+  const { submit, gate } = harness((model, { state }) => { states.push(state); return answer("p2"); });
+  gate.observeUser({ role: "user", content: [{ type: "image", data: "private" }, { type: "text", text: "Watch the build" }] });
+  gate.observeUser({ role: "toolResult", content: "private" });
+  await submit("Checking");
+  assert.deepEqual(states[0].recent, [{ role: "user", text: "Watch the build" }]);
+  for (let i = 0; i < 6; i++) await submit("x".repeat(5000) + "urgent");
+  const final = states.at(-1);
+  assert.equal(final.recent.length, 4);
+  assert.ok(final.recent.every(r => r.text.length <= 400));
+  assert.ok(final.current_message.length <= 4001 && final.current_message.endsWith("urgent"));
+  gate.conversation("fork");
+  await submit("child");
+  assert.deepEqual(states.at(-1).recent, []);
+  gate.reset();
+  await submit("new session");
+  assert.deepEqual(states.at(-1).recent, []);
+});

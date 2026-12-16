@@ -39,6 +39,7 @@ import { fallbackSessionLabel, speechPrefix } from "./lib/tts-prefix.js";
 import { DEFAULT_TTS_EMBEDDING, DEFAULT_TTS_VOICE, isAzureSpeechProvider, usesDaemonPlayback } from "./lib/tts.js";
 import { speechCredentialStatus } from "./lib/tts-provider-config.js";
 import { bindSpeechOutputRouting, speechRoutingStatus } from "./lib/speech-output-routing.js";
+import { createSpeechPriority } from "./lib/tts-priority.js";
 import { appendTtsFeed } from "./lib/tts-feed.js";
 import { ttsFeedEnabled } from "./lib/privacy.js";
 import { artifactIdentity } from "./lib/artifact-state.js";
@@ -55,7 +56,7 @@ function source(value, envKey, env) {
   return env[envKey] ? "env" : "missing";
 }
 
-function ttsStatus(enabled, speech, env, enabledSource = "runtime", { prefix = "", suffix = "", styleAuto, rewriter } = {}) {
+function formatTtsStatus(enabled, speech, env, enabledSource = "runtime", { prefix = "", suffix = "", styleAuto, rewriter } = {}) {
   const config = speech.getConfig();
   const optional = (value) => value == null || value === "" ? "none" : String(value);
   return [
@@ -121,6 +122,7 @@ export function createTtsNarrationExtension({
       if (!fallbackNames.has(cwd)) fallbackNames.set(cwd, fallbackSessionLabel(cwd));
       return fallbackNames.get(cwd);
     };
+    const priority = createSpeechPriority({ settings: persistedTts.priority, getRegistry: () => styleRegistry });
     const rewriter = createSpeechRewriter({
       settings: resolveRewriteSettings(persistedTts.rewrite, env),
       env,
@@ -202,6 +204,7 @@ export function createTtsNarrationExtension({
       try { saved = durable.restore(ctx) || {}; } catch {}
 
       const tts = saved.tts || {};
+      priority.reset(tts.priority);
       if (tts.speech && typeof tts.speech === "object") {
         // Preserve legacy session intent; an explicitly named audio connection
         // takes precedence at request admission without rewriting history.
@@ -266,32 +269,40 @@ export function createTtsNarrationExtension({
       try { ctx?.ui?.notify?.(`${kind}: ${error?.message || String(error)}`, "warning"); } catch {}
     };
 
+    const ttsStatus = (...args) => `${formatTtsStatus(...args)} · ${priority.describe()}`;
     const feedWrites = new Set();
     /** A line, its prefix and suffix (`affix`) said around it once it is rewritten. */
     const speakBestEffort = (text, ctx, kind = "tts", overrides = {}, affix = { prefix: "", suffix: "" }) => {
       if (ctx?.modelRegistry) styleRegistry = ctx.modelRegistry;
       if (ctx) styleCtx = ctx;
-      if (ttsFeedEnabled(env)) {
+      const speechKind = kind === "tts" ? "tts" : "narrate";
+      const record = metadata => {
+        if (!ttsFeedEnabled(env)) return;
         const identity = artifactIdentity(pi, ctx, env);
-        const pending = Promise.resolve().then(() => appendFeed({ ...identity, text: `${affix.prefix}${text}${affix.suffix}`, kind: kind === "tts" ? "tts" : "narrate" }, { env }))
+        const pending = Promise.resolve().then(() => appendFeed({ ...identity, text: `${affix.prefix}${text}${affix.suffix}`, kind: speechKind, ...metadata }, { env }))
           .catch((error) => warnOnce("tts feed", error, ctx))
           .finally(() => feedWrites.delete(pending));
         feedWrites.add(pending);
+      };
+      const decision = priority.submit(speechKind, text, record, () => {
+        // Publish speaking state on the shared extension bus so presentation
+        // extensions (Pi graphics editor glow) can react to agent speech.
+        const emitSpeech = (state) => { try { pi.events?.emit?.("agent-utils:speech", { state, kind: speechKind, chars: String(text || "").length, at: Date.now() }); } catch {} };
+        emitSpeech("start");
+        // Narration on its own sink; local /stt or /ptt's output (sink=, pan=) over every kind.
+        const own = speechKind === "narrate" && narrationSink() ? { device: narrationSink() } : {};
+        // `/tts:mac-utils`: the session's name (or a short id) in the mixer.
+        let label = "";
+        try { label = sessionLabel({ name: pi.getSessionName?.(), sessionId: ctx?.sessionManager?.getSessionId?.() }); } catch {}
+        void speechController.speak(text, { ...own, ...overrides, ...callSpeechOverrides(localVoiceOutput()), affix, speechKind, streamName: speechStreamName(speechKind, label) })
+          .then(result => { for (const warning of result?.warnings || []) warnOnce("tts daemon", new Error(warning), ctx); })
+          .catch((error) => warnOnce(kind, error, ctx))
+          .finally(() => emitSpeech("end"));
+      });
+      if (decision) {
+        feedWrites.add(decision);
+        void decision.catch(error => warnOnce("priority", error, ctx)).finally(() => feedWrites.delete(decision));
       }
-      const speechKind = kind === "tts" ? "tts" : "narrate";
-      // Publish speaking state on the shared extension bus so presentation
-      // extensions (Pi graphics editor glow) can react to agent speech.
-      const emitSpeech = (state) => { try { pi.events?.emit?.("agent-utils:speech", { state, kind: speechKind, chars: String(text || "").length, at: Date.now() }); } catch {} };
-      emitSpeech("start");
-      // Narration on its own sink; local /stt or /ptt's output (sink=, pan=) over every kind.
-      const own = speechKind === "narrate" && narrationSink() ? { device: narrationSink() } : {};
-      // `/tts:mac-utils`: the session's name (or a short id) in the mixer.
-      let label = "";
-      try { label = sessionLabel({ name: pi.getSessionName?.(), sessionId: ctx?.sessionManager?.getSessionId?.() }); } catch {}
-      void speechController.speak(text, { ...own, ...overrides, ...callSpeechOverrides(localVoiceOutput()), affix, speechKind, streamName: speechStreamName(speechKind, label) })
-        .then(result => { for (const warning of result?.warnings || []) warnOnce("tts daemon", new Error(warning), ctx); })
-        .catch((error) => warnOnce(kind, error, ctx))
-        .finally(() => emitSpeech("end"));
     };
 
     const supersedeNarrationWork = ({ clearBatches = false } = {}) => {
@@ -372,6 +383,7 @@ export function createTtsNarrationExtension({
 
     pi.on("message_end", (event, ctx) => {
       const message = event?.message;
+      priority.observeUser(message);
       const calls = assistantToolCalls(message);
       const text = assistantPlainText(message);
       const reasoningSummary = narrationReasoningSummaries ? normalizeNarrationText(assistantReasoningSummary(message), "before") : "";
@@ -415,7 +427,7 @@ export function createTtsNarrationExtension({
     });
 
     pi.registerCommand("tts", {
-      description: "Speak assistant messages. /tts [on|off|status|styles|rewrite [NAME]|preview TEXT|key=value]; rewrite=NAME picks this session's rewrite profile (a shell pipe from settings that rewrites each line before it is spoken: tts-friendly, summary, …; default: settings'); /tts p0 … p3 plays on vsink_agent_tts_p0 … p3 (sink=); style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); /tts focus [on|off|status] toggles shared local Pulse focus routing; /tts solo [on|off|status] uses a session sink and cleans up only sinks it created. Daemon playback queues by default; focus/solo exclude daemon-owned output.",
+      description: "Speak assistant messages. /tts [on|off|status|styles|priority [p0…p3|default]|rewrite [NAME]|preview TEXT|key=value]; rewrite=NAME picks this session's rewrite profile (a shell pipe from settings that rewrites each line before it is spoken: tts-friendly, summary, …; default: settings'); /tts p0 … p3 plays on vsink_agent_tts_p0 … p3 (sink=); style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); /tts focus [on|off|status] toggles shared local Pulse focus routing; /tts solo [on|off|status] uses a session sink and cleans up only sinks it created. Daemon playback queues by default; focus/solo exclude daemon-owned output.",
       handler: async (args, ctx) => {
         const raw = String(args || "").trim();
         const simple = raw.toLowerCase();
@@ -450,6 +462,7 @@ export function createTtsNarrationExtension({
           ttsEnabled = false;
           ttsEnabledSource = "runtime";
           rememberTts({ enabled: false });
+          priority.cancel("tts");
           await speechController.interrupt({ kind: "tts" });
           ctx.ui.notify(`tts:off · enabled-source:runtime (startup setting unchanged)${usesDaemonPlayback(speechController.getConfig()) ? " · scoped cancellation requested (older daemons may continue)" : ""}`, "info");
           return;
@@ -470,6 +483,14 @@ export function createTtsNarrationExtension({
           ctx.ui.notify(previewText(rewriter, sample, await rewriter.rewrite(sample)), "info");
           return;
         }
+        if (/^priority(?:\s|$)/i.test(raw)) {
+          try {
+            if (simple === "priority") return ctx.ui.notify(priority.list(), "info");
+            rememberTts({ priority: priority.choose(simple.replace(/^priority\s+/, "")) ?? null });
+            ctx.ui.notify(priority.describe(), "info");
+          } catch (error) { ctx.ui.notify(error.message, "warning"); }
+          return;
+        }
         if (/^rewrite(?:\s|$)/i.test(raw)) {
           // /tts rewrite: the profiles; /tts rewrite NAME: this session's own (default: settings').
           // Whether the session speaks stays as it was.
@@ -486,7 +507,8 @@ export function createTtsNarrationExtension({
           const shorthand = speechSinkShorthand(simple);
           const parsed = shorthand !== undefined ? { positionals: [], values: { sink: shorthand } } : parseEnvStyleArgs(raw);
           if (parsed.positionals.length) throw new Error(`/tts: unexpected argument '${parsed.positionals[0]}'`);
-          const { prefix, suffix, rewrite, prefix_with_session_name, prefixwithsessionname, ...speechValues } = parsed.values;
+          const { prefix, suffix, rewrite, priority: limit, prefix_with_session_name, prefixwithsessionname, ...speechValues } = parsed.values;
+          if (limit !== undefined) rememberTts({ priority: priority.choose(limit) ?? null });
           if (rewrite !== undefined) {
             rewriter.choose(rewrite);
             rememberTts({ rewrite: rewriter.own() ?? null });
@@ -624,6 +646,7 @@ export function createTtsNarrationExtension({
         }
         if (!narrateEnabled && simple !== "status") {
           stopNarrationWork();
+          priority.cancel("narrate");
           await speechController.interrupt({ kind: "narrate" });
         }
         ctx.ui.notify(`narrate:${narrateEnabled ? "on" : "off"} · enabled-source:${narrateEnabledSource} · model:${narrationModel} · model-source:${narrationModelSource} · speed:${narrationSpeed ?? "tts"} · speed-source:${narrationSpeedSource} · style:${isAutoStyle(narrationStyle) ? styleAuto.describe() : narrationStyle ?? "tts"} · style-source:${narrationStyleSource} · styledegree:${narrationStyleDegree ?? "tts"} · styledegree-source:${narrationStyleDegreeSource} · text:${narrationTextEnabled ? "on" : "off"} · text-source:${narrationTextEnabledSource} · reasoning-summaries:${narrationReasoningSummaries ? "prefer" : "off"} · reasoning-source:${narrationReasoningSummariesSource} · prefix:${narrationPrefix ? "set" : "none"} · suffix:${narrationSuffix ? "set" : "none"} · sink:${narrationSink() ?? "as /tts"}${narrationSinkSetting === undefined && narrationSink() ? " (settings)" : ""} · context:${narrationTextEnabled ? "custom nextTurn/no-trigger" : "speech-only"} · speech:/tts settings`, "info");
@@ -639,6 +662,7 @@ export function createTtsNarrationExtension({
       ttsEnabled = false;
       narrateEnabled = false;
       stopNarrationWork();
+      priority.cancel();
       await speechController.dispose();
       audioBinding.release();
       await outputBinding.release();

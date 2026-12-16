@@ -157,6 +157,9 @@ pub struct TtsSpeech {
     /// `tts-friendly`, `summary`, …); `default` returns to settings'.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rewrite: Option<String>,
+    /// Speak an update if its priority is at least this high (p0 highest).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
 }
 
 /// A rewrite profile Pi's settings name (`agentUtils.tts.rewrite.profiles`).
@@ -217,6 +220,7 @@ impl Speech {
     pub fn with_builtins(mut self) -> Self {
         self.tts.choices.get_or_insert(true);
         self.tts.rewrite.get_or_insert_with(|| "off".into());
+        self.tts.priority.get_or_insert_with(|| "p3".into());
         self.narrate.phases.get_or_insert_with(|| "before".into());
         self.narrate.reasoning_summaries.get_or_insert(true);
         self
@@ -246,6 +250,9 @@ impl Speech {
         ));
         out.extend(own(&tts.choices, &d.choices).map(|on| format!("choices {}", on_off(*on))));
         out.extend(own(&tts.rewrite, &d.rewrite).map(|name| format!("rewrite {name}")));
+        out.extend(
+            own(&tts.priority, &d.priority).map(|p| format!("priority {}", p.to_ascii_uppercase())),
+        );
         let (narrate, d) = (&self.narrate, &defaults.narrate);
         let mut said: Vec<String> = vec![];
         said.extend(own(&narrate.phases, &d.phases).cloned());
@@ -416,6 +423,11 @@ fn text_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
     at.as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
+fn priority_level(value: &str) -> Option<String> {
+    let value = value.to_ascii_lowercase();
+    matches!(value.as_str(), "p0" | "p1" | "p2" | "p3").then_some(value)
+}
+
 /// A rewrite profile's name, as agent-utils takes it.
 fn rewrite_named(name: &str) -> bool {
     let mut chars = name.chars();
@@ -569,6 +581,7 @@ impl Defaults {
                 prefix: said("tts", "prefix"),
                 suffix: said("tts", "suffix"),
                 choices: flag("choice", "speechEnabled"),
+                priority: text_at(au, &["tts", "priority", "threshold"]).and_then(priority_level),
                 rewrite: text_at(au, &["tts", "rewrite", "profile"])
                     .filter(|name| rewrite_named(name))
                     .map(str::to_owned),
@@ -740,6 +753,9 @@ pub fn saved_speech(module_state: &Value) -> Option<Saved> {
                 prefix: affix(tts.get("prefix")),
                 suffix: affix(tts.get("suffix")),
                 choices: flag(tts, "choices"),
+                priority: name(tts.get("priority"))
+                    .as_deref()
+                    .and_then(priority_level),
                 rewrite: name(tts.get("rewrite")).filter(|n| rewrite_named(n)),
             },
             narrate: NarrateSpeech {
@@ -1855,6 +1871,16 @@ pub fn tts_args(set: &TtsSpeech) -> Result<Option<String>> {
     if let Some(choices) = set.choices {
         args.push(format!("choices={}", on_off(choices)));
     }
+    if let Some(value) = &set.priority {
+        let priority = if value.eq_ignore_ascii_case("default") {
+            "default".to_owned()
+        } else {
+            priority_level(value).ok_or_else(|| {
+                Error::Invalid("/tts priority must be p0, p1, p2, p3 or default".into())
+            })?
+        };
+        args.push(format!("priority={priority}"));
+    }
     if let Some(rewrite) = &set.rewrite {
         let rewrite = rewrite.trim();
         if !rewrite.eq_ignore_ascii_case("default") && !rewrite_named(rewrite) {
@@ -1922,7 +1948,7 @@ pub fn plan_set(input: &SetInput, board: Option<&Switchboard>) -> Result<Vec<Set
     let narrate = narrate_args(&input.narrate)?;
     if tts.is_none() && narrate.is_none() {
         return Err(Error::Invalid(
-            "name a setting: voice, speed, style, prefix, suffix, choices, phases or reasoning summaries".into(),
+            "name a setting: voice, speed, style, prefix, suffix, choices, priority, rewrite, phases or reasoning summaries".into(),
         ));
     }
     for args in [&tts, &narrate].into_iter().flatten() {
@@ -2973,6 +2999,7 @@ mod tests {
             suffix: Some(String::new()),
             choices: Some(true),
             rewrite: Some("summary".into()),
+            priority: None,
         };
         assert_eq!(
             tts_args(&tts).unwrap().unwrap(),
@@ -2995,6 +3022,15 @@ mod tests {
             assert_eq!(tts_args(&set).is_ok(), ok, "rewrite {name:?}");
         }
         assert_eq!(tts_args(&TtsSpeech::default()).unwrap(), None);
+        for bad in ["p4", "p-1", "p1 voice=other", "1", ""] {
+            assert!(
+                tts_args(&TtsSpeech {
+                    priority: Some(bad.into()),
+                    ..Default::default()
+                })
+                .is_err()
+            );
+        }
         let narrate = NarrateSpeech {
             phases: Some("after".into()),
             reasoning_summaries: Some(false),
@@ -3173,6 +3209,7 @@ mod tests {
                 suffix: None,
                 choices: Some(false),
                 rewrite: None,
+                priority: None,
             }
         );
         assert_eq!(

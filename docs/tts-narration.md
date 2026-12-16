@@ -220,6 +220,56 @@ slice, followed by shared built-in defaults. These direct surfaces share
 interruptible `/tts` playback where applicable; credentials are still never
 read from settings.
 
+### Priority filtering
+
+`/tts priority p1` lets urgent and newsworthy lines through, without turning
+speech on or off. `/tts priority` lists the criteria and examples, `/tts priority default`
+clears the session override, and `/tts status` shows the threshold and last decision.
+The same setting is in **Switchboard → Speech → Priority threshold** and
+`ag switchboard set -a AGENT --priority p1`. Like other key/value settings,
+`/tts priority=p1` also enables TTS. **`/tts p1` is still a sink shortcut.**
+
+| Speak through | Also includes | Example |
+|---|---|---|
+| P0 | Urgent or time-sensitive alerts and direct requests to act | Please sign in so I can continue. |
+| P1 | New information, releases, results and ordinary questions | The fix shipped and all tests passed. |
+| P2 | Routine work in progress | I’m checking the logs. |
+| P3 (default) | Everything, including no change | Still nothing to report. |
+
+To label updates even when all are allowed, set `agentUtils.tts.priority` in
+`settings.json`. Example arrays replace the examples of just those tiers.
+Standalone installs with neither this object nor a session selection send no
+priority requests. The host needs a classifier in Pi's model registry, for
+example `github-copilot/microsoft-decision-1` or `typesafe/jev-latest`.
+
+```json
+{
+  "threshold": "p3",
+  "model": "github-copilot/microsoft-decision-1",
+  "timeoutMs": 1500,
+  "examples": {
+    "p0": ["Please approve the deployment now.", "Your meeting starts in five minutes."],
+    "p1": ["The fix shipped and all tests passed.", "Which colour do you prefer?"],
+    "p2": ["I’m running the tests now.", "The build is halfway through."],
+    "p3": ["No action needed.", "Still nothing to report."]
+  }
+}
+```
+
+The classifier receives the original `/tts` or `/narrate` line before affixes
+(first and last 2,000 characters if long) plus up to four recent user messages
+or speech candidates, capped at 400 characters each. This context stays in
+memory, not the feed or session settings. Tool results and attachments are not
+included. Spoken choice prompts retain their independent Questions switch.
+
+At P3 the classifier runs alongside playback. Stricter thresholds check first:
+a filtered line never starts a rewrite, style lookup or synthesis. If the
+classifier is missing, times out or returns an invalid choice, the line passes
+as unclassified. Both the CLI and the TTS tab show the original line and
+decision, e.g. **P2 · filtered at P1**. Passed means eligible, not confirmation
+that audio played. JSONL adds `priority` (`p0`–`p3` or `unknown`), `threshold`
+and `filtered`. Existing feed privacy controls still apply.
+
 ### Rewriting lines before they are spoken: rewrite profiles
 
 A rewrite profile is a shell pipe that each line goes through before it is

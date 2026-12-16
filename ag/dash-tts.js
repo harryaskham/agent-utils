@@ -41,9 +41,13 @@ function updateHosts(){
   if(host.dataset.names===JSON.stringify(names))return;
   host.dataset.names=JSON.stringify(names);host.replaceChildren(new Option('All nodes',''),...names.map(n=>new Option(n,n)));host.value=names.includes(current)?current:'';
 }
+function decision(r){
+  if(!r.priority)return '';
+  return (r.priority==='unknown'?'Unclassified':r.priority.toUpperCase())+' · '+(r.filtered?'filtered':'passed')+' at '+r.threshold.toUpperCase();
+}
 function matches(entry){
   const r=entry.record,q=search.value.trim().toLowerCase();
-  return (!host.value||entry.node.host===host.value)&&(!kind.value||r.kind===kind.value)&&(!q||[r.agent,r.session,r.text,entry.node.host].some(v=>v?.toLowerCase().includes(q)));
+  return (!host.value||entry.node.host===host.value)&&(!kind.value||r.kind===kind.value)&&(!q||[r.agent,r.session,r.text,entry.node.host,decision(r)].some(v=>v?.toLowerCase().includes(q)));
 }
 function render(){
   if(!visible||document.hidden)return;
@@ -55,6 +59,10 @@ function render(){
     const type=node('span','speech-kind',r.kind||'speech');type.dataset.kind=r.kind;
     const agent=node('b','speech-agent',r.agent||r.session||'unknown');agent.title=[r.session,r.cwd].filter(Boolean).join('\n');
     meta.append(clock,node('span','speech-host',entry.node.host),type,agent);
+    if(r.priority){
+      row.dataset.filtered=String(r.filtered);
+      meta.append(node('span','speech-priority',decision(r)));
+    }
     row.append(meta,node('div','speech-text',r.text));
     if(r.truncated)row.append(node('small','feed-muted','Entry shortened · full text remains on the source node'));
     fragment.append(row);

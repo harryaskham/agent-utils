@@ -52,6 +52,8 @@ pub struct NodeStatus {
 pub struct Speech {
     pub timestamp: String,
     pub kind: String,
+    #[serde(flatten)]
+    pub decision: Option<crate::model::SpeechPriority>,
     pub agent: Option<String>,
     pub session: Option<String>,
     pub cwd: Option<String>,
@@ -267,6 +269,7 @@ impl Feed {
                     record: Speech {
                         timestamp: clipped(&record.timestamp, 128),
                         kind: clipped(&record.kind, 64),
+                        decision: record.priority(),
                         agent: named.or_else(|| optional(record.agent)),
                         session: optional(record.session),
                         cwd: optional(record.cwd),

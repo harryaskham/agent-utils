@@ -14,7 +14,8 @@ const out=path.resolve(process.env.AG_TTS_QA_OUT||await mkdtemp(path.join(os.tmp
 let server,browser,exit;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(fn,ms=8000){const end=Date.now()+ms;while(!await fn()){assert.ok(Date.now()<end,'condition timed out');await sleep(50)}}
-const record=(text,host,i=0)=>JSON.stringify({timestamp:`2026-10-07T08:${String(10+Math.floor(i/60)).padStart(2,'0')}:${String(i%60).padStart(2,'0')}Z`,kind:['tts','narrate','read','choices'][i%4],agent:i%2?'render-agent':'codec-agent',session:'fixture-session',cwd:'/work/agent-utils',text})+'\n';
+const record=(text,host,i=0)=>JSON.stringify({timestamp:`2026-10-07T08:${String(10+Math.floor(i/60)).padStart(2,'0')}:${String(i%60).padStart(2,'0')}Z`,kind:['tts','narrate','read','choices'][i%4],agent:i%2?'render-agent':'codec-agent',session:'fixture-session',cwd:'/work/agent-utils',text,
+  ...(i%4<2?{priority:i%4?'p2':'p1',threshold:'p1',filtered:i%4===1}:{})})+'\n';
 try{
   const names=['vega','lyra'];
   const hosts=[];
@@ -39,6 +40,12 @@ try{
   const pageErrors=[];page.on('pageerror',error=>pageErrors.push(error.message));
   await page.goto(ready.url);assert.equal(page.url(),origin+'/');
   await page.getByRole('tab',{name:/^TTS/}).click();
+  await page.locator('.speech').nth(35).waitFor();
+  assert.equal(await page.locator('.speech[data-filtered=true] .speech-priority').first().textContent(),'P2 · filtered at P1');
+  assert.equal(await page.locator('.speech[data-filtered=false] .speech-priority').first().textContent(),'P1 · passed at P1');
+  await page.locator('#tts-search').fill('filtered');
+  await until(async()=>await page.locator('.speech').count()===10);
+  await page.locator('#tts-search').fill('');
   await page.locator('.speech').nth(35).waitFor();
   await until(async()=> (await snapshot()).subscribers===1);
   // Render without timestamps from the operator, account data or real agents.

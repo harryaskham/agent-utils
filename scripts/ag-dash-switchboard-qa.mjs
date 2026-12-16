@@ -266,6 +266,21 @@ try{
     assert.equal(await row(title).locator('.sp').textContent(),'Natasha · auto · prefix · rewrite summary · narrate after no summaries');
   }
   assert.equal(sink(of(board,'web-client').tts),'off','a rewrite profile does not make the silent speak');
+  await page.locator('#sb-do-speech').click();
+  const priority=field('tts','Priority threshold');
+  assert.equal(await priority.locator('button.cur').textContent(),'P3 · All');
+  await priority.getByText('P1',{exact:true}).click();
+  await page.screenshot({path:path.join(out,'switchboard-priority.png')});
+  await apply.click();await settle();
+  assert.deepEqual(bodies.at(-1).tts,{priority:'p1'});
+  board=await read();
+  assert.equal(of(board,'web-client').speech.tts.priority,'p1');
+  assert.equal(sink(of(board,'web-client').tts),'off');
+  assert.match(await row('ideas').locator('.sp').textContent(),/priority P1/);
+  await page.locator('#sb-do-speech').click();
+  await priority.getByText('Default',{exact:true}).click();
+  await apply.click();await settle();
+  assert.equal(of(await read(),'ideas').speech.tts.priority,undefined);
   // The prefix again, dropped for both; Escape closes without sending.
   await page.locator('#sb-do-speech').click();
   assert.equal(await field('tts','Voice').locator('.label span').textContent(),'Natasha');
@@ -333,7 +348,7 @@ try{
   server.kill('SIGTERM');let timer;
   try{await Promise.race([exit,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('dash shutdown timed out')),6000)})])}finally{clearTimeout(timer)}
   await writeFile(path.join(out,'receipt.json'),JSON.stringify({ok:true,source:'isolated ag + fake pi-daemons + Chromium',commands:sent,pageErrors,cleanExit:server.exitCode===0,
-    states:['dark','light','390x844','1440x420','hover','selection','filter','cable','routed','undo','jack','off','sink-to-agent','menus','microphone','exclusive','mute','held','speech','speech-rewrite','speech-390x844','probe','repin']},null,2));
+    states:['dark','light','390x844','1440x420','hover','selection','filter','cable','routed','undo','jack','off','sink-to-agent','menus','microphone','exclusive','mute','held','speech','speech-rewrite','priority','speech-390x844','probe','repin']},null,2));
   console.log(JSON.stringify({ok:true,evidence:out,commands:sent.length}));
 }catch(error){
   console.error(error);process.exitCode=1;

@@ -379,7 +379,7 @@ fn speech_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value
                         let known: &[&str] = if name == "tts" {
                             &[
                                 "sink", "voice", "speed", "style", "prefix", "suffix", "choices",
-                                "rewrite",
+                                "rewrite", "priority",
                             ]
                         } else {
                             &[
@@ -459,9 +459,9 @@ fn speech_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value
                             }
                             "choices" => saved["tts"]["choices"] = json!(value == "on"),
                             // `default`: the session follows settings' profile again.
-                            "rewrite" if value == "default" => {
+                            "rewrite" | "priority" if value == "default" => {
                                 if let Some(tts) = saved["tts"].as_object_mut() {
-                                    tts.remove("rewrite");
+                                    tts.remove(key);
                                 }
                             }
                             _ => saved["tts"][key.as_str()] = json!(value),
