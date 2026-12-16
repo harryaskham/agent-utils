@@ -411,7 +411,12 @@ fn speech_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value
                         if key == "rewrite"
                             && !matches!(
                                 value.as_str(),
-                                "off" | "tts-friendly" | "summary" | "poetry" | "prefix" | "default"
+                                "off"
+                                    | "tts-friendly"
+                                    | "summary"
+                                    | "poetry"
+                                    | "prefix"
+                                    | "default"
                             )
                         {
                             return refuse(format!(
