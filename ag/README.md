@@ -226,7 +226,7 @@ vega  4 sessions
 What is read, over each node's pi-daemon `/chord` (as `ag loops`; reading sends no command):
 
 - **Model and thinking level**: the catalogue (`sessions.list`), and once per profile the models it can run with their thinking levels and windows (`session.models`).
-- **Context**: `session.usage`: the tokens it holds now, the model's window and where it compacts; the session's own `/context` limit from the `context-limit` module state. A session's usage is read again only when it has been active since the last read.
+- **Context**: `session.usage`: the tokens it holds now, the model's window and where it compacts; the session's own `/context` limit from the `context-limit` module state. The dash loads token counts in batches of up to 96 sessions per node per refresh. An ellipsis (`context_pending: true`) marks outstanding counts. Newly edited and working sessions get priority, with capacity reserved for idle agents. The one-shot CLI and MCP list requests measure all sessions; changes do not wait for token counts.
 - **Visual thoughts**: the `visual-thoughts` module state: on, off or auto, and the session's own style. Other per-session overrides are listed by name (`own`), not changed here.
 - **Cacophony**: the `cacophony` module state: the visiting agent the session registered as (its id and project), the managed agent it is, or that the operator deregistered it. An older pi-daemon says nothing of a managed agent; its checkout directory does.
 

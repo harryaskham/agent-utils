@@ -323,6 +323,46 @@ fn each_live_session_is_listed_with_its_model_context_and_visual_thoughts() {
 }
 
 #[test]
+fn watched_sessions_fill_token_counts_without_hiding_idle_settings() {
+    let fixture = Fixture::new(Fake::default(), "");
+    {
+        let mut state = fixture.fake.lock().unwrap();
+        state.chord_sessions = (0..220)
+            .map(|i| {
+                json!({
+                    "id":format!("s-{i:03}"), "title":format!("worker-{i:03}"),
+                    "profile":"personal", "activeAt":1, "liveWork":i<60,"model":"copilot/small"
+                })
+            })
+            .collect();
+        state.states.push((
+            "s-219 context-limit".into(),
+            json!({"values":{"limit":120_000}}),
+        ));
+        state.usage.push((
+            "s-219".into(),
+            json!({"context":{"state":"measured","tokens":1234}}),
+        ));
+    }
+    let (_server, address) = dash(&fixture);
+    let first = get_json(address, "/api/sessions?fresh=1");
+    assert_eq!(first["sessions"].as_array().unwrap().len(), 220);
+    assert_eq!(fixture.fake.lock().unwrap().usage_reads, 96);
+    let last = session(&first, "worker-219");
+    assert_eq!(last["context_pending"], true);
+    assert_eq!(last["model"], "copilot/small");
+    assert_eq!(last["context"]["limit"], 120_000);
+    // Even more than a flight of continuously working agents cannot crowd out the last row.
+    let mut board = first;
+    for _ in 0..4 {
+        board = get_json(address, "/api/sessions?fresh=1");
+    }
+    let last = session(&board, "worker-219");
+    assert_eq!(last["context_pending"], false);
+    assert_eq!(last["context"], json!({"tokens":1234,"limit":120_000}));
+}
+
+#[test]
 fn all_reaches_idle_sessions_past_ten_pages_once() {
     let fixture = Fixture::new(Fake::default(), "");
     {
@@ -346,6 +386,11 @@ fn all_reaches_idle_sessions_past_ten_pages_once() {
     assert_eq!(code, 0);
     assert_eq!(changed["data"]["sent"], 705);
     assert_eq!(fixture.calls().len(), 705);
+    assert_eq!(
+        fixture.fake.lock().unwrap().usage_reads,
+        705,
+        "only the full snapshot measures usage, not the change"
+    );
     assert!(
         fixture
             .fake

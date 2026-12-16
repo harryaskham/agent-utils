@@ -136,6 +136,8 @@ function status(){
     parts.push(`${data.pending} held`);
     parts.push(`${data.mailboxes.length} mailbox${data.mailboxes.length===1?'':'es'}`);
     text=parts.join(' · ');
+    const offline=data.nodes.filter(n=>n.state==='offline').length;
+    if(offline)text+=` · ${offline} offline`;
     const skipped=data.nodes.reduce((sum,n)=>sum+(n.skipped||0),0);
     if(skipped){text+=` · ${skipped} unreadable`;cls='warn'}
     if(failed.length){text+=` · ${failed.map(n=>n.host).join(', ')} not read`;cls='warn'}

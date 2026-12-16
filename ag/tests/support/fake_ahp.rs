@@ -59,6 +59,7 @@ pub struct Fake {
     pub models: Vec<Value>,
     /// `session.usage` by session id.
     pub usage: Vec<(String, Value)>,
+    pub usage_reads: usize,
     /// agent-utils' module state by `SESSION KEY` (`visual-thoughts`,
     /// `context-limit`): `/thoughts` and `/context` change it as the modules do.
     pub states: Vec<(String, Value)>,
@@ -886,7 +887,8 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
             }
             "session.models" => Some(json!({"items": state.lock().unwrap().models.clone()})),
             "session.usage" => {
-                let s = state.lock().unwrap();
+                let mut s = state.lock().unwrap();
+                s.usage_reads += 1;
                 Some(
                     s.usage
                         .iter()
