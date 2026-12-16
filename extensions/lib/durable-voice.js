@@ -35,6 +35,10 @@ import { resolveSttSettings, transcribeSpeech } from "./stt-provider.js";
 import { sttEnvUpdates } from "./stt-session-values.js";
 import { labelUntrustedTranscript } from "./untrusted-transcript.js";
 import { VOICE_DOC } from "./voice-doc.js";
+import { setCallScope } from "./durable-call.js";
+import { createCallMixer } from "./call-sinks.js";
+import { createPulseSinks } from "./pulse-sinks.js";
+import { callSettings, changeCallSettings, describeCallSettings } from "./call-settings.js";
 import { callOutputFrom, describeCallOutput, lastSpeechActivity, setCallOutput as publishCallOutput, splitCallValues } from "./call-audio.js";
 import { parseBooleanValue } from "./realtime-helpers.js";
 import {
@@ -256,6 +260,7 @@ class VoiceCall {
       this.finish(call?.taskId === this.taskId ? call.end?.reason ?? "ended" : "replaced");
       return;
     }
+    if (this.ending) return; // An error patch may arrive before its hang-up transaction.
     // The call's own settings (an alias's) over the session's, for this call only.
     this.label = typeof call.label === "string" ? call.label : this.label;
     const values = withCallSettings(doc.settings ?? {}, call.overlay?.voice ?? {});
@@ -269,6 +274,7 @@ class VoiceCall {
     if (restart) {
       try { this.settings = voiceSettings(values, this.deps); }
       catch (error) {
+        this.ending = true;
         this.fail(error);
         await this.stopCapture({ flush: false });
         this.requestEnd({ reason: "settings invalid" });
@@ -280,6 +286,8 @@ class VoiceCall {
       if (JSON.stringify(input) !== JSON.stringify(call.input ?? null)) this.patch({ input });
       await this.stopCapture({ flush: false });
     }
+    if (this.done) return; // abort during model lookup or device change
+    this.followSinks(call);
     if (call.mode === "vad") {
       if (!this.capture) this.startCapture({ hold: false });
     } else if (this.seen.talking) {
@@ -295,11 +303,44 @@ class VoiceCall {
     this.armTimer();
   }
 
+  // Don't hold up capture on a network round trip. Teardown, however, waits
+  // for an in-flight acquisition and its matching release, even on abort.
+  followSinks(call) {
+    const muteSinks = call.kind === "call" ? call.muteSinks : undefined;
+    const sink = call.overlay?.output?.sink;
+    const { server, device } = this.settings;
+    const key = muteSinks?.length ? JSON.stringify([server, device, sink, muteSinks]) : undefined;
+    if (this.sinkKey === key) return;
+    this.sinkKey = key;
+    this.sinkChanges = (this.sinkChanges ?? Promise.resolve()).then(async () => {
+      if (this.done || this.sinkKey !== key) return;
+      if (!key) {
+        await this.sinkLease?.release();
+        this.sinkLease = undefined;
+        return;
+      }
+      const route = await this.deps.speechRoute(this.sessionId);
+      if (this.done || this.sinkKey !== key) return;
+      const { env, speechDefaults } = this.deps;
+      const options = {
+        server: server || route?.server || speechDefaults?.server || null,
+        output: sink || route?.routed || route?.device || env.PULSE_SINK || speechDefaults?.device,
+        source: device, muteSinks,
+      };
+      if (this.sinkLease?.server === options.server) await this.sinkLease.update(options);
+      else {
+        await this.sinkLease?.release();
+        this.sinkLease = undefined;
+        if (!this.done && this.sinkKey === key) this.sinkLease = await this.deps.mixer.enter(options);
+      }
+    }).catch(error => this.deps.log(`agent-utils voice: call sinks: ${error?.message ?? error}`));
+  }
+
   publishOutput(output) {
     const key = JSON.stringify(output);
     if (key === this.outputKey) return;
     this.outputKey = key;
-    this.deps.setCallOutput(this.sessionId, output);
+    this.deps.setCallOutput(this.sessionId, output, "call", this.taskId);
   }
 
   idlePhase() {
@@ -350,23 +391,30 @@ class VoiceCall {
       const kind = this.seen.kind === "call" ? "call" : this.seen.mode === "ptt" ? "ptt" : "stt";
       capture = deps.capture({ env: settings.env, executables: deps.executables, streamName: speechStreamName(kind, this.label || sessionLabel({ sessionId: this.sessionId })), sessionId: this.sessionId });
     } catch (error) {
+      controller.dispose();
+      this.ending = true;
       this.fail(error);
       this.requestEnd({ reason: "capture failed" });
       return;
     }
     let stderr = "";
     capture.stdout?.on?.("data", (chunk) => {
-      if (this.capture !== capture) return;
+      if (this.capture !== capture || this.ending) return;
       controller.pushFrame(chunk).catch((error) => this.fail(error));
     });
     capture.stderr?.on?.("data", (chunk) => { stderr = bounded(`${stderr}${chunk}`.trim(), MAX_ERROR); });
-    capture.on?.("exit", (code, signal) => {
-      if (this.capture !== capture || this.done) return;
-      // The microphone went away (a missing device, a server gone): say why and hang up.
-      this.capture = null;
-      this.fail(new Error(stderr || `capture exited (${signal ?? code})`));
+    const disconnected = (error) => {
+      if (this.capture !== capture || this.done || this.ending) return;
+      // The microphone went away. Keep its handle for stopCapture to dispose.
+      this.ending = true;
+      this.fail(error);
       this.requestEnd({ reason: "capture ended" });
-    });
+    };
+    // A spawn failure has no exit event. A late close from an old device must
+    // not end its replacement.
+    capture.on?.("error", disconnected);
+    for (const event of ["exit", "close"]) capture.on?.(event, (code, signal) =>
+      disconnected(new Error(stderr || `capture exited (${signal ?? code})`)));
     this.capture = capture;
     this.controller = controller;
   }
@@ -509,10 +557,13 @@ class VoiceCall {
     if (this.timer) this.deps.clearInterval(this.timer);
     this.timer = null;
     // The call's speech output goes with it: speech is as the session's /tts says again.
-    if (this.outputKey !== undefined && this.outputKey !== "null") this.deps.setCallOutput(this.sessionId, null);
+    if (this.outputKey !== undefined && this.outputKey !== "null") this.deps.setCallOutput(this.sessionId, null, "call", this.taskId);
     this.outputKey = undefined;
-    if (this.seen.mode === "ptt" && this.seen.talking) await this.release({ discard });
-    else await this.stopCapture({ flush: !discard });
+    const restore = this.sinkChanges?.then(() => this.sinkLease?.release());
+    try {
+      if (this.seen.mode === "ptt" && this.seen.talking) await this.release({ discard });
+      else await this.stopCapture({ flush: !discard });
+    } finally { await restore; }
   }
 }
 
@@ -528,6 +579,7 @@ export function createVoiceTask(options = {}) {
       const doc = await tx.doc(VOICE_DOC);
       const call = doc.call;
       if (call?.taskId === String(runtime.taskId)) {
+        if (!call.end) await setCallScope(tx, call, false);
         doc.last = { kind: call.kind, mode: call.mode, startedAt: call.startedAt, endedAt: deps.now(), reason: call.end?.reason ?? outcome.reason ?? "ended", sent: call.sent ?? 0 };
         doc.call = null;
       }
@@ -542,81 +594,13 @@ export function createVoiceTask(options = {}) {
       initial: () => ({ phase: "live", sent: 0 }),
       phases: {
         async live(task, runtime, context) {
-          const taskId = String(runtime.taskId);
-          const watch = await runtime.watchDoc(VOICE_DOC, context);
-          if (watch.value?.call?.taskId !== taskId || watch.value.call.end) {
-            await watch.stop().catch(() => undefined);
-            await finish(runtime, context, { status: "completed", result: { reason: watch.value?.call?.end?.reason ?? "ended" }, reason: "ended" });
-            return;
-          }
-          const sent = Number(task.state.checkpoint?.sent) || 0;
-          // Commits in order, so the document's phases follow the call's. Only a delivered turn
-          // changes the checkpoint (its count names the next turn's request id).
-          let chain = Promise.resolve();
-          const patch = (fields, checkpoint) => {
-            chain = chain.then(() => runtime.commit(async (tx) => {
-              const doc = await tx.doc(VOICE_DOC);
-              if (doc.call?.taskId === taskId && !doc.call.end) Object.assign(doc.call, fields);
-              return checkpoint?.sent === undefined ? undefined : { status: "running", checkpoint: { phase: "live", sent: checkpoint.sent } };
-            }, context)).catch((error) => deps.log(`agent-utils voice: commit failed: ${error?.message || error}`));
-            return chain;
-          };
-          const requestEnd = ({ reason }) => runtime.commit(async (tx) => {
-            const doc = await tx.doc(VOICE_DOC);
-            if (doc.call?.taskId === taskId && !doc.call.end) doc.call.end = { reason, by: "daemon", at: deps.now() };
-            return undefined;
-          }, context).catch((error) => deps.log(`agent-utils voice: hang-up failed: ${error?.message || error}`));
-          const conversation = await runtime.conversation(runtime.conversationId, context);
-          const submit = async (content, { requestId, whenBusy }) => {
-            if (conversation === undefined) throw new Error("the session's conversation is gone");
-            await conversation.submit({ type: "input", content, whenBusy, requestId }, context);
-          };
-          const interrupt = async () => {
-            if (typeof conversation?.abort === "function") await conversation.abort(context);
-          };
-          const readModel = async () => {
-            try {
-              let chosen;
-              if (typeof runtime.snapshot === "function") {
-                const state = await runtime.snapshot(AGENT_DOC_READ, runtime.conversationId, context);
-                chosen = state?.model;
-              }
-              if (!chosen && typeof runtime.agent === "function") {
-                const agent = await runtime.agent(context);
-                chosen = agent?.model;
-              }
-              if (!chosen && typeof conversation?.agent === "function") {
-                const agent = await conversation.agent(context);
-                chosen = agent?.model;
-              }
-              if (!chosen) return null;
-              const catalogModel = typeof runtime.models?.getModel === "function" ? runtime.models.getModel(chosen.provider, chosen.modelId) : undefined;
-              return catalogModel ?? chosen;
-            } catch { return null; }
-          };
-          const sessionId = String(task.input?.sessionId ?? "");
-          const emitNotice = async (event) => {
-            const bridge = deps.sessionNotice();
-            if (bridge && typeof bridge.emit === "function") await bridge.emit(sessionId, runtime.conversationId, event);
-          };
-          const call = new VoiceCall({ sessionId, conversationId: runtime.conversationId, taskId, deps, patch, submit, interrupt, requestEnd, readModel, emitNotice, sent });
-          const onAbort = () => { void call.stop({ discard: true }).then(() => call.finish("aborted")); };
-          runtime.signal?.addEventListener?.("abort", onAbort, { once: true });
-          // Follow the document in order: the value read, then every change.
-          let updates = call.apply(watch.value);
-          watch.start(async (change) => { const value = watchedValue(change); updates = updates.then(() => call.apply(value)); await updates; });
-          await updates;
-          let reason;
           try {
-            reason = await call.ended;
-          } finally {
-            runtime.signal?.removeEventListener?.("abort", onAbort);
-            await watch.stop().catch(() => undefined);
-            await call.stop();
-            await chain;
+            await runVoice(task, runtime, context);
+          } catch (error) {
+            if (runtime.signal?.aborted) throw error; // Durable runs abort in its own transaction.
+            deps.log(`agent-utils voice: task failed: ${error?.message || error}`);
+            await finish(runtime, context, { status: "aborted", reason: "voice input failed" });
           }
-          if (runtime.signal?.aborted) throw runtime.signal.reason ?? new Error("aborted");
-          await finish(runtime, context, { status: "completed", result: { reason, sent: call.sent }, reason });
         },
       },
       async abort(_task, runtime, context) {
@@ -624,6 +608,105 @@ export function createVoiceTask(options = {}) {
       },
     },
   };
+
+  async function runVoice(task, runtime, context) {
+    const taskId = String(runtime.taskId);
+    // Recover a pre-bridge call or one resumed after a host upgrade.
+    await runtime.commit(async (tx) => {
+      const { call } = await tx.doc(VOICE_DOC);
+      if (call?.taskId !== taskId || call.end) return;
+      call.conversationId ??= runtime.conversationId;
+      await setCallScope(tx, call, true);
+    }, context);
+    const conversation = await runtime.conversation(runtime.conversationId, context);
+    if (!conversation) throw new Error("the session's conversation is gone");
+    const watch = await runtime.watchDoc(VOICE_DOC, context);
+    if (watch.value?.call?.taskId !== taskId || watch.value.call.end) {
+      await watch.stop().catch(() => undefined);
+      await finish(runtime, context, { status: "completed", result: { reason: watch.value?.call?.end?.reason ?? "ended" }, reason: "ended" });
+      return;
+    }
+    const sent = Number(task.state.checkpoint?.sent) || 0;
+    // Commits in order, so the document's phases follow the call's. Only a delivered turn
+    // changes the checkpoint (its count names the next turn's request id).
+    let chain = Promise.resolve();
+    const patch = (fields, checkpoint) => {
+      chain = chain.then(() => runtime.commit(async (tx) => {
+        const doc = await tx.doc(VOICE_DOC);
+        if (doc.call?.taskId === taskId && !doc.call.end) Object.assign(doc.call, fields);
+        return checkpoint?.sent === undefined ? undefined : { status: "running", checkpoint: { phase: "live", sent: checkpoint.sent } };
+      }, context)).catch((error) => deps.log(`agent-utils voice: commit failed: ${error?.message || error}`));
+      return chain;
+    };
+    const requestEnd = ({ reason }) => runtime.commit(async (tx) => {
+      const doc = await tx.doc(VOICE_DOC);
+      if (doc.call?.taskId === taskId && !doc.call.end) {
+        doc.call.end = { reason, by: "daemon", at: deps.now() };
+        await setCallScope(tx, doc.call, false);
+      }
+      return undefined;
+    }, context).catch((error) => {
+      deps.log(`agent-utils voice: hang-up failed: ${error?.message || error}`);
+      call.finish(reason); // Unwind locally; the terminal commit retries the scope release.
+    });
+    const submit = async (content, { requestId, whenBusy }) => {
+      await conversation.submit({ type: "input", content, whenBusy, requestId }, context);
+    };
+    const interrupt = async () => {
+      if (typeof conversation?.abort === "function") await conversation.abort(context);
+    };
+    const readModel = async () => {
+      try {
+        let chosen;
+        if (typeof runtime.snapshot === "function") {
+          const state = await runtime.snapshot(AGENT_DOC_READ, runtime.conversationId, context);
+          chosen = state?.model;
+        }
+        if (!chosen && typeof runtime.agent === "function") {
+          const agent = await runtime.agent(context);
+          chosen = agent?.model;
+        }
+        if (!chosen && typeof conversation?.agent === "function") {
+          const agent = await conversation.agent(context);
+          chosen = agent?.model;
+        }
+        if (!chosen) return null;
+        const catalogModel = typeof runtime.models?.getModel === "function" ? runtime.models.getModel(chosen.provider, chosen.modelId) : undefined;
+        return catalogModel ?? chosen;
+      } catch { return null; }
+    };
+    const sessionId = String(task.input?.sessionId ?? "");
+    const emitNotice = async (event) => {
+      const bridge = deps.sessionNotice();
+      if (bridge && typeof bridge.emit === "function") await bridge.emit(sessionId, runtime.conversationId, event);
+    };
+    const call = new VoiceCall({ sessionId, conversationId: runtime.conversationId, taskId, deps, patch, submit, interrupt, requestEnd, readModel, emitNotice, sent });
+    const onAbort = () => { void call.stop({ discard: true }).then(() => call.finish("aborted")); };
+    let reason;
+    try {
+      runtime.signal?.throwIfAborted?.();
+      runtime.signal?.addEventListener?.("abort", onAbort, { once: true });
+      // Changes run in order. A failed update must also wake the owner and unwind.
+      let updates = call.apply(watch.value);
+      watch.start((change) => {
+        const value = watchedValue(change);
+        updates = updates.then(() => call.apply(value)).catch((error) => {
+          call.fail(error);
+          call.finish("voice update failed");
+        });
+        return updates;
+      });
+      await updates;
+      reason = await call.ended;
+    } finally {
+      runtime.signal?.removeEventListener?.("abort", onAbort);
+      await watch.stop().catch(() => undefined);
+      await call.stop();
+      await chain;
+    }
+    if (runtime.signal?.aborted) throw runtime.signal.reason ?? new Error("aborted");
+    await finish(runtime, context, { status: "completed", result: { reason, sent: call.sent }, reason });
+  }
   Object.defineProperty(token, "deps", { value: deps, enumerable: false });
   return token;
 }
@@ -669,6 +752,10 @@ function voiceDeps({
   tickMs = 1000,
   listSources,
   log = (line) => { try { process.stderr.write(`${line}\n`); } catch {} },
+  callDefaults,
+  speechDefaults,
+  speechRoute = sessionId => globalThis[AUDIO_INSTANCE]?.speechRoute?.(sessionId),
+  pulse,
   aliases = {},
   send = DEFAULT_VOICE_SEND,
   setCallOutput = publishCallOutput,
@@ -678,7 +765,8 @@ function voiceDeps({
     env, persisted, audioProviders, executables, transcribe, encodeAudio, sessionMedia, sessionNotice, audioModels,
     insert: normalizeVoiceInsert(insert, "agentUtils.voice.insert"),
     transcriptNotice: transcriptNotice !== false,
-    speaking, now, tickMs, log,
+    speaking, now, tickMs, log, callDefaults, speechDefaults, speechRoute,
+    mixer: createCallMixer({ pulse: pulse ?? createPulseSinks({ env, pactl: executables.pactl, timeoutMs: 2000 }), log }),
     aliases: callAliases(aliases), send: normalizeVoiceSend(send, "agentUtils.voice.send"), setCallOutput, lastSpeech,
     capture: capture ?? ((options) => defaultCapture({ ...options, ...(spawnImpl ? { spawnImpl } : {}) })),
     listSources: listSources ?? ((options) => defaultListSources({ executables, ...options, ...(spawnImpl ? { spawnImpl } : {}) })),
@@ -713,24 +801,43 @@ export function voiceOperations({ task, now = () => Date.now() }) {
         return plain(next);
       });
     },
+    async settings(commit, values) {
+      return commit(async (tx) => {
+        const doc = await tx.doc(VOICE_DOC);
+        if (Object.keys(values).length) doc.callPreferences = changeCallSettings(plain(doc.callPreferences), values);
+        return callSettings(deps.callDefaults, doc.callPreferences);
+      });
+    },
     /** Start voice input, or change the live one to this kind and mode. */
     async start(commit, { sessionId, conversationId, kind, mode, talking = false, overlay, label }) {
       return commit(async (tx) => {
         const doc = await tx.doc(VOICE_DOC);
         const at = now();
         if (isLive(doc.call)) {
+          if (doc.call.kind !== kind) {
+            if (kind === "call") Object.assign(doc.call, callSettings(deps.callDefaults, doc.callPreferences));
+            else {
+              await setCallScope(tx, doc.call, false);
+              delete doc.call.thinkingLevel;
+              delete doc.call.muteSinks;
+            }
+          }
           Object.assign(doc.call, { kind, mode, talking: mode === "ptt" && talking, discard: false });
+          doc.call.conversationId ??= conversationId;
+          await setCallScope(tx, doc.call, true);
           if (overlay !== undefined) doc.call.overlay = overlay;
           return { started: false, call: plain(doc.call) };
         }
         const taskId = await tx.createTask(task, { sessionId, startedAt: at }, { ownership: { kind: "conversation" }, conversationId, background: true });
         doc.seq = (Number(doc.seq) || 0) + 1;
         doc.call = {
-          number: doc.seq, taskId: String(taskId), kind, mode, startedAt: at, phase: mode === "ptt" && !talking ? "armed" : "listening",
+          number: doc.seq, taskId: String(taskId), conversationId, kind, mode, startedAt: at, phase: mode === "ptt" && !talking ? "armed" : "listening",
           talking: mode === "ptt" && talking, muted: false, discard: false, partial: null, lastHeardAt: at, sent: 0, error: null, end: null,
           overlay: overlay ?? null,
+          ...(kind === "call" ? callSettings(deps.callDefaults, doc.callPreferences) : {}),
           ...(label ? { label: String(label) } : {}),
         };
+        await setCallScope(tx, doc.call, true);
         return { started: true, call: plain(doc.call) };
       });
     },
@@ -747,6 +854,7 @@ export function voiceOperations({ task, now = () => Date.now() }) {
         const doc = await tx.doc(VOICE_DOC);
         if (!isLive(doc.call)) return null;
         doc.call.end = { reason, by, at: now(), ...(note ? { note: bounded(note, 200) } : {}), ...(discard ? { discard: true } : {}) };
+        await setCallScope(tx, doc.call, false);
         return plain(doc.call);
       });
     },
@@ -757,10 +865,13 @@ export function voiceOperations({ task, now = () => Date.now() }) {
       });
     },
     /** Forget a call whose task is gone (it ended without saying so). */
-    async reconcile(commit, liveTaskIds) {
+    async reconcile(commit, liveTaskIds, inspectedId) {
       return commit(async (tx) => {
         const doc = await tx.doc(VOICE_DOC);
-        if (doc.call && !liveTaskIds.has(String(doc.call.taskId))) {
+        // An older inspector's task list says nothing about a replacement started
+        // by another client between inspect() and this transaction.
+        if (doc.call && (inspectedId === undefined || doc.call.taskId === inspectedId) && !liveTaskIds.has(String(doc.call.taskId))) {
+          if (!doc.call.end) await setCallScope(tx, doc.call, false);
           doc.last = { kind: doc.call.kind, mode: doc.call.mode, startedAt: doc.call.startedAt, endedAt: now(), reason: "gone", sent: doc.call.sent ?? 0 };
           doc.call = null;
         }
@@ -788,13 +899,13 @@ export function voiceStatus(state, deps, now = Date.now()) {
     const last = state.last ? ` · last ${state.last.kind} ended (${state.last.reason}) ${formatAgo(now - state.last.endedAt)} ago, ${state.last.sent} sent` : "";
     return `voice:off · ${where} · ${stt}${last}`;
   }
-  const hangup = call.kind === "call" ? ` · hangup_after:${resolved.hangupAfterMs ? formatAgo(resolved.hangupAfterMs) : "off"} (since the last speech, either side)` : "";
+  const hangup = call.kind === "call" ? ` · ${describeCallSettings(call)} · hangup_after:${resolved.hangupAfterMs ? formatAgo(resolved.hangupAfterMs) : "off"} (since the last speech, either side)` : "";
   const own = overlay ? ` · ${overlay.alias ? `alias:${overlay.alias}` : `this ${call.kind === "call" ? "call" : "dictation"}`}${overlay.output ? ` · speech ${describeCallOutput(overlay.output)}` : ""} (until ${call.kind === "call" ? "hang-up" : "it stops"})` : "";
   return `${call.kind}:on${own} · ${call.mode} · ${call.end ? `ending (${call.end.reason})` : call.phase}${call.muted ? " · muted" : ""} · ${where} · ${stt} · ${call.sent ?? 0} sent · ${formatAgo(now - call.startedAt)}${hangup}${call.error ? ` · error: ${call.error}` : ""} · ${describeLocalVadConfig(resolved.vad)}`;
 }
 
 const USAGE = {
-  call: "/call [ALIAS] [vad|ptt] [key=value …] starts a voice call (or changes the live one); /call ALIAS uses an alias from settings (agentUtils.voice.aliases; /call aliases lists them), whose settings last until hang-up; /call talk (PTT: start, then send), send, cancel, mute, unmute, hangup, status; /call devices lists the microphones (Pulse sources). Settings: device= (source=) server= provider= model= language= energy= … mode= send=steer|followup|interrupt insert=auto|audio|transcription|both (raw audio on audio-capable models like gpt-6.3-astra by default; numeric ms stays VAD insert silence) transcript_notice=on|off hangup_after=5m|off (after the last speech, either side); for this call only: sink= pan= tts=on|off (the agent's speech).",
+  call: "/call [ALIAS] [vad|ptt] [key=value …] starts a voice call (or changes the live one); /call ALIAS uses an alias from settings (agentUtils.voice.aliases; /call aliases lists them), whose settings last until hang-up; /call talk (PTT: start, then send), send, cancel, mute, unmute, hangup, status; /call devices lists the microphones (Pulse sources). /call settings [thinking=low|inherit|default] [mute_sinks=NAME,NAME|off|default] shows or changes next-call preferences without starting a call. Settings: device= (source=) server= provider= model= language= energy= … mode= send=steer|followup|interrupt insert=auto|audio|transcription|both (raw audio on audio-capable models like gpt-6.3-astra by default; numeric ms stays VAD insert silence) transcript_notice=on|off hangup_after=5m|off (after the last speech, either side); for this call only: sink= pan= tts=on|off (the agent's speech).",
   stt: "/stt [ALIAS] [on|ptt|off|cancel|status|key=value …]: dictation run by the daemon, each turn sent as your message. Settings and aliases as /call (device=, server=, send=, insert=auto|audio|transcription|both, sink=, pan=, …); an alias's, and sink=/pan=, last until it stops.",
   ptt: "/ptt [ALIAS] [on|talk|send|cancel|off|status|key=value …]: push-to-talk run by the daemon. /ptt talk starts recording; /ptt talk (or send) sends. Settings and aliases as /call (insert=auto|audio|transcription|both).",
 };
@@ -811,8 +922,12 @@ export function createVoiceCommands({ task, now = () => Date.now() } = {}) {
   };
   const prune = async (ctx) => {
     if (typeof ctx.harness.inspect !== "function") return;
+    const { call } = await ops.read(commitOf(ctx));
+    const id = call?.taskId;
+    if (id == null) return;
     const tasks = (await ctx.harness.inspect(ctx.context)).tasks.filter((entry) => entry.record.kind === VOICE_TASK && !entry.record.abortRequested);
-    await ops.reconcile(commitOf(ctx), new Set(tasks.map((entry) => String(entry.record.id))));
+    const liveIds = new Set(tasks.map((entry) => String(entry.record.id)));
+    if (!liveIds.has(String(id))) await ops.reconcile(commitOf(ctx), liveIds, id);
   };
   const status = async (ctx) => voiceStatus(await ops.read(commitOf(ctx)), deps, now());
   // The session's name (or a short id), for the microphone's Pulse name.
@@ -829,7 +944,7 @@ export function createVoiceCommands({ task, now = () => Date.now() } = {}) {
   // /call talk and /ptt talk: start PTT (a call if none), or send what was said.
   const talk = async (ctx, kind, overlay) => {
     const { call } = await ops.read(commitOf(ctx));
-    if (!isLive(call)) {
+    if (!isLive(call) || (kind === "call" && call.kind !== "call" && !call.talking)) {
       await startOf(ctx, kind, "ptt", true, overlay);
       return "🎙 talking: /" + (kind === "call" ? "call" : "ptt") + " talk again to send";
     }
@@ -855,6 +970,12 @@ export function createVoiceCommands({ task, now = () => Date.now() } = {}) {
       await prune(ctx);
       const parsed = parseEnvStyleArgs(String(args ?? ""));
       let positionals = [...parsed.positionals];
+      if (name === "call" && positionals[0]?.toLowerCase() === "settings") {
+        if (positionals.length !== 1) throw new Error("use /call settings thinking=low mute_sinks=music,radio");
+        const settings = await ops.settings(commitOf(ctx), parsed.values);
+        ctx.notify(`Next call: ${describeCallSettings(settings)}. Use thinking=inherit for no cap, mute_sinks=off for none, default to reset either.`);
+        return;
+      }
       // /call ALIAS (and /stt ALIAS, /ptt ALIAS): an alias's settings, with any typed after it over
       // them, until it stops.
       let alias;
@@ -983,7 +1104,7 @@ export function createVoiceCommands({ task, now = () => Date.now() } = {}) {
     return [...verbs, "devices"].filter((verb) => verb.startsWith(text)).map((verb) => ({ value: verb, label: verb }));
   };
   return {
-    call: { description: `Voice call with this agent, run by the daemon. ${USAGE.call}`, run: run("call", "call"), getArgumentCompletions: completions([...Object.keys(deps.aliases), "vad", "ptt", "talk", "send", "cancel", "mute", "unmute", "hangup", "status", "aliases"]) },
+    call: { description: `Voice call with this agent, run by the daemon. ${USAGE.call}`, run: run("call", "call"), getArgumentCompletions: completions([...Object.keys(deps.aliases), "settings", "vad", "ptt", "talk", "send", "cancel", "mute", "unmute", "hangup", "status", "aliases"]) },
     stt: { description: `Speech to text run by the daemon. ${USAGE.stt}`, run: run("stt", "stt"), getArgumentCompletions: completions([...Object.keys(deps.aliases), "on", "ptt", "off", "cancel", "status", "aliases"]) },
     ptt: { description: `Push-to-talk run by the daemon. ${USAGE.ptt}`, run: run("ptt", "stt"), getArgumentCompletions: completions([...Object.keys(deps.aliases), "on", "talk", "send", "cancel", "off", "status", "aliases"]) },
   };

@@ -15,7 +15,7 @@ import { parseEnvStyleArgs } from "./env-args.js";
 
 /** Words of /call, /stt and /ptt: never alias names. */
 export const VOICE_WORDS = Object.freeze(new Set([
-  "help", "usage", "?", "status", "devices", "sources", "talk", "send", "cancel", "mute", "unmute", "hangup", "end", "stop",
+  "help", "usage", "?", "status", "settings", "devices", "sources", "talk", "send", "cancel", "mute", "unmute", "hangup", "end", "stop",
   "off", "on", "start", "vad", "ptt", "aliases", "follow", "hold", "local-vad", "localvad", "local_vad", "local-vad-ptt",
   "local-vad-hold", "ptt-vad",
 ]));

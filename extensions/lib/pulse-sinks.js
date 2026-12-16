@@ -1,6 +1,7 @@
 // Explicit Pulse sink management for /tts focus and /tts solo. No shell, no
 // default-sink mutation, and no commands run merely by importing this module.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 
 export const SOLO_OWNER_PROPERTY = "agent.utils.solo.owner";
@@ -33,14 +34,18 @@ export function pulsePropertiesArgument(properties) {
   return `sink_properties='${entries.replace(/'/g, "\\'")}'`;
 }
 
-export function createPulseSinks({ env = process.env, execFileImpl = execFile, timeoutMs = 5000 } = {}) {
-  const invoke = (server, args) => new Promise((resolve, reject) => {
+export function createPulseSinks({ env = process.env, execFileImpl = execFile, spawnImpl = spawn, pactl = "pactl", timeoutMs = 5000 } = {}) {
+  const command = (server, args) => {
     const selected = pulseServer(server, env);
     const childEnv = { ...env, LC_ALL: "C" }; // Stable diagnostic classifications.
     for (const key of Object.keys(childEnv)) if (/(?:API_KEY|DAEMON_TOKEN|DAMEON_TOKEN)$/.test(key)) delete childEnv[key];
     if (selected === null) delete childEnv.PULSE_SERVER;
     else childEnv.PULSE_SERVER = selected;
-    execFileImpl("pactl", [...(selected === null ? [] : ["--server", selected]), ...args], {
+    return { argv: [...(selected === null ? [] : ["--server", selected]), ...args], childEnv };
+  };
+  const invoke = (server, args) => new Promise((resolve, reject) => {
+    const { argv, childEnv } = command(server, args);
+    execFileImpl(pactl, argv, {
       env: childEnv, timeout: timeoutMs, maxBuffer: MAX_OUTPUT, encoding: "utf8", killSignal: "SIGKILL",
     }, (error, stdout = "", stderr = "") => {
       if (error) {
@@ -135,5 +140,20 @@ export function createPulseSinks({ env = process.env, execFileImpl = execFile, t
     if (remaining?.properties?.[marker] === allocation.owner) throw unloadError || new Error("Solo sink removal was not confirmed");
     return { state: "removed" };
   };
-  return { ensure, cleanup, list, find };
+  // Event-driven only while a call owns a mute. Keep the child's credentials and
+  // server selection identical to those used to change and restore the sink.
+  const watchSinks = (server, change) => {
+    const { argv, childEnv } = command(server, ["subscribe"]);
+    const proc = spawnImpl(pactl, argv, { env: childEnv, stdio: ["ignore", "pipe", "ignore"] });
+    const lines = createInterface({ input: proc.stdout });
+    proc.on("error", () => lines.close());
+    lines.on("line", line => {
+      const match = /on sink #(\d+)$/.exec(line);
+      if (match) change(Number(match[1]));
+    });
+    return () => { lines.close(); proc.kill(); };
+  };
+  const defaultSink = async server => (await invoke(server, ["get-default-sink"])).trim();
+  const setMute = (server, index, muted) => invoke(server, ["set-sink-mute", String(moduleId(index)), muted ? "1" : "0"]);
+  return { ensure, cleanup, list, find, defaultSink, setMute, watchSinks };
 }
