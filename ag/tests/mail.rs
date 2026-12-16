@@ -274,6 +274,37 @@ fn object(text: &str) -> Value {
 }
 
 #[tokio::test]
+async fn later_pages_include_idle_mail_even_when_all_of_it_has_settled() {
+    let dir = tempfile::tempdir().unwrap();
+    let token = write_token(dir.path());
+    let mut fake = sample_fake(now_ms());
+    fake.chord_sessions[1]["liveWork"] = json!(false);
+    fake.chord_sessions[1]["activeAt"] = json!(1);
+    let held = fake.mail_docs[0].1.clone();
+    for i in 0..202 {
+        let id = format!("worker-{i}");
+        fake.chord_sessions
+            .insert(0, json!({"id":id, "activeAt":1}));
+        fake.mail_docs.push((id, held.clone()));
+    }
+    let (addr, _) = fake_host_with(fake);
+    let fleet = MailFleet::new(vec![(
+        Host {
+            name: "vega".into(),
+            ..Host::local()
+        },
+        Some(endpoint(addr, &token)),
+    )]);
+    let board = fleet.refresh().await;
+    assert_eq!(board.idle_mailboxes, 203);
+    assert_eq!(board.mailboxes.len(), 204);
+    assert_eq!(board.nodes[0].skipped, 0);
+    let settled = board.mailboxes.last().unwrap();
+    assert_eq!(settled.title, "gallery");
+    assert!(!settled.working && settled.pending == 0);
+}
+
+#[tokio::test]
 async fn fleet_reads_held_and_working_mailboxes_skips_archived_and_classifies_delivery() {
     let dir = tempfile::tempdir().unwrap();
     let token = write_token(dir.path());

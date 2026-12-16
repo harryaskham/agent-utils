@@ -839,9 +839,16 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
                     .as_millis() as u64;
+                let offset = params["after"]
+                    .as_str()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let limit = params["limit"].as_u64().unwrap_or(100) as usize;
                 let items: Vec<Value> = s
                     .chord_sessions
                     .iter()
+                    .skip(offset)
+                    .take(limit)
                     .map(|row| {
                         let mut row = row.clone();
                         if let Some(sid) = row["id"].as_str() {
@@ -870,7 +877,12 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                         row
                     })
                     .collect();
-                Some(json!({"items": items}))
+                let end = offset + items.len();
+                let mut page = json!({"items": items});
+                if end < s.chord_sessions.len() {
+                    page["next"] = json!(end.to_string());
+                }
+                Some(page)
             }
             "session.models" => Some(json!({"items": state.lock().unwrap().models.clone()})),
             "session.usage" => {

@@ -133,7 +133,7 @@ enum Commands {
     },
     /// Active pi-daemon A2A mailboxes across the fleet (held mail and scheduled wakes); show, wake and cancel act on them.
     Mail {
-        /// Include active working mailboxes with no unread held mail.
+        /// Include mailboxes with only settled mail, even when idle.
         #[arg(long)]
         all: bool,
         #[command(subcommand)]
@@ -1569,10 +1569,7 @@ fn print_switchboard(board: &ag::switchboard::Switchboard, color: bool) -> Resul
         paint(
             color,
             "2",
-            &format!(
-                "{} routed · {} on a call · active in the last {}m",
-                board.routed, board.calls, board.window_minutes
-            )
+            &format!("{} routed · {} on a call", board.routed, board.calls)
         )
     ));
     let host_width = board.agents.iter().map(|a| a.host.len()).max().unwrap_or(0);
@@ -1751,6 +1748,10 @@ fn print_mail(board: &ag::mail::MailBoard, all: bool, color: bool) -> Result<u8>
                 ));
                 out.push('\n');
             }
+            _ if node.skipped > 0 => out.push_str(&format!(
+                "{} · {} unreadable mailboxes\n",
+                node.host, node.skipped
+            )),
             _ => {}
         }
     }
@@ -1960,19 +1961,7 @@ fn print_sessions(board: &ag::sessions::Sessions, color: bool) -> Result<u8> {
         out.push_str(&format!(
             "{}  {}\n",
             paint(color, "1", &node.host),
-            paint(
-                color,
-                "2",
-                &format!(
-                    "{} sessions{}",
-                    node.sessions,
-                    if node.skipped > 0 {
-                        format!(" · {} idle longer", node.skipped)
-                    } else {
-                        String::new()
-                    }
-                )
-            )
+            paint(color, "2", &format!("{} sessions", node.sessions))
         ));
         for (session, row) in board.sessions[at..at + node.sessions]
             .iter()
@@ -2001,10 +1990,9 @@ fn print_sessions(board: &ag::sessions::Sessions, color: bool) -> Result<u8> {
         color,
         "2",
         &format!(
-            "{} sessions · {} working · active in the last {}",
+            "{} sessions · {} working",
             board.sessions.len(),
-            board.working,
-            short_duration(board.window_minutes * 60_000)
+            board.working
         ),
     ));
     text(&out)?;
@@ -2093,12 +2081,7 @@ fn print_loops(fleet: &ag::loops::FleetLoops, color: bool) -> Result<u8> {
     out.push_str(&paint(
         color,
         "2",
-        &format!(
-            "{} loops · {} goals · sessions active in the last {}",
-            fleet.loops,
-            fleet.goals,
-            short_duration(fleet.window_ms)
-        ),
+        &format!("{} loops · {} goals", fleet.loops, fleet.goals),
     ));
     text(&out)?;
     Ok(0)

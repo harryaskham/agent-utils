@@ -46,7 +46,9 @@ For other clients the routes are additive: `GET /api/mail` (`?fresh=1`), `GET /a
 
 ## Sessions, and how agents sound (ag 0.12)
 
-The dash's new **Sessions** tab and `ag sessions` list what every pi-daemon session of the fleet runs on, and change it for one session or for many at once: the model and thinking level, the context limit (and compact now), visual thoughts and their style, and whether the session is a Cacophony agent. The same selection takes a message for its agents (steered into a working turn, or queued after it), and Stop, Kill jobs, Archive and Rename. Nothing is sent until **Apply**; what interrupts is pressed twice; what a session refused is listed by session and the change is kept.
+**All** includes every unarchived agent. **Recent** narrows the list to working agents and those active in the last day by default. Loops, Switchboard and Mail also check long-idle sessions, including paused goals and mailboxes with only settled messages. Images, audio and speech come from the node archives and feeds independently of session activity.
+
+The dash's **Sessions** tab and `ag sessions` list what every pi-daemon session of the fleet runs on, and change it for one session or for many at once: the model and thinking level, the context limit (and compact now), visual thoughts and their style, and whether the session is a Cacophony agent. The same selection takes a message for its agents (steered into a working turn, or queued after it), and Stop, Kill jobs, Archive and Rename. Nothing is sent until **Apply**; what interrupts is pressed twice; what a session refused is listed by session and the change is kept.
 
 ![Sessions](assets/ag/sessions/sessions-edit-dark-1440x900.png)
 

@@ -1939,7 +1939,7 @@ fn loops_list_every_live_loop_schedule_and_goal_from_each_pi_daemon_over_chord()
             ("chord-quiet".into(), json!({"last": 0, "loops": {}})),
             (
                 "chord-old".into(),
-                json!({"loops": {"1": {"taskId": "9", "prompt": "never read", "intervalSecs": 60, "startedAt": 0}}}),
+                json!({"loops": {"1": {"taskId": "9", "prompt": "monthly review", "intervalSecs": 60, "startedAt": 0}}}),
             ),
         ],
         ..Default::default()
@@ -1961,28 +1961,32 @@ fn loops_list_every_live_loop_schedule_and_goal_from_each_pi_daemon_over_chord()
     config.pi_daemon.settings = Some(pi_settings.display().to_string());
     manager.save(&fixture.config, &config).unwrap();
 
+    // The first page ends in idle sessions, before the last schedule.
+    fake.lock().unwrap().chord_sessions.splice(
+        2..2,
+        (0..200).map(|i| {
+            json!({
+                "id": format!("idle-{i}"), "activeAt": now - 20 * day,
+            })
+        }),
+    );
     let (code, listed) = fixture.json(&["--json", "loops"]);
     assert_eq!(code, 0, "{listed}");
     let data = &listed["data"];
     assert_eq!(
         (data["loops"].as_u64(), data["goals"].as_u64()),
-        (Some(2), Some(1)),
+        (Some(3), Some(1)),
         "{data}"
     );
     let node = &data["nodes"][0];
     assert_eq!(node["host"], "alpha");
     assert_eq!(node["state"], "ok");
-    assert_eq!(
-        node["read"], 2,
-        "only sessions active in the window are read"
-    );
-    assert_eq!(node["skipped"], 1);
+    assert_eq!(node["read"], 203);
+    assert_eq!(node["skipped"], 0);
+    assert_eq!(data["window_ms"], 0);
     let sessions = node["sessions"].as_array().unwrap();
-    assert_eq!(
-        sessions.len(),
-        1,
-        "sessions without live loops are left out"
-    );
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[1]["loops"][0]["prompt"], "monthly review");
     assert_eq!(sessions[0]["title"], "release");
     assert_eq!(sessions[0]["working"], true);
     let loops = sessions[0]["loops"].as_array().unwrap();
@@ -2015,7 +2019,7 @@ fn loops_list_every_live_loop_schedule_and_goal_from_each_pi_daemon_over_chord()
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     let out = String::from_utf8_lossy(&out.stdout);
-    assert!(out.contains("⟳ alpha  3 live · 2 sessions read"), "{out}");
+    assert!(out.contains("⟳ alpha  4 live · 203 sessions read"), "{out}");
     assert!(
         out.contains("#2   cron 0 9 * * 1-5 (Europe/London) · next"),
         "{out}"
@@ -2024,5 +2028,5 @@ fn loops_list_every_live_loop_schedule_and_goal_from_each_pi_daemon_over_chord()
         out.contains("#3   goal · 2/50 nudges  all tests pass"),
         "{out}"
     );
-    assert!(out.contains("2 loops · 1 goals"), "{out}");
+    assert!(out.contains("3 loops · 1 goals"), "{out}");
 }

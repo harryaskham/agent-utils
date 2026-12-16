@@ -230,8 +230,8 @@ fn each_live_session_is_listed_with_its_model_context_and_visual_thoughts() {
             &board["nodes"][0]["sessions"],
             &board["nodes"][0]["skipped"]
         ),
-        (&json!(3), &json!(1)),
-        "the archived session is not counted; the one idle for days is left out"
+        (&json!(4), &json!(0)),
+        "only the archived session is left out"
     );
     let titles: Vec<&str> = board["sessions"]
         .as_array()
@@ -239,9 +239,15 @@ fn each_live_session_is_listed_with_its_model_context_and_visual_thoughts() {
         .iter()
         .map(|s| s["title"].as_str().unwrap())
         .collect();
-    assert_eq!(titles, ["builder", "planner", "vega-dev-0"], "by title");
+    assert_eq!(
+        titles,
+        ["builder", "long idle", "planner", "vega-dev-0"],
+        "by title"
+    );
     assert_eq!(board["working"], 1);
     assert_eq!(board["window_minutes"], 1440);
+    assert_eq!(session(board, "planner")["recent"], true);
+    assert_eq!(session(board, "long idle")["recent"], false);
 
     // The node's models, once, with their thinking levels.
     assert_eq!(
@@ -313,7 +319,43 @@ fn each_live_session_is_listed_with_its_model_context_and_visual_thoughts() {
         text.contains("proj · visiting-1a2b") && text.contains("proj · managed"),
         "{text}"
     );
-    assert!(text.contains("3 sessions · 1 working"), "{text}");
+    assert!(text.contains("4 sessions · 1 working"), "{text}");
+}
+
+#[test]
+fn all_reaches_idle_sessions_past_ten_pages_once() {
+    let fixture = Fixture::new(Fake::default(), "");
+    {
+        let mut state = fixture.fake.lock().unwrap();
+        state.chord_sessions = (0..705).map(|i| json!({
+            "id": format!("s-{i}"), "title": format!("worker-{i}"),
+            "profile": "personal", "activeAt": 1, "model": "copilot/small", "thinkingLevel": "low"
+        })).collect();
+        let repeated = state.chord_sessions[0].clone();
+        state.chord_sessions.push(repeated);
+    }
+    let (code, listed) = fixture.json(&["sessions"]);
+    assert_eq!(code, 0);
+    assert_eq!(listed["data"]["sessions"].as_array().unwrap().len(), 705);
+    assert_eq!(
+        session(&listed["data"], "worker-704")["model"],
+        "copilot/small"
+    );
+    assert!(fixture.calls().is_empty());
+    let (code, changed) = fixture.json(&["sessions", "set", "--all", "--model", "copilot/big"]);
+    assert_eq!(code, 0);
+    assert_eq!(changed["data"]["sent"], 705);
+    assert_eq!(fixture.calls().len(), 705);
+    assert!(
+        fixture
+            .fake
+            .lock()
+            .unwrap()
+            .chord_sessions
+            .iter()
+            .take(705)
+            .all(|row| row["model"] == "copilot/big")
+    );
 }
 
 #[test]
@@ -434,7 +476,7 @@ fn a_change_is_applied_part_by_part_and_the_next_read_shows_it() {
     ]);
     assert_eq!(code, 0, "{sent}");
     let receipts = sent["data"]["receipts"].as_array().unwrap();
-    assert_eq!(receipts.len(), 3);
+    assert_eq!(receipts.len(), 4);
     let managed = receipts
         .iter()
         .find(|r| r["agent"] == "vega/vega-dev-0")
@@ -494,6 +536,7 @@ fn sessions_are_registered_with_cacophony_and_deregistered_by_their_own_commands
         pair(&fixture.submits()),
         [
             ("chord-b", "/caco-agent-register"),
+            ("chord-old", "/caco-agent-register"),
             ("chord-a", "/caco-agent-register")
         ],
         "nothing is sent to the managed agent"
@@ -509,7 +552,7 @@ fn sessions_are_registered_with_cacophony_and_deregistered_by_their_own_commands
     assert_eq!(code, 3, "{sent}");
     assert_eq!(
         (&sent["data"]["sent"], &sent["data"]["failed"]),
-        (&json!(2), &json!(1))
+        (&json!(3), &json!(1))
     );
     assert_eq!(
         of(&sent["data"], "vega/vega-dev-0")["error"],
@@ -519,6 +562,7 @@ fn sessions_are_registered_with_cacophony_and_deregistered_by_their_own_commands
         pair(&fixture.submits()),
         [
             ("chord-b", "/caco-agent-deregister"),
+            ("chord-old", "/caco-agent-deregister"),
             ("chord-a", "/caco-agent-deregister")
         ]
     );
@@ -643,7 +687,7 @@ fn what_a_session_cannot_take_is_refused_and_nothing_reaches_an_agent_as_a_promp
         vec!["sessions", "set", "-a", "planner", "--context", "lots"],
         vec!["sessions", "set", "-a", "planner", "--thoughts", "maybe"],
         vec!["sessions", "set", "-a", "nobody", "--compact"],
-        vec!["sessions", "set", "-a", "long idle", "--compact"],
+        vec!["sessions", "set", "-a", "archived", "--compact"],
     ] {
         let out = fixture.command().arg("--json").args(&bad).output().unwrap();
         assert!(!out.status.success(), "{bad:?}");
@@ -669,7 +713,7 @@ fn what_a_session_cannot_take_is_refused_and_nothing_reaches_an_agent_as_a_promp
         "off",
     ]);
     assert_eq!(code, 3, "{sent}");
-    assert_eq!(sent["data"]["failed"], 6);
+    assert_eq!(sent["data"]["failed"], 8);
     assert!(
         sent["data"]["receipts"]
             .as_array()
@@ -788,8 +832,8 @@ fn a_message_reaches_the_selected_agents_and_a_session_is_stopped_renamed_or_arc
         "report -v when done",
     ]);
     assert_eq!(code, 0, "{sent}");
-    assert_eq!(sent["data"]["sent"], 3);
-    assert_eq!(fixture.submits().len(), 3);
+    assert_eq!(sent["data"]["sent"], 4);
+    assert_eq!(fixture.submits().len(), 4);
     assert!(busy().iter().all(|(_, mode)| mode == "followUp"));
 
     // A session's own command runs there, and says what it did; pi-daemon's
@@ -910,7 +954,7 @@ fn a_message_reaches_the_selected_agents_and_a_session_is_stopped_renamed_or_arc
         .iter()
         .map(|s| s["title"].as_str().unwrap())
         .collect();
-    assert_eq!(titles, ["vega-dev-0"]);
+    assert_eq!(titles, ["long idle", "vega-dev-0"]);
 }
 
 struct Running(Child);
@@ -1025,7 +1069,7 @@ fn the_dash_serves_the_sessions_live_and_changes_them_only_for_its_own_page() {
     let state = get_json(address, "/api/state");
     assert_eq!(
         state["sessions"],
-        json!({"enabled": true, "sessions": 3, "working": 1, "observed_ms": board["observed_ms"]})
+        json!({"enabled": true, "sessions": 4, "working": 1, "observed_ms": board["observed_ms"]})
     );
 
     // The live stream starts with them.
@@ -1106,7 +1150,7 @@ fn the_dash_serves_the_sessions_live_and_changes_them_only_for_its_own_page() {
         address,
         "/api/sessions/set",
         &mine,
-        &json!({"sessions": ["vega/chord-old"], "compact": true}),
+        &json!({"sessions": ["vega/chord-e"], "compact": true}),
     );
     assert_eq!(status, 200);
     assert_eq!(done["receipts"][0]["error"], "not a session listed now");

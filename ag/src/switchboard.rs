@@ -34,34 +34,23 @@ use std::{
     time::Duration,
 };
 
-/// Sessions read per node at most, most recently active first.
-pub const MAX_SESSIONS: usize = 128;
-/// A session idle longer than this is not asked for its voice document: a
-/// call older than that is found by its capture stream.
-const VOICE_WINDOW_MS: u64 = 24 * 3600 * 1000;
-/// Catalogue rows asked of a node (most recently active first).
-const LIST_LIMIT: usize = 200;
-/// Agents one command may address.
-pub const MAX_TARGETS: usize = 128;
+pub use crate::chord::MAX_TARGETS;
 /// Characters of a command's arguments.
 pub const MAX_ARGS: usize = 400;
 /// Characters of a voice's or a style's name, and of a prefix or suffix.
 pub const MAX_VOICE: usize = 120;
 pub const MAX_AFFIX: usize = 120;
-/// Roster entries kept (live and gone).
-pub const MAX_ROSTER: usize = 512;
+/// Departed slots retained in addition to all current agents.
+const MAX_GONE: usize = 512;
 /// Saved speech settings are re-read every this many reads (the voice
 /// document and the catalogue every read): the module state carries the
 /// session's spoken ledger, some 16 KiB.
 const SPEECH_EVERY: u64 = 5;
-const NODE_TIMEOUT: Duration = Duration::from_secs(20);
+const NODE_TIMEOUT: Duration = Duration::from_secs(60);
 const PACTL_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_PACTL_BYTES: usize = 8 * 1024 * 1024;
 /// A node that could not be reached is tried again after this long.
 const RETRY_MS: u64 = 60_000;
-/// A node that was unreachable gets this long when it is tried again, so the
-/// rest of the board does not wait on it.
-const RETRY_TIMEOUT: Duration = Duration::from_secs(3);
 const PULSE_PORT: u16 = 4713;
 /// Pulse servers read at most.
 const MAX_SERVERS: usize = 8;
@@ -1152,29 +1141,6 @@ fn on_node(stream_host: &str, node: &str) -> bool {
     host == node || host.starts_with(&format!("{node}."))
 }
 
-/// Every agent stream open on these servers: its label, and its client's host.
-#[derive(Clone, Debug, Default)]
-pub struct OpenStreams(Vec<(String, Option<String>)>);
-impl OpenStreams {
-    fn of<'a>(views: impl Iterator<Item = &'a PulseView>) -> Self {
-        Self(
-            views
-                .flat_map(|view| view.playing.iter().chain(&view.recording))
-                .filter_map(|stream| {
-                    stream_kind(&stream.name)
-                        .map(|(_, label)| (label.to_owned(), stream.host.clone()))
-                })
-                .collect(),
-        )
-    }
-    /// One of them is a session's: its label, from that session's node.
-    fn has(&self, labels: &[String], node: &str) -> bool {
-        self.0.iter().any(|(label, host)| {
-            labels.contains(label) && host.as_deref().is_none_or(|host| on_node(host, node))
-        })
-    }
-}
-
 struct Ports {
     /// (server form, name) → port.
     map: BTreeMap<(String, String), Port>,
@@ -1397,9 +1363,7 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
         }
     }
 
-    // Agents: working, recently active, on a call, or with a stream open.
-    let window_ms = config.window_minutes.saturating_mul(60_000);
-    let open = OpenStreams::of(pulse.iter().filter_map(|(_, view)| view.as_ref().ok()));
+    // All unarchived agents, including those with no recent activity.
     let mut agents: Vec<Agent> = vec![];
     let mut labels: Vec<(usize, Vec<String>)> = vec![];
     for node in nodes {
@@ -1413,14 +1377,6 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
                 ],
             );
             let key = format!("{}/{}", node.host, session.id);
-            let live = session.working
-                || session.call.is_some()
-                || now_ms.saturating_sub(session.active_at_ms) <= window_ms
-                || open.has(&names, &node.host)
-                || roster.keys.contains(&key);
-            if !live {
-                continue;
-            }
             let saved = session.saved.clone().unwrap_or_default();
             let report = reports.get(&key).filter(|r| {
                 r.fingerprint
@@ -1683,10 +1639,10 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
         roster.pinned_ms = now_ms;
         roster.pinned = roster.keys.len();
     }
-    if roster.keys.len() > MAX_ROSTER {
+    if roster.keys.len() > agents.len() + MAX_GONE {
         // Full: the gone make room first, from the front.
         let live: HashSet<&String> = agents.iter().map(|a| &a.key).collect();
-        let mut excess = roster.keys.len() - MAX_ROSTER;
+        let mut excess = roster.keys.len() - agents.len() - MAX_GONE;
         let mut dropped_pinned = 0;
         let pinned = roster.pinned;
         let mut index = 0;
@@ -1702,7 +1658,6 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
             !drop
         });
         roster.pinned -= dropped_pinned;
-        roster.keys.truncate(MAX_ROSTER);
     }
     for agent in &agents {
         if roster.titles.get(&agent.key) != Some(&agent.title) {
@@ -2298,7 +2253,6 @@ fn load_roster(path: &std::path::Path) -> Roster {
         .and_then(|bytes| serde_json::from_slice::<Roster>(&bytes).ok())
         .map(|mut roster| {
             roster.keys.retain(|key| agent_key(key).is_ok());
-            roster.keys.truncate(MAX_ROSTER);
             roster.pinned = roster.pinned.min(roster.keys.len());
             let kept: HashSet<&String> = roster.keys.iter().collect();
             roster
@@ -2349,65 +2303,19 @@ fn document_params(session: &str, kind: &str, key: Option<&str>) -> Value {
 }
 
 /// One node's live sessions with their speech settings and voice documents.
-async fn read_link(
-    link: &mut NodeLink,
-    endpoint: &Endpoint,
-    window_ms: u64,
-    now_ms: u64,
-    open: &OpenStreams,
-    keep: &HashSet<String>,
-) -> Result<Vec<SessionRead>> {
+async fn read_link(link: &mut NodeLink, endpoint: &Endpoint) -> Result<Vec<SessionRead>> {
     if link.chord.is_none() {
-        link.chord = Some(Chord::connect(endpoint).await?);
+        link.chord = Some(if link.retry_ms > 0 {
+            Chord::reconnect(endpoint).await?
+        } else {
+            Chord::connect(endpoint).await?
+        });
     }
     let chord = link.chord.as_mut().expect("connected");
-    let page = chord
-        .call("sessions.list", json!({ "limit": LIST_LIMIT }))
-        .await?;
-    let age = |row: &Value| now_ms.saturating_sub(number(row.get("activeAt")));
-    let working = |row: &Value| row.get("liveWork").and_then(Value::as_bool) == Some(true);
+    let mut rows = chord.sessions(false).await?;
+    rows.retain(|row| row["isArchived"] != true);
     link.reads += 1;
-    let sweep = link.dirty || link.reads % SPEECH_EVERY == 1;
-    let all_speech = sweep;
-    link.dirty = false;
-    // Whoever is live by the catalogue, the roster, an open stream or a call
-    // last seen is asked for its voice document at every read; the idle rest
-    // (a call may have started in one) at every sweep.
-    let node = link.last.host.clone();
-    let on_call: HashSet<&str> = link
-        .last
-        .sessions
-        .iter()
-        .filter(|s| s.call.is_some())
-        .map(|s| s.id.as_str())
-        .collect();
-    let hot = |row: &Value| {
-        let id = row["id"].as_str().unwrap_or_default();
-        working(row)
-            || age(row) <= window_ms
-            || keep.contains(id)
-            || on_call.contains(id)
-            || open.has(
-                &session_labels(
-                    id,
-                    &[
-                        row.get("name").and_then(Value::as_str),
-                        row.get("title").and_then(Value::as_str),
-                    ],
-                ),
-                &node,
-            )
-    };
-    let rows: Vec<&Value> = page
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|row| row.get("isArchived").and_then(Value::as_bool) != Some(true))
-        .filter(|row| row.get("id").and_then(Value::as_str).is_some())
-        .filter(|row| hot(row) || (sweep && age(row) <= VOICE_WINDOW_MS))
-        .take(MAX_SESSIONS)
-        .collect();
+    let all_speech = std::mem::take(&mut link.dirty) || link.reads % SPEECH_EVERY == 1;
     let voices = chord
         .batch(
             rows.iter()
@@ -2434,23 +2342,12 @@ async fn read_link(
             .filter(|n| !n.is_empty())
             .map(str::to_owned);
         let title = row_text(row, "title");
-        let labels = session_labels(
-            &id,
-            &[
-                call.as_ref().and_then(|c| c.label.as_deref()),
-                name.as_deref(),
-                Some(title.as_str()),
-            ],
-        );
-        if !(call.is_some() || hot(row) || open.has(&labels, &node)) {
-            continue;
-        }
         sessions.push(SessionRead {
             title,
             name,
             profile: row_text(row, "profile"),
             cwd: row_text(row, "cwd"),
-            working: working(row),
+            working: row["liveWork"] == true,
             active_at_ms: number(row.get("activeAt")),
             saved: None,
             call,
@@ -2597,10 +2494,7 @@ impl Board {
         let now_ms = crate::doctor::now_ms();
         let answers = self.answers.load(std::sync::atomic::Ordering::SeqCst);
         let sb = &self.config.switchboard;
-        let window_ms = sb.window_minutes.saturating_mul(60_000);
-
-        // The Pulse servers settings name, first: an open stream makes its
-        // session live however long it has been idle.
+        // Start with the Pulse servers named by settings.
         let mut servers: Vec<String> = vec![];
         let add = |servers: &mut Vec<String>, server: Option<&String>| {
             if let Some(server) = server.filter(|s| !s.trim().is_empty()) {
@@ -2616,7 +2510,6 @@ impl Board {
         }
         let mut seen = HashSet::new();
         let (_, mut pulse) = self.read_servers(&servers, &mut seen).await;
-        let open = OpenStreams::of(pulse.iter().filter_map(|(_, view)| view.as_ref().ok()));
 
         let mut links = self.links.lock().await;
         for (host, _) in &self.targets {
@@ -2633,22 +2526,8 @@ impl Board {
                 },
             });
         }
-        let open = &open;
-        // Sessions on the roster are read however long they have idled.
-        let mut on_roster: HashMap<String, HashSet<String>> = HashMap::new();
-        for key in &guard(&self.roster).keys {
-            if let Some((host, session)) = key.split_once('/') {
-                on_roster
-                    .entry(host.to_owned())
-                    .or_default()
-                    .insert(session.to_owned());
-            }
-        }
-        let nobody = HashSet::new();
-        let (on_roster, nobody) = (&on_roster, &nobody);
         let reads = links.iter_mut().map(|(name, link)| {
             let endpoint = self.endpoint(name).cloned();
-            let keep = on_roster.get(name).unwrap_or(nobody);
             async move {
                 let Some(endpoint) = endpoint else {
                     link.last.state = "none".into();
@@ -2657,17 +2536,9 @@ impl Board {
                 if link.chord.is_none() && now_ms < link.retry_ms {
                     return;
                 }
-                let budget = if link.retry_ms > 0 && link.chord.is_none() {
-                    RETRY_TIMEOUT
-                } else {
-                    NODE_TIMEOUT
-                };
-                let read = tokio::time::timeout(
-                    budget,
-                    read_link(link, &endpoint, window_ms, now_ms, open, keep),
-                )
-                .await
-                .unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
+                let read = tokio::time::timeout(NODE_TIMEOUT, read_link(link, &endpoint))
+                    .await
+                    .unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
                 match read {
                     Ok(sessions) => {
                         link.retry_ms = 0;
@@ -3519,7 +3390,7 @@ mod tests {
         let b = board(&nodes(), &HashMap::new(), &mut roster);
         let agent = |key: &str| b.agents.iter().find(|a| a.key == key).unwrap().clone();
         let sink = |id: &str| b.sinks.iter().find(|p| p.id == id).unwrap().clone();
-        assert_eq!(b.agents.len(), 4, "the long idle session is not live");
+        assert_eq!(b.agents.len(), 5, "long idle sessions keep their routes");
 
         // Never set anything: the fleet's defaults, assumed.
         let a = agent("alpha/chord-aaaa1111ffff");
@@ -3576,7 +3447,7 @@ mod tests {
         assert_eq!(tts.roles, ["tts", "choices"]);
         assert_eq!(
             (tts.state.as_str(), tts.routes, tts.live),
-            ("running", 1, 1)
+            ("running", 2, 1)
         );
         assert_eq!(tts.description.as_deref(), Some("Agent TTS"));
         let music = sink("10.0.0.9:4713/vsink_music");
@@ -3605,7 +3476,7 @@ mod tests {
                 sink: Some("10.0.0.9:4713/vsink_agent_call".into())
             }]
         );
-        assert_eq!((b.routed, b.calls), (3, 1));
+        assert_eq!((b.routed, b.calls), (4, 1));
     }
 
     #[test]
@@ -3616,11 +3487,17 @@ mod tests {
         let order: Vec<&str> = first.agents.iter().map(|a| a.title.as_str()).collect();
         assert_eq!(
             order,
-            ["harbour", "harbour", "alpha-caco-dev-0", "quiet one"]
+            [
+                "harbour",
+                "harbour",
+                "alpha-caco-dev-0",
+                "quiet one",
+                "long idle"
+            ]
         );
         assert_eq!(first.agents[0].host, "beta");
         assert!(first.agents.iter().all(|a| !a.fresh && !a.gone));
-        assert_eq!((roster.pinned_ms, roster.pinned), (NOW, 4));
+        assert_eq!((roster.pinned_ms, roster.pinned), (NOW, 5));
 
         // The managed agent reports itself speaking: reported over assumed.
         let mut reports = HashMap::new();
@@ -3654,7 +3531,8 @@ mod tests {
                 (2, "harbour", false, false),
                 (3, "alpha-caco-dev-0", false, false),
                 (4, "quiet one", false, true),
-                (5, "newcomer", true, false),
+                (5, "long idle", false, false),
+                (6, "newcomer", true, false),
             ]
         );
         let managed = &second.agents[2];
@@ -3672,7 +3550,7 @@ mod tests {
         let third = board(&changed, &reports, &mut roster);
         assert_eq!(third.agents[2].tts.basis, "assumed");
         assert!(
-            third.agents[4].fresh,
+            third.agents[5].fresh,
             "new since the pin, until it is pinned again"
         );
 
@@ -3691,7 +3569,8 @@ mod tests {
                 ("beta", "harbour"),
                 ("beta", "newcomer"),
                 ("alpha", "alpha-caco-dev-0"),
-                ("alpha", "harbour")
+                ("alpha", "harbour"),
+                ("alpha", "long idle")
             ]
         );
         assert!(again.agents.iter().all(|a| !a.fresh && !a.gone));

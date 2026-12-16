@@ -21,7 +21,10 @@ const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Requests one [`Chord::batch`] sends before reading their replies.
-pub const MAX_BATCH: usize = 512;
+// pi-daemon allows 64 in-flight calls per connection.
+pub const MAX_BATCH: usize = 48;
+/// Guard against oversized mutation inputs, not a limit on discovery.
+pub const MAX_TARGETS: usize = 10_000;
 
 /// `ws://node:7463/chord` from the node's pi-daemon `/ahp` endpoint.
 pub fn chord_url(endpoint: &Endpoint) -> Result<String> {
@@ -52,6 +55,16 @@ fn reply_error(method: &str, error: &Value) -> Error {
 
 impl Chord {
     pub async fn connect(endpoint: &Endpoint) -> Result<Self> {
+        Self::connect_with_timeout(endpoint, CONNECT_TIMEOUT).await
+    }
+
+    /// Retry the connection briefly, not the entire catalogue read. Once a node
+    /// is reachable again its sessions still need the full read budget.
+    pub async fn reconnect(endpoint: &Endpoint) -> Result<Self> {
+        Self::connect_with_timeout(endpoint, Duration::from_secs(3)).await
+    }
+
+    async fn connect_with_timeout(endpoint: &Endpoint, timeout: Duration) -> Result<Self> {
         let mut request = chord_url(endpoint)?
             .as_str()
             .into_client_request()
@@ -71,7 +84,7 @@ impl Chord {
             .max_message_size(Some(MAX_MESSAGE_BYTES))
             .max_frame_size(Some(MAX_MESSAGE_BYTES));
         let (socket, _) = tokio::time::timeout(
-            CONNECT_TIMEOUT,
+            timeout,
             tokio_tungstenite::connect_async_with_config(request, Some(config), true),
         )
         .await
@@ -134,15 +147,51 @@ impl Chord {
             .map_err(|_| Error::Transport(format!("{method} timed out")))?
     }
 
-    /// Send every request, then read their replies: one round trip for many
-    /// reads. Each result is its own (a failed request does not fail the
-    /// rest); a transport failure or the deadline fails the whole batch.
-    pub async fn batch(&mut self, requests: Vec<(&str, Value)>) -> Result<Vec<Result<Value>>> {
-        if requests.len() > MAX_BATCH {
-            return Err(Error::Limit(format!(
-                "a chord batch holds at most {MAX_BATCH} requests"
-            )));
+    /// Walk the whole catalogue, including sessions without recent activity.
+    /// A moving catalogue can repeat a session; never read or act on it twice.
+    pub async fn sessions(&mut self, with_model: bool) -> Result<Vec<Value>> {
+        let mut params = json!({"limit": if with_model { 64 } else { 200 }});
+        if with_model {
+            params["withModel"] = json!(true);
         }
+        let mut rows = Vec::new();
+        let mut ids = HashSet::new();
+        let mut cursors = HashSet::new();
+        loop {
+            let page = self.call("sessions.list", params.clone()).await?;
+            let items = page["items"]
+                .as_array()
+                .ok_or_else(|| Error::Transport("missing sessions.list items".into()))?;
+            for row in items {
+                if let Some(id) = row["id"].as_str().filter(|id| !id.is_empty()) {
+                    if ids.insert(id.to_owned()) {
+                        rows.push(row.clone());
+                    }
+                }
+            }
+            let Some(next) = page["next"].as_str().filter(|s| !s.is_empty()) else {
+                return Ok(rows);
+            };
+            if !cursors.insert(next.to_owned()) {
+                return Err(Error::Transport("sessions.list repeated a cursor".into()));
+            }
+            params["after"] = json!(next);
+        }
+    }
+
+    /// Keep request order across bounded flights. Each result is its own;
+    /// a transport failure or the deadline fails the whole read.
+    pub async fn batch(&mut self, requests: Vec<(&str, Value)>) -> Result<Vec<Result<Value>>> {
+        let mut replies = Vec::with_capacity(requests.len());
+        let mut pending = requests.into_iter();
+        while pending.len() > 0 {
+            let flight = pending.by_ref().take(MAX_BATCH).collect();
+            replies.extend(self.flight(flight).await?);
+        }
+        Ok(replies)
+    }
+
+    async fn flight(&mut self, requests: Vec<(&str, Value)>) -> Result<Vec<Result<Value>>> {
         let mut order = Vec::with_capacity(requests.len());
         let mut methods = HashMap::new();
         for (method, params) in requests {

@@ -23,10 +23,7 @@ use std::{
     time::Duration,
 };
 
-/// Sessions listed per node at most, most recently active first.
-pub const MAX_SESSIONS: usize = 128;
-/// Sessions one change addresses at most.
-pub const MAX_TARGETS: usize = 128;
+pub use crate::chord::MAX_TARGETS;
 /// Characters of a visual-thoughts style.
 pub const MAX_STYLE: usize = 300;
 /// A context limit is at least this many tokens (agent-utils' own floor).
@@ -37,13 +34,9 @@ pub const MAX_TITLE: usize = 200;
 pub const MAX_MESSAGE: usize = 8_000;
 /// What an action is: see [`ActInput`].
 pub const ACTIONS: [&str; 5] = ["message", "stop", "jobs", "archive", "rename"];
-/// pi-daemon lists at most this many sessions a page with their models.
-const LIST_PAGE: usize = 100;
-const MAX_PAGES: usize = 10;
-const NODE_TIMEOUT: Duration = Duration::from_secs(20);
+const NODE_TIMEOUT: Duration = Duration::from_secs(60);
 /// A node that failed is not tried again before this, and then briefly.
 const RETRY_MS: u64 = 60_000;
-const RETRY_TIMEOUT: Duration = Duration::from_secs(3);
 /// A profile's models and commands are read again after this.
 const CATALOGUE_MS: u64 = 5 * 60_000;
 /// An idle session's context is measured again every this many reads.
@@ -142,6 +135,9 @@ pub struct Session {
     /// The agent is working now.
     pub working: bool,
     pub active_at_ms: u64,
+    /// Working or active within the configured Recent window.
+    #[serde(default)]
+    pub recent: bool,
     /// `provider/model`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -166,7 +162,7 @@ pub struct Node {
     pub error: Option<String>,
     /// Sessions listed.
     pub sessions: usize,
-    /// Left out: idle longer than the window, or beyond the cap.
+    /// Legacy count; idle sessions are no longer skipped.
     pub skipped: usize,
     /// The models its sessions can run, by id (see [`Sessions::models`]).
     pub models: Vec<String>,
@@ -180,7 +176,7 @@ pub struct Sessions {
     /// Every model some node lists.
     pub models: Vec<Model>,
     pub working: usize,
-    /// Sessions active within this many minutes are listed (and those working now).
+    /// The optional Recent filter, never a limit on discovery.
     pub window_minutes: u64,
     pub observed_ms: u64,
     pub observed_at: String,
@@ -978,7 +974,6 @@ struct NodeRead {
     state: String,
     error: Option<String>,
     sessions: Vec<Session>,
-    skipped: usize,
     models: Vec<Model>,
 }
 
@@ -1017,11 +1012,15 @@ fn document(session: &str, key: &str) -> (&'static str, Value) {
 async fn read_link(
     link: &mut Link,
     endpoint: &Endpoint,
-    window_ms: u64,
     now_ms: u64,
-) -> Result<(Vec<Session>, usize, Vec<Model>)> {
+    window_ms: u64,
+) -> Result<(Vec<Session>, Vec<Model>)> {
     if link.chord.is_none() {
-        link.chord = Some(Chord::connect(endpoint).await?);
+        link.chord = Some(if link.retry_ms > 0 {
+            Chord::reconnect(endpoint).await?
+        } else {
+            Chord::connect(endpoint).await?
+        });
     }
     let chord = link.chord.as_mut().expect("connected");
     link.reads += 1;
@@ -1029,39 +1028,9 @@ async fn read_link(
     let host = link.last.host.clone();
 
     // The catalogue, most recently active first, with each session's model.
-    let age = |row: &Value| now_ms.saturating_sub(number(row.get("activeAt")).unwrap_or(0));
     let working = |row: &Value| row.get("liveWork").and_then(Value::as_bool) == Some(true);
-    let mut rows: Vec<Value> = vec![];
-    let mut after: Option<String> = None;
-    for _ in 0..MAX_PAGES {
-        let mut params = json!({ "limit": LIST_PAGE, "withModel": true });
-        if let Some(cursor) = &after {
-            params["after"] = json!(cursor);
-        }
-        let page = chord.call("sessions.list", params).await?;
-        let items = page
-            .get("items")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let past_window = items.iter().any(|row| age(row) > window_ms);
-        rows.extend(items);
-        match page.get("next").and_then(Value::as_str) {
-            Some(next) if !past_window => after = Some(next.to_owned()),
-            _ => break,
-        }
-    }
-    rows.retain(|row| {
-        row.get("isArchived").and_then(Value::as_bool) != Some(true)
-            && row.get("id").and_then(Value::as_str).is_some()
-    });
-    let total = rows.len();
-    let rows: Vec<&Value> = rows
-        .iter()
-        .filter(|row| working(row) || age(row) <= window_ms)
-        .take(MAX_SESSIONS)
-        .collect();
-    let skipped = total - rows.len();
+    let mut rows = chord.sessions(true).await?;
+    rows.retain(|row| row["isArchived"] != true);
     let id = |row: &Value| row["id"].as_str().unwrap_or_default().to_owned();
 
     // Each profile's models and commands, now and then.
@@ -1101,7 +1070,6 @@ async fn read_link(
     let active = |row: &Value| number(row.get("activeAt")).unwrap_or(0);
     let measure: Vec<&Value> = rows
         .iter()
-        .copied()
         .filter(|row| {
             sweep
                 || working(row)
@@ -1175,6 +1143,7 @@ async fn read_link(
             title,
             working: working(row),
             active_at_ms: active(row),
+            recent: working(row) || now_ms.saturating_sub(active(row)) <= window_ms,
             model: model_ref(row.get("model")),
             thinking: row
                 .get("thinkingLevel")
@@ -1215,7 +1184,7 @@ async fn read_link(
         }
     }
     models.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok((sessions, skipped, models))
+    Ok((sessions, models))
 }
 
 impl Fleet {
@@ -1271,22 +1240,18 @@ impl Fleet {
                 if link.chord.is_none() && now_ms < link.retry_ms {
                     return;
                 }
-                let budget = if link.retry_ms > 0 && link.chord.is_none() {
-                    RETRY_TIMEOUT
-                } else {
-                    NODE_TIMEOUT
-                };
-                let read =
-                    tokio::time::timeout(budget, read_link(link, &endpoint, window_ms, now_ms))
-                        .await
-                        .unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
+                let read = tokio::time::timeout(
+                    NODE_TIMEOUT,
+                    read_link(link, &endpoint, now_ms, window_ms),
+                )
+                .await
+                .unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
                 match read {
-                    Ok((sessions, skipped, models)) => {
+                    Ok((sessions, models)) => {
                         link.retry_ms = 0;
                         link.last.state = "ok".into();
                         link.last.error = None;
                         link.last.sessions = sessions;
-                        link.last.skipped = skipped;
                         link.last.models = models;
                     }
                     Err(error) => {
@@ -1333,7 +1298,7 @@ impl Fleet {
                 state: node.state.clone(),
                 error: node.error.clone(),
                 sessions: node.sessions.len(),
-                skipped: node.skipped,
+                skipped: 0,
                 models: node.models.iter().map(|m| m.id.clone()).collect(),
             })
             .collect();
@@ -1375,15 +1340,17 @@ impl Fleet {
 
     async fn apply(&self, sessions: &[String], steps: Vec<Step>) -> Result<SendReceipt> {
         let latest = self.latest();
+        let listed: HashMap<_, _> = latest
+            .iter()
+            .flat_map(|l| &l.sessions)
+            .map(|s| (s.key.as_str(), s))
+            .collect();
         let mut by_node: Vec<(String, Vec<Target>)> = vec![];
         let mut unlisted: Vec<Receipt> = vec![];
         let mut seen = HashSet::new();
         for key in sessions.iter().filter(|key| seen.insert(*key)) {
             let (host, _) = agent_key(key)?;
-            let Some(session) = latest
-                .as_ref()
-                .and_then(|l| l.sessions.iter().find(|s| s.key == *key))
-            else {
+            let Some(session) = listed.get(key.as_str()) else {
                 unlisted.extend(steps.iter().map(|step| Receipt {
                     agent: key.clone(),
                     text: step.text(),

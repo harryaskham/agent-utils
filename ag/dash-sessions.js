@@ -28,9 +28,10 @@ let selected=new Set(),anchor=null,filter='',draft={},result=null,armed='',armTi
 let whenBusy='steer',renaming=false;
 
 // ---- data ----------------------------------------------------------------
-const byKey=key=>data?.sessions.find(s=>s.key===key);
+let recent=false;
+const inScope=s=>!recent||s.recent;
 const chosen=()=>(data?.sessions||[]).filter(s=>selected.has(s.key));
-const shown=()=>{const q=filter.trim().toLowerCase();return(data?.sessions||[]).filter(s=>!q||`${s.title} ${s.host} ${s.model||''} ${s.cacophony?.project||''} ${s.cacophony?.agent||''}`.toLowerCase().includes(q))};
+const shown=()=>{const q=filter.trim().toLowerCase();return(data?.sessions||[]).filter(s=>inScope(s)&&(!q||`${s.title} ${s.host} ${s.id} ${s.model||''} ${s.cacophony?.project||''} ${s.cacophony?.agent||''}`.toLowerCase().includes(q)))};
 /** What a session is to Cacophony, in a word. */
 const standing=s=>s.cacophony?.kind||'not registered';
 const modelOf=id=>data?.models.find(m=>m.id===id);
@@ -44,7 +45,8 @@ function apply(next){
   // A read that arrives while a change is being sent waits for its answer.
   if(busy){pending=next;return}
   data=next;pending=null;
-  for(const key of [...selected])if(!byKey(key))selected.delete(key);
+  $('ss-recent').title=`Working or active in the last ${data.window_minutes} minutes`;
+  prune();
   if(!selected.size)reset();
   render();
 }
@@ -52,19 +54,23 @@ function open(){
   if(source||closed||!visible||document.hidden)return;
   source=new EventSource('/api/sessions/events');
   source.addEventListener('sessions',e=>{try{apply(JSON.parse(e.data))}catch{}status()});
-  source.onopen=status;source.onerror=status;
+  source.onopen=source.onerror=()=>status();
 }
 function shut(){source?.close();source=null}
-function status(){
+narrow.addEventListener('change',()=>status());
+function status(rows){
   const s=$('ss-status');let text='',cls='';
   if(!data)text=source&&source.readyState===2?'Not connected':'Reading the fleet…';
   else{
-    const skipped=data.nodes.reduce((n,x)=>n+x.skipped,0),failed=data.nodes.filter(n=>n.state==='error');
-    text=`${data.sessions.length} session${data.sessions.length===1?'':'s'} · ${data.working} working`+(skipped?` · ${skipped} idle longer`:'');
+    const failed=data.nodes.filter(n=>n.state==='error');
+    const n=(rows||shown()).length,total=data.sessions.length;
+    text=n===total?`${total} session${total===1?'':'s'} · ${data.working} working`:`${n} of ${total} sessions`;
     if(failed.length){text+=` · ${failed.map(n=>n.host).join(', ')} not read`;cls='warn'}
     if(visible&&source&&source.readyState!==1){text+=' · reconnecting';cls='warn'}
   }
-  s.textContent=text;s.title=text;s.className='status'+(cls?' '+cls:'');
+  s.textContent=narrow.matches?text.replace(' · ','\n'):text;
+  $('ss-filter').placeholder=narrow.matches?'Filter':'Session, node or model';
+  s.title=text;s.className='status'+(cls?' '+cls:'');
 }
 
 // ---- the list --------------------------------------------------------------
@@ -125,9 +131,9 @@ function row(s,providers){
   return r;
 }
 function render(){
-  status();
+  const rows=shown();status(rows);
   if(!data){list.replaceChildren();draw();return}
-  const rows=shown(),providers=new Set(data.sessions.map(s=>String(s.model||'').split('/')[0])).size;
+  const providers=new Set(data.sessions.map(s=>String(s.model||'').split('/')[0])).size;
   const kids=[];
   if(rows.length){
     const all=el('input',{type:'checkbox',class:'sk','aria-label':'Select every session shown'});
@@ -404,7 +410,20 @@ function rename(){
 }
 
 // ---- wiring ----------------------------------------------------------------
-$('ss-filter').oninput=e=>{filter=e.target.value;render()};
+// Filtering must never leave hidden targets armed for a bulk change.
+function prune(){
+  if(!selected.size)return;
+  const keys=new Set(shown().map(s=>s.key));
+  for(const key of selected)if(!keys.has(key)){selected.delete(key);disarm()}
+}
+function refilter(){
+  $('ss-all').setAttribute('aria-pressed',String(!recent));
+  $('ss-recent').setAttribute('aria-pressed',String(recent));
+  prune();anchor=null;list.scrollTop=0;changed();
+}
+$('ss-all').onclick=()=>{recent=false;refilter()};
+$('ss-recent').onclick=()=>{recent=true;refilter()};
+$('ss-filter').oninput=e=>{filter=e.target.value;refilter()};
 $('ss-message').onclick=()=>{root.classList.add('open');f.text?.focus()};
 $('ss-change').onclick=()=>{root.classList.add('open')};
 $('ss-clear').onclick=clear;
