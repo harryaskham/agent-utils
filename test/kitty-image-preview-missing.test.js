@@ -100,15 +100,37 @@ test("all missing hides inline/side UI, drops payloads and stops animation/cycle
   assert.equal(h.state.fileReconcileTimer, undefined); assert.equal(h.widgets.at(-1), undefined); assert.equal(h.statuses.at(-1), undefined);
 });
 
-test("idle visible gallery notices cleanup without navigation; shutdown cancels checks", async t => {
+test("idle visible gallery notices cleanup without navigation; shutdown cancels checks", { timeout: 10_000 }, async t => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   const h = await setup(t), file = await h.add("clean-me");
+  // The mock clock starts the check, but stat uses real I/O. Wait for the UI
+  // commit after deletion, bounded by the test runner's real clock (bd-c8f459).
+  const cleared = Promise.withResolvers();
+  const setWidget = h.ui.setWidget;
+  h.ui.setWidget = (id, factory) => {
+    setWidget(id, factory);
+    if (factory === undefined) cleared.resolve();
+  };
   await rm(file); t.mock.timers.tick(2000);
-  for (let i = 0; i < 100 && h.state.items.length; i++) await settle();
+  await cleared.promise;
   assert.equal(h.state.items.length, 0); assert.equal(h.widgets.at(-1), undefined);
+
+  // Observe the actual deferred work so the stale-access check runs after the
+  // second stat returns, even when it outlives shutdown by more than one turn.
+  const pending = [];
+  const { lifecycle } = h.state;
+  const defer = lifecycle.defer.bind(lifecycle);
+  lifecycle.defer = (callback, ...args) => defer(() => {
+    const work = callback();
+    pending.push(work);
+    return work;
+  }, ...args);
   await h.add("late");
-  t.mock.timers.tick(2000); // check may already have started its asynchronous stat
-  await h.retire(); t.mock.timers.tick(5000); await settle();
+  t.mock.timers.tick(2000);
+  assert.equal(h.state.fileReconcileBusy, true, "shutdown races an in-flight check");
+  await h.retire(); t.mock.timers.tick(5000);
+  await Promise.all(pending);
+  assert.equal(h.state.fileReconcileTimer, undefined);
   assert.equal(h.staleAccesses(), 0);
 });
 
