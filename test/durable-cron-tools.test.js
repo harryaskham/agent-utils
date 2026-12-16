@@ -315,6 +315,47 @@ test("a replaced cron's task ends without delivering and leaves its number to th
   assert.deepEqual([Object.keys(store.registry().loops), store.registry().loops["1"].taskId, store.registry().loops["1"].prompt], [["1"], "3", "newer words"]);
 });
 
+test("a held cron rechecks cancellation; a command racing call entry retries once without spending the occurrence", async t => {
+  const key = Symbol.for("pi-daemon.call");
+  const command = Symbol.for("pi-daemon.commandTask");
+  t.after(() => { delete globalThis[key]; delete globalThis[command]; });
+  globalThis[command] = { name: "pi-daemon.command", version: 1 };
+  for (const prompt of ["inbox", "/compact"]) {
+    const { store, task, tools, api } = setup();
+    await tools.create_cron.execute({ schedule: "@daily", prompt, occurrences: 1 }, api, {});
+    const { id, input } = store.tasks[0].record;
+    const due = runtime(store, id);
+    const checkpoint = { phase: "deliver", nextAt: input.firstAt, fired: 0 };
+    let blocked = true;
+    const waits = [];
+    globalThis[key] = {
+      async wait(rt) {
+        waits.push(rt.taskId);
+        if (prompt === "inbox") await tools.delete_cron.execute({ id: 1 }, api, {});
+      },
+      async active(tx, conversationId) {
+        assert.equal(typeof tx.doc, "function");
+        assert.equal(conversationId, 1);
+        return blocked;
+      },
+    };
+    const run = () => task.definition.phases.deliver({ input, state: { checkpoint } }, due.value, {});
+    await run();
+    assert.deepEqual(waits, [id]);
+    assert.deepEqual(due.submitted, []);
+    assert.equal(store.tasks.length, 1);
+    if (prompt === "inbox") assert.equal(due.commits[0].outcome.result.stopped, true);
+    else {
+      assert.deepEqual(due.commits, [{ status: "running", checkpoint }]);
+      blocked = false;
+      await run();
+      assert.deepEqual(waits, [id, id]);
+      assert.deepEqual(store.tasks[1].record.input, { text: prompt, requestId: `loop:${id}:1` });
+      assert.equal(due.commits[1].outcome.result.fired, 1);
+    }
+  }
+});
+
 test("a tick that waited for the agent's turn to end delivers nothing once its cron was deleted or replaced meanwhile", async () => {
   for (const change of [(tools, api) => tools.delete_cron.execute({ id: 1 }, api, {}), (tools, api) => tools.update_cron.execute({ id: 1, prompt: "new words" }, api, {})]) {
     const { store, task, tools, api } = setup();

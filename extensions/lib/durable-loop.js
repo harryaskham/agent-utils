@@ -18,6 +18,7 @@ import { parseAfterCommand } from "./after.js";
 import { localTimeZone, nextCronAt, parseCron, parseCronArgs, validTimeZone } from "./cron.js";
 import { watchedValue } from "./durable-watch.js";
 import { inputOrigin } from "./input-origin.js";
+import { callActive, submitBackground, waitForCallEnd } from "./durable-call.js";
 
 export const LOOP_TASK = "agent-utils.loop";
 /** A /goal's task (./durable-goal.js): its entries share the loops document and numbers. */
@@ -218,6 +219,8 @@ export function createLoopTask({ now = () => Date.now(), wait = sleep, timeZone 
   async function deliver(task, runtime, context) {
     const { prompt, deliverAs } = task.input;
     const checkpoint = task.state.checkpoint;
+    // Re-read stop/replacement after the call. Compute nextAt from delivery, not wake-up.
+    await waitForCallEnd(runtime, context);
     if (await stoppedNow(runtime, context)) {
       await finish(runtime, context, STOPPED);
       return;
@@ -232,20 +235,21 @@ export function createLoopTask({ now = () => Date.now(), wait = sleep, timeZone 
         const entry = inputOrigin("automation");
         // One request id per tick: a tick retried after a crash is the same submission.
         if (deliverAs === "steer") {
-          await conversation.submit({ type: "input", content, whenBusy: "steer", requestId, entry }, context);
+          await submitBackground(runtime, conversation, { type: "input", content, whenBusy: "steer", requestId, entry }, context);
         } else {
           try {
-            await conversation.submit({ type: "input", content, whenBusy: "reject", requestId, entry }, context);
+            await submitBackground(runtime, conversation, { type: "input", content, whenBusy: "reject", requestId, entry }, context);
           } catch (error) {
             if (error?.name !== "ConversationBusy") throw error;
             // Busy: deliver once, when its work ends; no ticks pile up meanwhile.
             await conversation.waitForIdle(context);
+            await waitForCallEnd(runtime, context);
             // Stopped or replaced while it waited (the agent's own turn may have done it): nothing to deliver.
             if (await stoppedNow(runtime, context)) {
               await finish(runtime, context, STOPPED);
               return;
             }
-            await conversation.submit({ type: "input", content, whenBusy: "followUp", requestId, entry }, context);
+            await submitBackground(runtime, conversation, { type: "input", content, whenBusy: "followUp", requestId, entry }, context);
           }
         }
       }
@@ -265,6 +269,11 @@ export function createLoopTask({ now = () => Date.now(), wait = sleep, timeZone 
       }
       // A command runs as a client's would, in its own task: created with this tick, so once.
       if (command !== undefined) {
+        // A call won the race to commit. Re-enter delivery with the same firing
+        // number; do not spend a capped occurrence or create a command task yet.
+        if (await callActive(tx, runtime.conversationId)) {
+          return { status: "running", checkpoint: { ...checkpoint, phase: "deliver" } };
+        }
         await tx.createTask(command, { text: prompt, requestId }, { ownership: { kind: "conversation" }, conversationId: runtime.conversationId, background: true });
       }
       if (nextAt === undefined) {

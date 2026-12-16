@@ -234,6 +234,24 @@ test("a tick waits until nextAt, delivers once and commits the next tick; a stop
   }
 });
 
+test("one overdue tick after a long call, including busy retry through the host with the same ID", async t => {
+  const key = Symbol.for("pi-daemon.call");
+  t.after(() => { delete globalThis[key]; });
+  const events = [];
+  globalThis[key] = {
+    wait: async rt => events.push(rt.conversationId),
+    submit(rt, conversation, draft, context) {
+      events.push([draft.requestId, draft.whenBusy]);
+      return conversation.submit(draft, context);
+    },
+  };
+  const after = await tick({ number: 4, prompt: "check", intervalSecs: 60, deliverAs: "followUp" },
+    { phase: "wait", nextAt: 1_500, fired: 2 }, { busy: true, now: 3_602_000 });
+  assert.deepEqual(events, ["c1", ["loop:t9:3", "reject"], "c1", ["loop:t9:3", "followUp"]]);
+  assert.equal(after.submitted.length, 1);
+  assert.equal(after.commits[0].checkpoint.nextAt, 3_661_500);
+});
+
 test("aborting the loop task removes its entry and commits an aborted outcome", async () => {
   const store = durable();
   (await store.tx.doc(LOOPS_DOC)).loops["7"] = { taskId: "t7" };

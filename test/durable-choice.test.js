@@ -73,7 +73,16 @@ test("async_choice posts non-blocking questions on background tasks; status and 
   assert.equal((await tools.async_choice.execute({ question: "x", choices: [{ label: "one" }] }, api, {})).isError, true);
 });
 
-test("the async task steers the conversation with the answer and records it", async () => {
+test("the async task steers the conversation through call admission and records the answer", async t => {
+  const key = Symbol.for("pi-daemon.call");
+  t.after(() => { delete globalThis[key]; });
+  let admitted;
+  globalThis[key] = {
+    submit(rt, conversation, draft, context) {
+      admitted = draft.requestId;
+      return conversation.submit(draft, context);
+    },
+  };
   const store = durable();
   const task = createAsyncChoiceTask({ batchMs: 0 });
   (await store.tx.doc(ASYNC_DOC)).records["12"] = { id: "12", status: "pending", question: "Ship it?" };
@@ -91,6 +100,7 @@ test("the async task steers the conversation with the answer and records it", as
   };
   await task.definition.phases.wait({ input: { question: "Ship it?", key: "ship", choices: normalizeChoices([{ label: "yes" }, { label: "no" }]) } }, runtime, {});
   assert.deepEqual(submitted.map((submission) => [submission.content, submission.whenBusy, submission.requestId]), [['[async_choice answer] ship: "Ship it?" → yes (id 12)', "steer", "async-choice:12"]]);
+  assert.equal(admitted, "async-choice:12");
   // The answer is told to the agent: a notification, not something typed into its conversation.
   assert.deepEqual(submitted[0].entry, { kind: "pi.user", data: { origin: { kind: "systemNotification" } } });
   assert.equal((await store.tx.doc(ASYNC_DOC)).records["12"].status, "answered");

@@ -148,7 +148,7 @@ async function until(check, label) {
   assert.fail(`timed out waiting for ${label}`);
 }
 
-function setup({ env = {}, persisted = {}, speaking = () => false, listSources, aliases = {}, send, lastSpeech = () => 0 } = {}) {
+function setup({ env = {}, persisted = {}, speaking = () => false, listSources, aliases = {}, send, lastSpeech = () => 0, options = {} } = {}) {
   let clock = 1_000_000;
   const mics = microphones();
   const heard = [];
@@ -162,6 +162,7 @@ function setup({ env = {}, persisted = {}, speaking = () => false, listSources, 
     env: { PATH: "/bin", ...env },
     persisted,
     capture: mics.capture,
+    ...options,
     transcribe: async (pcm, options) => {
       heard.push({ bytes: pcm.length, source: options.env.PULSE_SOURCE, server: options.env.PULSE_SERVER, model: options.model, provider: options.provider });
       return "hello agent";
@@ -187,6 +188,103 @@ function setup({ env = {}, persisted = {}, speaking = () => false, listSources, 
     },
   };
 }
+
+const callBridge = (t) => {
+  const key = Symbol.for("pi-daemon.call");
+  const changes = [];
+  globalThis[key] = {
+    async set(tx, change) {
+      const doc = await tx.doc(VOICE_DOC);
+      changes.push({ ...change, tokenInTransaction: doc.call.taskId });
+    },
+  };
+  t.after(() => { delete globalThis[key]; });
+  return changes;
+};
+
+test("call settings are transactional next-entry preferences, not microphone commands or baseline thinking changes", async t => {
+  const changes = callBridge(t);
+  const { commands } = setup({ options: { callDefaults: { thinkingLevel: "low", muteSinks: ["music"] } } });
+  const store = durable("settings");
+  const { ctx, notices } = commandContext(store, "settings");
+  ctx.conversationId = 7;
+  const run = args => commands.call.run(args, ctx);
+  await run("settings");
+  assert.match(notices.at(-1), /thinking=low · mute_sinks=music/);
+  await run("settings thinking=inherit mute_sinks=music,video,music");
+  assert.deepEqual(store.doc().callPreferences, { thinkingLevel: "inherit", muteSinks: ["music", "video"] });
+  for (const bad of ["mute_sinks=13", "mute_sinks=@DEFAULT_SINK@", "thinking=maximal", "mute_sinks=-a", "sink=mic"]) {
+    await run(`settings thinking=high ${bad}`);
+    assert.match(notices.at(-1), /^\/call:/);
+    assert.equal(store.doc().callPreferences.thinkingLevel, "inherit");
+  }
+  assert.equal(store.tasks.length, 0);
+  await commands.stt.run("on", ctx);
+  assert.deepEqual(changes, []);
+  await run("ptt");
+  assert.equal(changes[0].thinkingLevel, undefined);
+  await run("settings thinking=default mute_sinks=off");
+  await run("mute");
+  await run("cancel");
+  assert.equal(changes.length, 1, "muting or cancelling a PTT utterance is not hang-up");
+  assert.deepEqual(store.doc().call.muteSinks, ["music", "video"]);
+  await commands.stt.run("on", ctx);
+  await run("vad");
+  assert.deepEqual(store.doc().call.muteSinks, []);
+  await run("hangup");
+  await run("hangup");
+  assert.deepEqual(changes.map(c => c.active), [true, false, true, false]);
+  assert.equal(changes[2].thinkingLevel, "low");
+  assert.ok(changes.every(c => c.conversationId === 7 && c.taskId === c.tokenInTransaction && c.taskId === "settings-t1"));
+  assert.deepEqual(store.doc().settings, {});
+});
+
+test("an old voice task cannot clear a new call; a gone task releases its own scope", async t => {
+  const changes = callBridge(t);
+  const voice = setup();
+  const store = durable("replace");
+  const { ctx } = commandContext(store, "replace");
+  await voice.commands.call.run("ptt", ctx);
+  const old = store.tasks[0].record;
+  await voice.commands.call.run("hangup", ctx);
+  await voice.commands.call.run("vad", ctx);
+  await voice.task.definition.abort(old, store.runtime(old), {});
+  assert.equal(store.doc().call.taskId, "replace-t2");
+  store.tasks.length = 0;
+  await voice.commands.call.run("status", ctx);
+  assert.equal(store.doc().call, null);
+  assert.deepEqual(changes.map(c => [c.taskId, c.active]), [["replace-t1", true], ["replace-t1", false], ["replace-t2", true], ["replace-t2", false]]);
+});
+
+test("the owning task releases the daemon gate on startup failure and capture disconnect, not on observer detach", async t => {
+  const changes = callBridge(t);
+  for (const failure of ["missing", "throw", "error", "exit", "close", "abort"]) {
+    const voice = setup({ options: failure === "throw" ? { capture() { throw Error("no mic"); } } : {} });
+    const store = durable(failure);
+    const { ctx } = commandContext(store, failure);
+    await voice.commands.call.run("vad", ctx);
+    const rec = store.tasks[0].record;
+    const runtime = store.runtime(rec);
+    const controller = new AbortController();
+    runtime.signal = controller.signal;
+    if (failure === "missing") runtime.conversation = async () => undefined;
+    const live = voice.task.definition.phases.live(rec, runtime, {});
+    if (failure !== "throw" && failure !== "missing") {
+      await until(() => voice.mics.opened.length, "mic open without an observer");
+      if (failure === "abort") {
+        controller.abort();
+        await assert.rejects(live, /abort/i);
+        await voice.task.definition.abort(rec, store.runtime(rec), {});
+      } else {
+        voice.mics.opened[0].emit(failure, failure === "error" ? Error("spawn") : 1);
+        voice.mics.opened[0].emit("close", 1);
+      }
+    }
+    if (failure !== "abort") await live;
+    assert.equal(store.doc().call, null);
+    assert.equal(changes.filter(c => c.taskId === rec.id && !c.active).length, 1, failure);
+  }
+});
 
 test("/call holds a call per session, each recording its own device= and server=, and submits what is said", async () => {
   const voice = setup({ persisted: { provider: "openai", model: "whisper-settings" } });

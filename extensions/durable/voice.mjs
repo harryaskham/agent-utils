@@ -47,6 +47,7 @@ const task = createVoiceTask({
   audioProviders: createAudioProviders({}),
   executables: packagedExecutables(),
   aliases: aliasesFromSettings(agentUtils),
+  callDefaults: agentUtils.call,
   send: voiceSendFromSettings(agentUtils, process.env),
   insert: voiceInsertFromSettings(agentUtils, process.env),
   transcriptNotice: voiceTranscriptNoticeFromSettings(agentUtils, process.env),

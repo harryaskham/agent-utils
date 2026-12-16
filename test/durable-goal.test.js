@@ -208,6 +208,25 @@ async function goals(texts) {
   return { store, task };
 }
 
+test("a nudge re-reads open goals after the call, and uses the host's guarded submission", async t => {
+  const { store, task } = await goals(["first", "second"]);
+  const run = goalRuntime(store);
+  const key = Symbol.for("pi-daemon.call");
+  t.after(() => { delete globalThis[key]; });
+  let admitted;
+  globalThis[key] = {
+    async wait() { delete store.registry().loops["1"]; },
+    submit(rt, conversation, draft, context) {
+      admitted = draft.requestId;
+      return conversation.submit(draft, context);
+    },
+  };
+  await task.definition.phases.watch(watch(task), run.runtime, {});
+  assert.equal(admitted, "goal:1:1");
+  assert.doesNotMatch(run.submitted[0].content, /first/);
+  assert.match(run.submitted[0].content, /second/);
+});
+
 test("one nudge lists every open goal, counts a nudge for each, and the task ends when none is left", async () => {
   const { store, task } = await goals(["all tests pass", "--max 2 docs updated"]);
   const run = goalRuntime(store);
