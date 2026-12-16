@@ -212,13 +212,18 @@ test("a tick waits until nextAt, delivers once and commits the next tick; a stop
   assert.deepEqual(idle.waits, [-500]);
   assert.deepEqual(idle.submitted.map((submission) => [submission.whenBusy, submission.requestId]), [["reject", "loop:t9:1"]]);
   assert.match(idle.submitted[0].content, /^\[1970-01-01 00:00:02 UTC\] Check the inbox$/);
+  // A tick is a schedule's prompt, however it is delivered: the host shows it as an automation's, not as typed.
+  const AUTOMATION = { kind: "pi.user", data: { origin: { kind: "automation" } } };
+  assert.deepEqual(idle.submitted[0].entry, AUTOMATION);
   assert.deepEqual(idle.commits, [{ status: "running", checkpoint: { phase: "wait", nextAt: 2_500, fired: 1, lastAt: 2_000 } }]);
 
   const busy = await tick(input, { phase: "wait", nextAt: 1_500, fired: 4 }, { busy: true });
   assert.equal(busy.idleWaits, 1);
   assert.deepEqual(busy.submitted.map((submission) => [submission.whenBusy, submission.requestId]), [["followUp", "loop:t9:5"]]);
+  assert.deepEqual(busy.submitted[0].entry, AUTOMATION);
   const steer = await tick({ ...input, deliverAs: "steer" }, { phase: "wait", nextAt: 1_500, fired: 0 }, { busy: true });
   assert.deepEqual(steer.submitted.map((submission) => submission.whenBusy), ["steer"]);
+  assert.deepEqual(steer.submitted[0].entry, AUTOMATION);
 
   // Stopped already, or while asleep: no delivery, the entry is removed and the task ends.
   for (const options of [{ stopped: true }, { stopDuringSleep: true }]) {

@@ -17,6 +17,7 @@
 import { parseAfterCommand } from "./after.js";
 import { localTimeZone, nextCronAt, parseCron, parseCronArgs, validTimeZone } from "./cron.js";
 import { watchedValue } from "./durable-watch.js";
+import { inputOrigin } from "./input-origin.js";
 
 export const LOOP_TASK = "agent-utils.loop";
 /** A /goal's task (./durable-goal.js): its entries share the loops document and numbers. */
@@ -227,12 +228,14 @@ export function createLoopTask({ now = () => Date.now(), wait = sleep, timeZone 
       const conversation = await runtime.conversation(runtime.conversationId, context);
       if (conversation !== undefined) {
         const content = `${timestampPrefix(new Date(now()), timeZone)} ${prompt}`;
+        // A schedule's prompt, not a person's typing: the host shows it as an automation's.
+        const entry = inputOrigin("automation");
         // One request id per tick: a tick retried after a crash is the same submission.
         if (deliverAs === "steer") {
-          await conversation.submit({ type: "input", content, whenBusy: "steer", requestId }, context);
+          await conversation.submit({ type: "input", content, whenBusy: "steer", requestId, entry }, context);
         } else {
           try {
-            await conversation.submit({ type: "input", content, whenBusy: "reject", requestId }, context);
+            await conversation.submit({ type: "input", content, whenBusy: "reject", requestId, entry }, context);
           } catch (error) {
             if (error?.name !== "ConversationBusy") throw error;
             // Busy: deliver once, when its work ends; no ticks pile up meanwhile.
@@ -242,7 +245,7 @@ export function createLoopTask({ now = () => Date.now(), wait = sleep, timeZone 
               await finish(runtime, context, STOPPED);
               return;
             }
-            await conversation.submit({ type: "input", content, whenBusy: "followUp", requestId }, context);
+            await conversation.submit({ type: "input", content, whenBusy: "followUp", requestId, entry }, context);
           }
         }
       }

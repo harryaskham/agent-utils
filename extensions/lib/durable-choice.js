@@ -21,6 +21,7 @@
 import { createCacophonyChoiceBridge } from "./cacophony-choice.js";
 import { createCacophonyDecisionBridge } from "./cacophony-decision.js";
 import { watchedValue } from "./durable-watch.js";
+import { inputOrigin } from "./input-origin.js";
 
 /** pi-daemon's question document (src/input.ts): any task may carry one. */
 export const INPUT_DOC = {
@@ -378,7 +379,11 @@ export function createAsyncChoiceTask({ batchMs = ASYNC_BATCH_MS } = {}) {
             }
             if (lines.length > 0) {
               const conversation = await runtime.conversation(runtime.conversationId, context);
-              await conversation?.submit({ type: "input", content: lines.join("\n"), whenBusy: "steer", requestId: `async-choice:${runtime.taskId}` }, context);
+              // The answer was given elsewhere and is told to the agent here: a notification, not typing.
+              await conversation?.submit(
+                { type: "input", content: lines.join("\n"), whenBusy: "steer", requestId: `async-choice:${runtime.taskId}`, entry: inputOrigin("systemNotification") },
+                context,
+              );
             }
           }
           await finish(runtime, task, context, { status: result.status === "selected" || result.status === "freeform" ? "answered" : result.status, result });

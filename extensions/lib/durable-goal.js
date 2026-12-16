@@ -31,6 +31,7 @@
 // Nothing here imports Durable or Pi.
 
 import { DEFAULT_GOAL_MAX_NUDGES, GOAL_LIMIT_PAUSE, GOAL_TASK, LOOPS_DOC, MAX_LOOPS, pausedNote, timestampPrefix } from "./durable-loop.js";
+import { inputOrigin } from "./input-origin.js";
 
 export { DEFAULT_GOAL_MAX_NUDGES, GOAL_LIMIT_PAUSE, GOAL_TASK };
 export const MAX_GOAL_NUDGES = 1000;
@@ -223,7 +224,8 @@ export function createGoalTask({ now = () => Date.now(), timeZone } = {}) {
           // One request id per nudge: a nudge retried after a crash is the same submission.
           const requestId = `goal:${runtime.taskId}:${nudges + 1}`;
           const content = `${timestampPrefix(new Date(now()), timeZone)} ${goalNudge(goals)}`;
-          const submission = await conversation.submit({ type: "input", content, whenBusy: "followUp", requestId }, context);
+          // A nudge is the schedule's, not a person's typing: the host shows it as an automation's.
+          const submission = await conversation.submit({ type: "input", content, whenBusy: "followUp", requestId, entry: inputOrigin("automation") }, context);
           const settled = await submission.wait(context);
           const reason = String(settled?.reason ?? "");
           if (settled?.status === "unanswered" && /abort|cancel|withdr/i.test(reason)) {

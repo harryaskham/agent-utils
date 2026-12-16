@@ -216,6 +216,7 @@ test("one nudge lists every open goal, counts a nudge for each, and the task end
   assert.equal(run.submitted.length, 1, "one nudge for both goals");
   assert.equal(run.submitted[0].requestId, "goal:1:1", "one request id per nudge, so a retried nudge is the same submission");
   assert.equal(run.submitted[0].whenBusy, "followUp");
+  assert.deepEqual(run.submitted[0].entry, { kind: "pi.user", data: { origin: { kind: "automation" } } }, "a nudge is an automation's input, not typed");
   assert.equal(run.submitted[0].content, `[2026-11-08 12:00:00 UTC] ${goalNudge([{ number: 1, prompt: "all tests pass" }, { number: 2, prompt: "docs updated" }])}`);
   assert.match(run.submitted[0].content, /\[goals\] Keep working toward these 2 goals:\n- #1: all tests pass\n- #2: docs updated\n/);
   assert.deepEqual(run.results.at(-1), { status: "running", checkpoint: { phase: "watch", nudges: 1, failures: 0 } });
@@ -559,8 +560,10 @@ test("a goal adds nothing to the system prompt: adding, pausing, resuming and en
     assert.deepEqual([...asked].filter((key) => key !== "doc" && key !== "createTask"), [], `${what}: a transaction is asked for documents and tasks alone`);
   };
   const nudge = (draft) => {
-    assert.deepEqual(Object.keys(draft).sort(), ["content", "requestId", "type", "whenBusy"]);
+    assert.deepEqual(Object.keys(draft).sort(), ["content", "entry", "requestId", "type", "whenBusy"]);
     assert.equal(draft.type, "input", "a nudge is a user message");
+    // Its entry is still a user entry: it names who the input is from, and adds nothing the model reads.
+    assert.deepEqual(draft.entry, { kind: "pi.user", data: { origin: { kind: "automation" } } });
     return draft.content;
   };
   const task = createGoalTask({ now: () => at, timeZone: "UTC" });

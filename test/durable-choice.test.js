@@ -91,6 +91,8 @@ test("the async task steers the conversation with the answer and records it", as
   };
   await task.definition.phases.wait({ input: { question: "Ship it?", key: "ship", choices: normalizeChoices([{ label: "yes" }, { label: "no" }]) } }, runtime, {});
   assert.deepEqual(submitted.map((submission) => [submission.content, submission.whenBusy, submission.requestId]), [['[async_choice answer] ship: "Ship it?" → yes (id 12)', "steer", "async-choice:12"]]);
+  // The answer is told to the agent: a notification, not something typed into its conversation.
+  assert.deepEqual(submitted[0].entry, { kind: "pi.user", data: { origin: { kind: "systemNotification" } } });
   assert.equal((await store.tx.doc(ASYNC_DOC)).records["12"].status, "answered");
   assert.equal(commits.at(-1).status, "terminal");
 });
