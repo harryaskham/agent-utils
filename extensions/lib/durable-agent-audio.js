@@ -23,7 +23,7 @@ import { accessSync, constants as fsConstants } from "node:fs";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { parseEnvStyleArgs, expandEnvReferences } from "./env-args.js";
 import { createStyleAutoResolver, formatStyleHistory, isAutoStyle, resolveStyleAutoSettings } from "./tts-style-auto.js";
-import { createSpeechPreprocessor, previewText, resolvePreprocessorSettings } from "./tts-preprocess.js";
+import { createSpeechRewriter, previewText, resolveRewriteSettings } from "./tts-rewrite.js";
 import {
   applyAgentTtsConfig,
   assistantPlainText,
@@ -289,7 +289,7 @@ export function createDurableAgentAudio({
   // Each session routes its own speech (/tts focus, /tts solo): the worker's environment
   // (PULSE_SERVER, PULSE_SINK) is every session's default, and a session's routing overlays
   // the output of each of its utterances.
-  const speechFactory = createSpeech || (({ config, routing, env: speechEnv = env, resolveStyle, preprocess }) => createAgentSpeechController({ env: speechEnv, initialConfig: config, routing, player: makePlayer(), resolveStyle, preprocess }));
+  const speechFactory = createSpeech || (({ config, routing, env: speechEnv = env, resolveStyle, rewrite }) => createAgentSpeechController({ env: speechEnv, initialConfig: config, routing, player: makePlayer(), resolveStyle, rewrite }));
   const choiceFactory = createChoiceSpeech || (({ routing, env: choiceEnv = env, persisted = startupPersisted }) => createChoiceSpeaker({ env: choiceEnv, persisted: plainObject(persisted.tts), routing, audioProviders, player: makePlayer() }));
 
   /** sessionId -> runtime record; bounded, least recently used first. */
@@ -424,12 +424,15 @@ export function createDurableAgentAudio({
         getRegistry: () => styleRef.registry,
         onIssue: (reason) => { if (styleRef.session) report(styleRef.session, "style=auto", new Error(`${reason.replace(/^style=auto: /, "")}; speaking in the voice's own manner`)); },
       });
-      // preprocessor.command (tts-preprocess.js): each line rewritten before its style is decided,
-      // run with the session's variables as ssml is.
-      const preprocessor = createSpeechPreprocessor({
-        settings: resolvePreprocessorSettings(persisted.tts?.preprocessor, sessionEnvValue),
+      // The session's rewrite profile (tts-rewrite.js; /tts rewrite=NAME): each line rewritten
+      // before its style is decided, run with the session's variables as ssml is, in its directory.
+      const rewriter = createSpeechRewriter({
+        settings: resolveRewriteSettings(persisted.tts?.rewrite, sessionEnvValue),
         env: childEnv,
-        onIssue: (reason) => { if (styleRef.session) report(styleRef.session, "tts preprocessor", new Error(reason)); },
+        vars: () => ({ PI_TTS_SESSION_NAME: styleRef.session ? spokenName(styleRef.session) : "" }),
+        cwd: () => styleRef.session?.cwd,
+        initial: typeof tts.rewrite === "string" ? tts.rewrite : undefined,
+        onIssue: (reason) => { if (styleRef.session) report(styleRef.session, "tts rewrite", new Error(reason)); },
       });
       const session = {
         sessionId,
@@ -442,10 +445,10 @@ export function createDurableAgentAudio({
         narrate,
         sinks: base.sinks,
         routing,
-        speech: speechFactory({ sessionId, config, env: sessionEnvValue, routing, resolveStyle: (text, speechConfig, options) => styleAuto.resolve(text, speechConfig, options), preprocess: (text, options) => preprocessor.preprocess(text, options) }),
+        speech: speechFactory({ sessionId, config, env: sessionEnvValue, routing, resolveStyle: (text, speechConfig, options) => styleAuto.resolve(text, speechConfig, options), rewrite: (text, options) => rewriter.rewrite(text, options) }),
         styleRef,
         styleAuto,
-        preprocessor,
+        rewriter,
         choices: null,
         ledger: new SpokenLedger(ledger.slice(-DURABLE_AUDIO_LEDGER_LIMIT)),
         batches: new Map(),
@@ -459,7 +462,7 @@ export function createDurableAgentAudio({
       styleRef.session = session;
       // Its name (or a short id) in the Pulse names of its speech: /tts:harbour.
       session.label = sessionLabel({ sessionId });
-      try { session.label = sessionLabel({ name: await ctx?.getSessionName?.(), sessionId }); session.labelAt = now(); } catch {}
+      try { session.name = String(await ctx?.getSessionName?.() ?? "").trim(); session.label = sessionLabel({ name: session.name, sessionId }); session.labelAt = now(); } catch {}
       // The session's saved focus and solo, as before the worker restarted.
       for (const mode of ROUTING_MODES) {
         if (!tts.routing[mode]) continue;
@@ -483,8 +486,11 @@ export function createDurableAgentAudio({
     session.labelAt = now();
     Promise.resolve()
       .then(() => ctx.getSessionName())
-      .then((name) => { session.label = sessionLabel({ name, sessionId: session.sessionId }); }, () => {});
+      .then((name) => { session.name = String(name ?? "").trim(); session.label = sessionLabel({ name, sessionId: session.sessionId }); }, () => {});
   };
+
+  /** How a rewrite profile names the session (PI_TTS_SESSION_NAME): its name, else its directory. */
+  const spokenName = (session) => session.name || (session.cwd ? basename(session.cwd) : "") || session.label || "";
 
   const assignSessionVoice = (config, sessionId, speechValues, speechPolicy) => {
     const assignment = resolveSessionSpeechAssignment(sessionId, speechPolicy);
@@ -571,12 +577,15 @@ export function createDurableAgentAudio({
       .catch((error) => report(session, "tts feed", error)));
   };
 
+  /** A line of `kind`, its prefix and suffix said around it once it is rewritten (tts-rewrite.js). */
   const speak = (session, kind, text, overrides = {}) => {
     const body = String(text ?? "");
     if (disposed || !body.trim()) return;
-    recordFeed(session, kind === "tts" ? "tts" : "narrate", body);
+    const own = kind === "tts" ? session.tts : session.narrate;
+    const affix = { prefix: own.prefix || "", suffix: own.suffix || "" };
+    recordFeed(session, kind === "tts" ? "tts" : "narrate", `${affix.prefix}${body}${affix.suffix}`);
     track(whileSpeaking(session, Promise.resolve()
-      .then(() => session.speech.speak(body, { ...overrides, ...callSpeechOverrides(callOutput(session.sessionId)), speechKind: kind, streamName: speechStreamName(kind, session.label) })))
+      .then(() => session.speech.speak(body, { ...overrides, ...callSpeechOverrides(callOutput(session.sessionId)), affix, speechKind: kind, streamName: speechStreamName(kind, session.label) })))
       .then((result) => { for (const warning of result?.warnings || []) report(session, `${kind} daemon`, new Error(warning)); })
       .catch((error) => report(session, kind, error)));
   };
@@ -638,8 +647,6 @@ export function createDurableAgentAudio({
     ...(session.narrate.styleDegree ? { styleDegree: session.narrate.styleDegree } : {}),
   });
 
-  const affix = (prefix, text, suffix) => `${prefix || ""}${text}${suffix || ""}`;
-
   const stale = (message) => {
     const timestamp = Number(message?.timestamp);
     return graceMs >= 0 && Number.isFinite(timestamp) && timestamp > 0 && timestamp < loadedAt - graceMs;
@@ -667,14 +674,14 @@ export function createDurableAgentAudio({
     if (narrateBefore) for (const call of narratedCalls) session.ledger.add(`start:${call.id}`);
     if (stale(message)) { await claim(session, `message:${key}`, ctx); return; }
     if (!await claim(session, `message:${key}`, ctx)) return;
-    if (speakTts) speak(session, "tts", affix(session.tts.prefix, text, session.tts.suffix));
+    if (speakTts) speak(session, "tts", text);
     if (narrateBefore) {
       // The main model's own words first (reasoning summary, preamble); else a side completion
       // describes the batch; the deterministic sentence only when that is unavailable.
       const reasoning = session.narrate.reasoningSummaries ? normalizeNarrationText(assistantReasoningSummary(message), "before") : "";
       const native = reasoning || normalizeNarrationText(text, "before");
       if (native) {
-        speak(session, "narrate", affix(session.narrate.prefix, native, session.narrate.suffix), narrateOverrides(session));
+        speak(session, "narrate", native, narrateOverrides(session));
         return;
       }
       const fallback = describeToolBatch(narratedCalls.map((call) => call.name), "before");
@@ -682,7 +689,7 @@ export function createDurableAgentAudio({
       // Never awaited: the observer holds the session's event stream.
       const before = track(inferNarration(session, ctx, "before", narratedCalls).then((line) => {
         if (generation !== session.generation) return;
-        speak(session, "narrate", affix(session.narrate.prefix, line || fallback, session.narrate.suffix), narrateOverrides(session));
+        speak(session, "narrate", line || fallback, narrateOverrides(session));
       }));
       if (batch) batch.before = before;
     }
@@ -702,7 +709,7 @@ export function createDurableAgentAudio({
     if (!session.narrate.enabled || !phaseEnabled(session.narrate.phases, "before") || !id) return;
     if (session.batches.has(id) || session.ledger.has(`start:${id}`)) return;
     if (!await claim(session, `start:${id}`, ctx)) return;
-    speak(session, "narrate", affix(session.narrate.prefix, describeToolBatch([name], "before"), session.narrate.suffix), narrateOverrides(session));
+    speak(session, "narrate", describeToolBatch([name], "before"), narrateOverrides(session));
   };
 
   const onToolEnd = async (session, event, ctx) => {
@@ -728,7 +735,7 @@ export function createDurableAgentAudio({
       if (generation !== session.generation) return;
       const line = await inferNarration(session, ctx, "after", batch.calls, results);
       if (generation !== session.generation) return;
-      speak(session, "narrate", affix(session.narrate.prefix, line || fallback, session.narrate.suffix), narrateOverrides(session));
+      speak(session, "narrate", line || fallback, narrateOverrides(session));
     }));
   };
 
@@ -763,7 +770,7 @@ export function createDurableAgentAudio({
       `provider:${config.providerName && config.providerName !== config.provider ? `${config.providerName}(${config.provider})` : config.provider}`,
       `voice:${optional(config.voice)}`,
       `speed:${optional(config.speed)}`,
-      ...(session.preprocessor?.settings.command ? [`preprocessor:${session.preprocessor.describe()}`] : []),
+      `rewrite:${session.rewriter.describe()}`,
       ...(isAutoStyle(config.style) ? [`style:${session.styleAuto?.describe() ?? "auto"}`] : config.style ? [`style:${config.style}`] : []),
       `pan:${optional(config.pan == null ? null : Number(config.pan).toFixed(2))}`,
       credentials,
@@ -811,6 +818,13 @@ export function createDurableAgentAudio({
     session.tts.speech = durableSpeechValues({ ...session.tts.speech, ...values });
   };
 
+  /** The session's own rewrite profile, kept in its saved settings (none: settings'). */
+  const chooseRewrite = (session, name) => {
+    session.rewriter.choose(name);
+    const own = session.rewriter.own();
+    if (own === undefined) delete session.tts.rewrite; else session.tts.rewrite = own;
+  };
+
   const useHarryVoice = (session) => {
     session.speech.setConfig({ ...session.speech.getConfig(), voice: DEFAULT_TTS_VOICE, embedding: DEFAULT_TTS_EMBEDDING });
     session.tts.speech = { ...session.tts.speech, voice: DEFAULT_TTS_VOICE, embedding: DEFAULT_TTS_EMBEDDING };
@@ -834,10 +848,20 @@ export function createDurableAgentAudio({
       if (simple === "status") return reply(ctx, ttsStatus(session, { check: true }));
       if (simple === "styles") return reply(ctx, formatStyleHistory(session.styleAuto?.history() ?? []));
       if (/^preview(?:\s|$)/i.test(raw)) {
-        // What preprocessor.command makes of a line, without speaking it.
+        // What the session's rewrite profile makes of a line, without speaking it.
         const sample = raw.replace(/^preview\s*/i, "");
         if (!sample.trim()) throw new Error("Usage: /tts preview TEXT");
-        return reply(ctx, previewText(session.preprocessor, sample, await session.preprocessor.preprocess(sample)));
+        return reply(ctx, previewText(session.rewriter, sample, await session.rewriter.rewrite(sample)));
+      }
+      if (/^rewrite(?:\s|$)/i.test(raw)) {
+        // /tts rewrite: the profiles; /tts rewrite NAME: the session's own (default: settings').
+        // Whether the session speaks stays as it was.
+        const parts = raw.split(/\s+/).slice(1);
+        if (parts.length > 1) throw new Error("Usage: /tts rewrite [NAME|default]");
+        if (!parts.length) return reply(ctx, session.rewriter.list());
+        chooseRewrite(session, parts[0]);
+        await saveSettings(session, ctx);
+        return reply(ctx, `rewrite:${session.rewriter.describe()} · ${scopeNote(session)}`);
       }
       if (/^overlay(?:\s|$)/.test(simple)) {
         // A client's speech output while its own voice input runs (pi-client's local /stt and
@@ -867,7 +891,8 @@ export function createDurableAgentAudio({
       else if (raw && simple !== "on") {
         const parsed = parseEnvStyleArgs(raw);
         if (parsed.positionals.length) throw new Error(`/tts: unexpected argument '${parsed.positionals[0]}'`);
-        const { prefix, suffix, choices, choices_sink, prefix_with_session_name, prefixwithsessionname, ...speechValues } = parsed.values;
+        const { prefix, suffix, choices, choices_sink, rewrite, prefix_with_session_name, prefixwithsessionname, ...speechValues } = parsed.values;
+        if (rewrite !== undefined) chooseRewrite(session, rewrite);
         if (choices_sink !== undefined) {
           // Empty: settings' again; "tts": where /tts plays.
           if (String(choices_sink).trim() === "") delete session.tts.choicesSink;
@@ -967,7 +992,7 @@ export function createDurableAgentAudio({
 
   const commands = {
     tts: {
-      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|styles|preview TEXT|harry|key=value …]; style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
+      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|styles|rewrite [NAME]|preview TEXT|harry|key=value …]; rewrite=NAME picks the session's rewrite profile (a shell pipe from settings that rewrites each line before it is spoken: tts-friendly, summary, …; default: settings'); /tts preview TEXT shows what a line becomes; style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
       run: runTts,
     },
     narrate: {

@@ -40,7 +40,8 @@ try{
   const ssh=path.join(root,'ssh');await writeFile(ssh,"#!/bin/sh\necho 'Connection refused' >&2\nexit 255\n",{mode:0o700});
   const settings=path.join(root,'pi-settings.json');
   await writeFile(settings,JSON.stringify({client:{tokenFile:token,hosts:fixture.switchboard},
-    agentUtils:{tts:{enabled:{$boolCommand:'true'},server:SERVER,device:'vsink_tts',voices:['en-GB-SoniaNeural','en-US-AvaNeural','en-AU-NatashaNeural'],speed:1.2},narrate:{sink:'vsink_narrate',reasoningSummaries:true},choice:{sink:'vsink_tts'},voice:{aliases:{bt:'source=source.bt sink=vsink_call pan=0',phone:'source=source.phone sink=vsink_call'}}}}));
+    agentUtils:{tts:{enabled:{$boolCommand:'true'},server:SERVER,device:'vsink_tts',voices:['en-GB-SoniaNeural','en-US-AvaNeural','en-AU-NatashaNeural'],speed:1.2,
+      rewrite:{profile:'tts-friendly',profiles:{summary:{command:"pi -p 'Message:' | speech",description:"a model's one-sentence summary",timeoutMs:15000},poetry:"pi -p 'Update:' | speech",prefix:"{ printf '%s: ' \"$PI_TTS_SESSION_NAME\"; speech; }"}}},narrate:{sink:'vsink_narrate',reasoningSummaries:true},choice:{sink:'vsink_tts'},voice:{aliases:{bt:'source=source.bt sink=vsink_call pan=0',phone:'source=source.phone sink=vsink_call'}}}}));
   const config=path.join(root,'config.json');
   await writeFile(config,JSON.stringify({hosts:fixture.switchboard.map(n=>({name:n.name,address:'fixture-offline'})),ssh_command:ssh,paratenic:{enabled:false},pi_daemon:{settings,bridge:false},switchboard:{pactl},
     paths:{tts_mute:path.join(root,'mute.json'),image_dir:path.join(root,'images'),tts_feed:path.join(root,'speech.jsonl')}}));
@@ -247,6 +248,24 @@ try{
   assert.equal(sink(of(board,'ideas').tts),'vsink_focus','it still speaks where it spoke');
   assert.equal(sink(of(board,'web-client').tts),'off','the silent one is silent still');
   assert.equal(of(board,'web-client').narrate.on,true);
+  // Rewrite: the profiles this machine's settings name, agent-utils' own first; the fleet's marked.
+  await page.locator('#sb-do-speech').click();
+  const rewrite=field('tts','Rewrite');
+  assert.deepEqual(await rewrite.locator('button').allTextContents(),['off','tts-friendly','poetry','prefix','summary']);
+  assert.equal(await rewrite.locator('.label span').textContent(),'tts-friendly','the fleet\'s, where neither chose');
+  assert.equal(await rewrite.locator('button.cur').textContent(),'tts-friendly');
+  assert.equal(await rewrite.locator('button',{hasText:'summary'}).getAttribute('title'),"a model's one-sentence summary");
+  await rewrite.locator('button',{hasText:'summary'}).click();
+  assert.equal(await panel.locator('.what').textContent(),'rewrite');
+  await sleep(300);await page.screenshot({path:path.join(out,'switchboard-speech-rewrite.png')});
+  await apply.click();await settle();
+  assert.deepEqual(bodies.at(-1).tts,{rewrite:'summary'});
+  board=await read();
+  for(const title of['ideas','web-client']){
+    assert.equal(of(board,title).speech.tts.rewrite,'summary',title);
+    assert.equal(await row(title).locator('.sp').textContent(),'Natasha · auto · prefix · rewrite summary · narrate after no summaries');
+  }
+  assert.equal(sink(of(board,'web-client').tts),'off','a rewrite profile does not make the silent speak');
   // The prefix again, dropped for both; Escape closes without sending.
   await page.locator('#sb-do-speech').click();
   assert.equal(await field('tts','Voice').locator('.label span').textContent(),'Natasha');
@@ -314,7 +333,7 @@ try{
   server.kill('SIGTERM');let timer;
   try{await Promise.race([exit,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('dash shutdown timed out')),6000)})])}finally{clearTimeout(timer)}
   await writeFile(path.join(out,'receipt.json'),JSON.stringify({ok:true,source:'isolated ag + fake pi-daemons + Chromium',commands:sent,pageErrors,cleanExit:server.exitCode===0,
-    states:['dark','light','390x844','1440x420','hover','selection','filter','cable','routed','undo','jack','off','sink-to-agent','menus','microphone','exclusive','mute','held','speech','speech-390x844','probe','repin']},null,2));
+    states:['dark','light','390x844','1440x420','hover','selection','filter','cable','routed','undo','jack','off','sink-to-agent','menus','microphone','exclusive','mute','held','speech','speech-rewrite','speech-390x844','probe','repin']},null,2));
   console.log(JSON.stringify({ok:true,evidence:out,commands:sent.length}));
 }catch(error){
   console.error(error);process.exitCode=1;

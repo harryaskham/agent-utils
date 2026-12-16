@@ -268,32 +268,43 @@ export function createAgentSpeechController({
   // style=auto: (text, config, { signal }) => { style, styleDegree } | {} (tts-style-auto.js).
   // Without one, an "auto" style is dropped and the voice speaks in its own manner.
   resolveStyle,
-  // What a line says, rewritten before its delivery is decided (tts-preprocess.js): after narration's
-  // model wrote it, before style=auto and every provider.
-  preprocess,
+  // What a line says, rewritten before its delivery is decided (tts-rewrite.js: the session's
+  // rewrite profile): after narration's model wrote it, before style=auto and every provider.
+  rewrite,
 } = {}) {
   let config = initialConfig ? { ...initialConfig, streamName: "/tts" } : defaultAgentTtsConfig(env);
   const requests = createSpeechRequests({ interruptPlayback: () => player.interrupt?.() });
   const interrupt = (options) => requests.cancel(options);
+  // Rewritten lines go on in the order they came: a slow profile (a model's summary) must not let
+  // a later, quicker line be said first.
+  let rewritten = Promise.resolve();
 
   const speak = async (text, overrides = {}) => {
     const body = String(text ?? "");
     if (!body.trim()) return { skipped: true };
-    const { bypassRouting, ...rest } = overrides;
+    // affix: said around the line after it is rewritten, so a profile never rewrites a prefix.
+    const { bypassRouting, affix, ...rest } = overrides;
     const effective = { ...config, ...rest };
     if (Object.hasOwn(overrides, "pan") && !Object.hasOwn(overrides, "panSource")) effective.panSource = "explicit";
     // A /call's own sink (bypassRouting) plays there, not on /tts focus's or solo's.
     const route = bypassRouting === true ? null : routing;
     route?.assertPlayable(effective);
     const request = requests.start({ ...effective, speechKind: speechKind(effective) || "tts" });
+    // Its place among rewritten lines, taken as it is asked for: lines go on in that order.
+    const before = rewritten;
+    let rewriteDone;
+    if (typeof rewrite === "function") rewritten = new Promise((resolve) => { rewriteDone = resolve; });
     try {
       return await withSpeechControl({ ...effective, speechKind: speechKind(effective) || "tts", signal: request.signal, env }, async (controlled) => {
         let spoken = body;
-        if (typeof preprocess === "function") {
-          try { spoken = String((await preprocess(body, { signal: controlled.signal, kind: controlled.speechKind })) ?? body); } catch { spoken = body; }
+        if (typeof rewrite === "function") {
+          try { spoken = String((await rewrite(body, { signal: controlled.signal, kind: controlled.speechKind })) ?? body); } catch { spoken = body; }
+          await before;
+          rewriteDone();
           if (controlled.signal.aborted) return { interrupted: true };
           if (!spoken.trim()) return { skipped: true };
         }
+        if (affix) spoken = `${affix.prefix || ""}${spoken}${affix.suffix || ""}`;
         let chosen = {};
         if (isAutoStyle(effective.style)) {
           if (typeof resolveStyle === "function") {
@@ -339,6 +350,8 @@ export function createAgentSpeechController({
       if (request.signal.aborted || error?.name === "AbortError") return { interrupted: true, cancellation: error.cancellation, remotePending: error.remotePending };
       throw error;
     } finally {
+      // A line that never reached its rewrite (muted, interrupted, refused) holds no one up.
+      rewriteDone?.();
       request.finish();
     }
   };

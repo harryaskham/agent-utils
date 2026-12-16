@@ -332,6 +332,7 @@ ag switchboard send -a harbour call hangup
 ```sh
 ag switchboard set -a harbour --voice en-GB-SoniaNeural --speed 1.2 --style auto
 ag switchboard set -a 3 -a 4 --prefix 'Build agent: ' --choices off
+ag switchboard set -a harbour --rewrite summary
 ag switchboard set -a harbour --narrate-phases both --narrate-speed 2 --reasoning-summaries off
 ```
 
@@ -340,6 +341,7 @@ ag switchboard set -a harbour --narrate-phases both --narrate-speed 2 --reasonin
 | `--voice NAME` | The voice (`none`: the provider's own). | `/tts voice=NAME` |
 | `--speed N`, `--style NAME` | Speed (0.25 to 4) and speaking style: a style's name, `auto` (a classifier picks each line's) or `none`. | `/tts speed=N style=NAME` |
 | `--prefix TEXT`, `--suffix TEXT` | What is said before and after each message (`""` for none). | `/tts prefix='TEXT'` |
+| `--rewrite NAME` | The rewrite profile each `/tts` and `/narrate` line goes through before it is spoken: `off`, `tts-friendly` or one Pi's `agentUtils.tts.rewrite.profiles` names (`default`: settings'). | `/tts rewrite=NAME` |
 | `--choices on\|off` | Whether the agent's questions are spoken. | `/tts choices=on` |
 | `--narrate-phases before\|after\|both` | When narration speaks of a tool batch. | `/narrate phases=both` |
 | `--narrate-speed`, `--narrate-style`, `--narrate-prefix`, `--narrate-suffix` | The same for narration (unset, narration speaks as `/tts` does). | `/narrate speed=N …` |

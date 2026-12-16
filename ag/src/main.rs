@@ -396,6 +396,8 @@ enum MailCommand {
     },
 }
 #[derive(Subcommand)]
+// Parsed once from the command line: boxing `Set`'s flags would buy nothing.
+#[allow(clippy::large_enum_variant)]
 enum SwitchboardCommand {
     /// Send a speech command to agents: `ag switchboard send -a 3 -a aurora/ag tts off`.
     Send {
@@ -437,6 +439,10 @@ enum SwitchboardCommand {
         /// Whether the agent's questions are spoken.
         #[arg(long, value_parser = ["on", "off"])]
         choices: Option<String>,
+        /// /tts and /narrate: the rewrite profile each line goes through before it is
+        /// spoken (off, tts-friendly, or one Pi's settings name; default: settings').
+        #[arg(long)]
+        rewrite: Option<String>,
         /// /narrate: before each tool batch, after it, or both.
         #[arg(long, value_parser = ["before", "after", "both"])]
         narrate_phases: Option<String>,
@@ -2811,6 +2817,7 @@ fn execute(cli: Cli) -> Result<u8> {
                     prefix,
                     suffix,
                     choices,
+                    rewrite,
                     narrate_phases,
                     narrate_speed,
                     narrate_style,
@@ -2827,6 +2834,7 @@ fn execute(cli: Cli) -> Result<u8> {
                         prefix,
                         suffix,
                         choices: choices.map(|c| c == "on"),
+                        rewrite,
                     },
                     narrate: NarrateSpeech {
                         phases: narrate_phases,

@@ -30,6 +30,9 @@ import {
 import { createTtsNarrationExtension } from "../extensions/tts-narration.js";
 import { synthesizeSpeechDirect } from "../extensions/lib/tts.js";
 import { speechTestEnv, waitForSpeech } from "./helpers/speech-environment.js";
+
+/** What a stub speech controller was asked to say: the line with its prefix and suffix (`affix`), as the real one says it. */
+const said = (text, overrides) => `${overrides?.affix?.prefix ?? ""}${text}${overrides?.affix?.suffix ?? ""}`;
 const createAgentSpeechController = (options = {}) => createAgentSpeechControllerImpl({ ...options, env: speechTestEnv(options.env) });
 
 function harness({ runTextTurn, speech, env = {}, settingsPath, persistedSettings = { tts: {}, narrate: {} }, flags = {} } = {}) {
@@ -331,7 +334,7 @@ test("persisted enabled modes are active immediately at extension startup", asyn
   const spoken = [];
   const speech = {
     getConfig: () => ({ provider: "azure", voice: "MAI-Voice-2", lang: "en-GB", speed: 2, embedding: "set", style: null, styleDegree: null, backend: "pulse", device: "hw_output" }),
-    apply() {}, interrupt() {}, dispose() {}, async speak(text) { spoken.push(text); },
+    apply() {}, interrupt() {}, dispose() {}, async speak(text, overrides) { spoken.push(said(text, overrides)); },
   };
   const runTextTurn = async (_ctx, request) => ({
     text: request.systemPrompt.includes("immediate work") ? "I am checking." : "I found it healthy.",
@@ -354,7 +357,7 @@ test("/tts speaks every plain assistant message verbatim without a speak tool ca
   const speech = {
     getConfig: () => ({ provider: "azure", voice: "MAI-Voice-2", lang: "en-GB", speed: 2, embedding: "set", style: null, styleDegree: null, backend: "pulse", device: "hw_output" }),
     apply() {}, interrupt() {}, dispose() {},
-    async speak(text) { spoken.push(text); },
+    async speak(text, overrides) { spoken.push(said(text, overrides)); },
   };
   const h = harness({ speech, runTextTurn: async () => ({ text: "", model: DEFAULT_NARRATION_MODEL }) });
   await h.commands.get("tts").handler("prefix='Agent says: ' suffix=' End.'", h.ctx);
@@ -375,7 +378,7 @@ test("/narrate prefers the main model reasoning summary before tools and generat
   const inference = [];
   const speech = {
     getConfig: () => ({ provider: "azure", voice: "v", lang: "en", speed: 1, embedding: null, style: null, styleDegree: null, backend: "pulse", device: "d" }),
-    apply() {}, interrupt() {}, dispose() {}, async speak(text) { spoken.push(text); },
+    apply() {}, interrupt() {}, dispose() {}, async speak(text, overrides) { spoken.push(said(text, overrides)); },
   };
   const runTextTurn = async (_ctx, request) => { inference.push(request); return { text: "The configuration is healthy.", model: DEFAULT_NARRATION_MODEL }; };
   const h = harness({ speech, runTextTurn, persistedSettings: { tts: {}, narrate: { enabled: true, textEnabled: false, reasoningSummaries: true } } });
@@ -398,7 +401,7 @@ test("/narrate falls back from missing reasoning summary to the main model pream
   const inference = [];
   const speech = {
     getConfig: () => ({ provider: "azure", voice: "v", lang: "en", speed: 1, embedding: null, style: null, styleDegree: null, backend: "pulse", device: "d" }),
-    apply() {}, interrupt() {}, dispose() {}, async speak(text) { spoken.push(text); },
+    apply() {}, interrupt() {}, dispose() {}, async speak(text, overrides) { spoken.push(said(text, overrides)); },
   };
   const runTextTurn = async (_ctx, request) => { inference.push(request); return { text: "Everything passed.", model: DEFAULT_NARRATION_MODEL }; };
   const h = harness({ speech, runTextTurn, persistedSettings: { tts: { enabled: true }, narrate: { enabled: true, textEnabled: false, reasoningSummaries: true } } });
@@ -421,7 +424,7 @@ test("/narrate batches parallel tools into one pre/post summary, speaks both, an
   const speech = {
     getConfig: () => ({ provider: "azure", voice: "MAI-Voice-2", lang: "en-GB", speed: 1.4, embedding: "set", style: null, styleDegree: null, backend: "pulse", device: "hw_output" }),
     apply() {}, interrupt() {}, dispose() {},
-    async speak(text, overrides) { spoken.push(text); spokenOverrides.push(overrides); },
+    async speak(text, overrides) { spoken.push(said(text, overrides)); spokenOverrides.push(overrides); },
   };
   const inference = [];
   const runTextTurn = async (_ctx, request) => {
@@ -452,9 +455,9 @@ test("/narrate batches parallel tools into one pre/post summary, speaks both, an
   }
   assert.deepEqual(spoken, ["worker-7: I am checking both sources. done", "worker-7: I found two matching records. done"]);
   assert.deepEqual(spokenOverrides, [
-    { speed: 2, style: "excited", styleDegree: 1.6, speechKind: "narrate", streamName: "/narrate" },
-    { speed: 2, style: "excited", styleDegree: 1.6, speechKind: "narrate", streamName: "/narrate" },
-  ], "narration applies speech rate and Azure express-as style per call");
+    { speed: 2, style: "excited", styleDegree: 1.6, affix: { prefix: "worker-7: ", suffix: " done" }, speechKind: "narrate", streamName: "/narrate" },
+    { speed: 2, style: "excited", styleDegree: 1.6, affix: { prefix: "worker-7: ", suffix: " done" }, speechKind: "narrate", streamName: "/narrate" },
+  ], "narration applies speech rate and Azure express-as style per call; its prefix and suffix go around the line once it is rewritten");
 });
 
 test("/narrate rejects Azure style degrees outside the SSML range", async () => {
@@ -468,7 +471,7 @@ test("textEnabled=false speaks tool narration without retaining custom summary m
   const spoken = [];
   const speech = {
     getConfig: () => ({ provider: "azure", voice: "v", lang: "en", speed: 1.4, embedding: null, style: null, styleDegree: null, backend: "pulse", device: "d" }),
-    apply() {}, interrupt() {}, dispose() {}, async speak(text) { spoken.push(text); },
+    apply() {}, interrupt() {}, dispose() {}, async speak(text, overrides) { spoken.push(said(text, overrides)); },
   };
   const runTextTurn = async (_ctx, request) => ({
     text: request.systemPrompt.includes("immediate work") ? "I am checking it." : "I found it healthy.",
@@ -486,7 +489,7 @@ test("a newer final assistant message aborts stale narration and its verbatim /t
   const spoken = [];
   const speech = {
     getConfig: () => ({ provider: "azure", voice: "v", lang: "en", speed: 1, embedding: null, style: null, styleDegree: null, backend: "pulse", device: "d" }),
-    apply() {}, interrupt() {}, dispose() {}, async speak(text) { spoken.push(text); },
+    apply() {}, interrupt() {}, dispose() {}, async speak(text, overrides) { spoken.push(said(text, overrides)); },
   };
   let narrationSignal;
   const runTextTurn = async (_ctx, request) => new Promise((resolve, reject) => {
@@ -524,7 +527,7 @@ test("narration plays on its own sink (settings', or /narrate sink=), and local 
   const spoken = [];
   const speech = {
     getConfig: () => ({ provider: "azure", voice: "v", lang: "en", speed: 1, embedding: null, style: null, styleDegree: null, backend: "pulse", device: "vsink_agent_tts" }),
-    apply() {}, interrupt() {}, dispose() {}, async speak(text, overrides) { spoken.push({ text, overrides }); },
+    apply() {}, interrupt() {}, dispose() {}, async speak(text, overrides) { spoken.push({ text: said(text, overrides), overrides }); },
   };
   const h = harness({ speech, runTextTurn: async () => ({ text: "Done.", model: DEFAULT_NARRATION_MODEL }), persistedSettings: { tts: {}, narrate: { enabled: true, textEnabled: false, sink: "vsink_agent_narrate" } } });
   const tool = (id, text = "Checking.") => h.emit("message_end", { message: { role: "assistant", timestamp: Number(id.slice(1)), content: [{ type: "text", text }, { type: "toolCall", id, name: "read", arguments: {} }] } });

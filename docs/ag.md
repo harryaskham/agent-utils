@@ -53,7 +53,7 @@ The dash's new **Sessions** tab and `ag sessions` list what every pi-daemon sess
 - **Every change is the session's own**: `conversation.configure` for the model and level, and its `/context`, `/thoughts` and `/caco-agent-register` commands, sent only where the session lists them, so nothing reaches an agent as a prompt by mistake. A message that starts with `!` or with one of pi-daemon's built-in commands is refused.
 - **Loops** has a Stop on each row and Resume on a paused goal (`ag loops stop|resume`).
 - **`/caco-agent-deregister`** is new in agent-utils: the operator's command (no tool) to remove a session's Cacophony visiting registration. The session then stays unregistered, whatever auto-registration says, until `/caco-agent-register`. [Details](cacophony-runtime.md#deregistering).
-- **The Switchboard sets how agents sound**, not only where: the selection's **Speech** panel (and `ag switchboard set`) changes voice, speed, style, prefix and suffix, spoken questions, and narration's phases, speed, style and summaries, without changing whether an agent speaks. A row says what is the agent's own.
+- **The Switchboard sets how agents sound**, not only where: the selection's **Speech** panel (and `ag switchboard set`) changes voice, speed, style, prefix and suffix, spoken questions, the rewrite profile each line goes through (the profiles Pi's `agentUtils.tts.rewrite` names here; `--rewrite`), and narration's phases, speed, style and summaries, without changing whether an agent speaks. A row says what is the agent's own.
 
 ![Speech settings on the Switchboard](assets/ag/switchboard/switchboard-speech.png)
 

@@ -163,7 +163,31 @@ pub struct TtsSpeech {
     /// Whether the agent's questions (`ask_user`) are spoken.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choices: Option<bool>,
+    /// The rewrite profile each line goes through before it is spoken (a
+    /// shell pipe named in Pi's `agentUtils.tts.rewrite.profiles`: `off`,
+    /// `tts-friendly`, `summary`, …); `default` returns to settings'.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rewrite: Option<String>,
 }
+
+/// A rewrite profile Pi's settings name (`agentUtils.tts.rewrite.profiles`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RewriteProfile {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+}
+
+/// The profiles agent-utils builds in: lines as written, and tools' `speech`.
+pub const BUILTIN_REWRITES: [(&str, &str); 2] = [
+    ("off", "lines said as written"),
+    (
+        "tts-friendly",
+        "URLs, hashes, IDs, paths and units said as words (tools' speech)",
+    ),
+];
+/// Characters of a rewrite profile's name.
+pub const MAX_REWRITE: usize = 40;
 
 /// How `/narrate` speaks, as [`TtsSpeech`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -203,6 +227,7 @@ impl Speech {
     /// reasoning summaries.
     pub fn with_builtins(mut self) -> Self {
         self.tts.choices.get_or_insert(true);
+        self.tts.rewrite.get_or_insert_with(|| "off".into());
         self.narrate.phases.get_or_insert_with(|| "before".into());
         self.narrate.reasoning_summaries.get_or_insert(true);
         self
@@ -231,6 +256,7 @@ impl Speech {
             own(&tts.suffix, &d.suffix).is_some(),
         ));
         out.extend(own(&tts.choices, &d.choices).map(|on| format!("choices {}", on_off(*on))));
+        out.extend(own(&tts.rewrite, &d.rewrite).map(|name| format!("rewrite {name}")));
         let (narrate, d) = (&self.narrate, &defaults.narrate);
         let mut said: Vec<String> = vec![];
         said.extend(own(&narrate.phases, &d.phases).cloned());
@@ -355,6 +381,10 @@ pub struct Switchboard {
     /// The voices sessions are given from (Pi's `agentUtils.tts.voices`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voices: Vec<String>,
+    /// The rewrite profiles a session may pick: agent-utils' own, then
+    /// those Pi's settings here name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rewrite_profiles: Vec<RewriteProfile>,
     /// How a session that set nothing speaks, as far as this machine's Pi
     /// settings say (a session's own voice comes from `voices` when there
     /// are some). An agent's `speech` carries these with it once it saved.
@@ -383,6 +413,8 @@ pub struct Defaults {
     pub narrate_on: Option<bool>,
     /// The pool sessions' voices come from (`agentUtils.tts.voices`).
     pub voices: Vec<String>,
+    /// agent-utils' rewrite profiles and `agentUtils.tts.rewrite.profiles`.
+    pub rewrite_profiles: Vec<RewriteProfile>,
     /// Voice, speed, style, prefix and the like, as the settings state them.
     pub speech: Speech,
 }
@@ -393,6 +425,59 @@ fn text_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
         at = at.get(key)?;
     }
     at.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// A rewrite profile's name, as agent-utils takes it.
+fn rewrite_named(name: &str) -> bool {
+    let mut chars = name.chars();
+    name.len() <= MAX_REWRITE
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "default" | "settings" | "auto"
+        )
+}
+
+/// agent-utils' rewrite profiles, then those `agentUtils.tts.rewrite`
+/// names (a command, or `{command, description}`), each once.
+fn rewrite_profiles(rewrite: Option<&Value>) -> Vec<RewriteProfile> {
+    let mut out: Vec<RewriteProfile> = BUILTIN_REWRITES
+        .iter()
+        .map(|(name, description)| RewriteProfile {
+            name: (*name).into(),
+            description: (*description).into(),
+        })
+        .collect();
+    let given = rewrite
+        .and_then(|r| r.get("profiles"))
+        .and_then(Value::as_object);
+    for (name, spec) in given.into_iter().flatten().take(32) {
+        if !rewrite_named(name)
+            || !(spec.is_string() || spec.get("command").is_some_and(Value::is_string))
+        {
+            continue;
+        }
+        let description = spec
+            .get("description")
+            .and_then(Value::as_str)
+            .map(|d| {
+                crate::terminal_text(d)
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        match out.iter_mut().find(|p| p.name == *name) {
+            Some(known) if !description.is_empty() => known.description = description,
+            Some(_) => {}
+            None => out.push(RewriteProfile {
+                name: name.clone(),
+                description,
+            }),
+        }
+    }
+    out
 }
 
 /// A sink of narration's or choices' own: `tts` and `default` mean "as /tts".
@@ -495,6 +580,9 @@ impl Defaults {
                 prefix: said("tts", "prefix"),
                 suffix: said("tts", "suffix"),
                 choices: flag("choice", "speechEnabled"),
+                rewrite: text_at(au, &["tts", "rewrite", "profile"])
+                    .filter(|name| rewrite_named(name))
+                    .map(str::to_owned),
             },
             narrate: NarrateSpeech {
                 phases: plain("narrate", "phases"),
@@ -542,6 +630,7 @@ impl Defaults {
                 .map(str::to_owned)
                 .take(64)
                 .collect(),
+            rewrite_profiles: rewrite_profiles(au.get("tts").and_then(|t| t.get("rewrite"))),
         }
     }
 
@@ -662,6 +751,7 @@ pub fn saved_speech(module_state: &Value) -> Option<Saved> {
                 prefix: affix(tts.get("prefix")),
                 suffix: affix(tts.get("suffix")),
                 choices: flag(tts, "choices"),
+                rewrite: name(tts.get("rewrite")).filter(|n| rewrite_named(n)),
             },
             narrate: NarrateSpeech {
                 phases: name(narrate.get("phases")),
@@ -1672,6 +1762,7 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
         routed,
         calls,
         voices: defaults.voices.clone(),
+        rewrite_profiles: defaults.rewrite_profiles.clone(),
         speech_defaults: defaults.speech.clone(),
     }
 }
@@ -1808,6 +1899,15 @@ pub fn tts_args(set: &TtsSpeech) -> Result<Option<String>> {
     }
     if let Some(choices) = set.choices {
         args.push(format!("choices={}", on_off(choices)));
+    }
+    if let Some(rewrite) = &set.rewrite {
+        let rewrite = rewrite.trim();
+        if !rewrite.eq_ignore_ascii_case("default") && !rewrite_named(rewrite) {
+            return Err(Error::Invalid(format!(
+                "/tts rewrite must be a profile's name of at most {MAX_REWRITE} letters, digits and ._- (or default)"
+            )));
+        }
+        args.push(format!("rewrite={rewrite}"));
     }
     Ok((!args.is_empty()).then(|| args.join(" ")))
 }
@@ -2941,6 +3041,58 @@ mod tests {
     const NOW: u64 = 1_800_000_000_000;
 
     #[test]
+    fn rewrite_profiles_come_from_settings_and_a_session_saves_its_own() {
+        let defaults = Defaults::from_settings(&json!({"agentUtils": {"tts": {"rewrite": {
+            "profile": "tts-friendly",
+            "profiles": {
+                "summary": {"command": "pi -p … | speech", "description": "a model's summary", "timeoutMs": 15000},
+                "prefix": "{ printf '%s: ' \"$PI_TTS_SESSION_NAME\"; speech; }",
+                "tts-friendly": {"command": "speech --skip numbers", "description": "speech, numbers kept"},
+                "bad name": "x",
+                "default": "x",
+                "broken": {"timeoutMs": 3}
+            }
+        }}}}));
+        let names: Vec<&str> = defaults
+            .rewrite_profiles
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        // agent-utils' own first, then settings' by name.
+        assert_eq!(names, ["off", "tts-friendly", "prefix", "summary"]);
+        assert_eq!(
+            defaults.rewrite_profiles[1].description,
+            "speech, numbers kept"
+        );
+        assert_eq!(
+            defaults.rewrite_profiles[3].description,
+            "a model's summary"
+        );
+        assert_eq!(defaults.speech.tts.rewrite.as_deref(), Some("tts-friendly"));
+        // Nothing in settings: agent-utils' own two, and off.
+        let bare = Defaults::from_settings(&Value::Null);
+        assert_eq!(bare.rewrite_profiles.len(), 2);
+        assert_eq!(
+            bare.speech.clone().with_builtins().tts.rewrite.as_deref(),
+            Some("off")
+        );
+
+        // A session's own profile, as `/tts rewrite=NAME` saved it; the fleet's is not said.
+        let saved = saved_speech(&json!({"values": {"settings": {"version": 1,
+            "tts": {"enabled": true, "rewrite": "summary", "speech": {}}, "narrate": {}}}}))
+        .unwrap();
+        assert_eq!(saved.speech.tts.rewrite.as_deref(), Some("summary"));
+        assert_eq!(saved.speech.summary(&defaults.speech), ["rewrite summary"]);
+        let same =
+            saved_speech(&json!({"values": {"settings": {"tts": {"rewrite": "tts-friendly"}}}}))
+                .unwrap();
+        assert!(same.speech.summary(&defaults.speech).is_empty());
+        let odd = saved_speech(&json!({"values": {"settings": {"tts": {"rewrite": "$(rm -rf)"}}}}))
+            .unwrap();
+        assert_eq!(odd.speech.tts.rewrite, None);
+    }
+
+    #[test]
     fn speech_settings_become_one_line_of_arguments_that_names_no_variable() {
         let tts = TtsSpeech {
             voice: Some("en-US-Ava:DragonHDLatestNeural".into()),
@@ -2949,11 +3101,28 @@ mod tests {
             prefix: Some("it's \\ here: ".into()),
             suffix: Some(String::new()),
             choices: Some(true),
+            rewrite: Some("summary".into()),
         };
         assert_eq!(
             tts_args(&tts).unwrap().unwrap(),
-            "voice=en-US-Ava:DragonHDLatestNeural speed=1.5 style=auto prefix='it\\'s \\\\ here: ' suffix='' choices=on"
+            "voice=en-US-Ava:DragonHDLatestNeural speed=1.5 style=auto prefix='it\\'s \\\\ here: ' suffix='' choices=on rewrite=summary"
         );
+        for (name, ok) in [
+            ("tts-friendly", true),
+            ("default", true),
+            ("v1.2_x", true),
+            ("a b", false),
+            ("$X", false),
+            ("-x", false),
+            ("settings", false),
+            ("", false),
+        ] {
+            let set = TtsSpeech {
+                rewrite: Some(name.into()),
+                ..TtsSpeech::default()
+            };
+            assert_eq!(tts_args(&set).is_ok(), ok, "rewrite {name:?}");
+        }
         assert_eq!(tts_args(&TtsSpeech::default()).unwrap(), None);
         let narrate = NarrateSpeech {
             phases: Some("after".into()),
@@ -3132,6 +3301,7 @@ mod tests {
                 prefix: Some("Build agent: ".into()),
                 suffix: None,
                 choices: Some(false),
+                rewrite: None,
             }
         );
         assert_eq!(
