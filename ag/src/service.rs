@@ -743,7 +743,7 @@ impl Service {
         }
         let fleet = self.fleet(&input.selection)?;
         self.runtime.block_on(async {
-            let seen = fleet.refresh().await;
+            let seen = fleet.targets_for_change().await;
             let sessions = if input.all {
                 seen.sessions.iter().map(|s| s.key.clone()).collect()
             } else {
@@ -791,7 +791,7 @@ impl Service {
         }
         let fleet = self.fleet(&input.selection)?;
         self.runtime.block_on(async {
-            let seen = fleet.refresh().await;
+            let seen = fleet.targets_for_change().await;
             let sessions = if input.all {
                 seen.sessions.iter().map(|s| s.key.clone()).collect()
             } else {

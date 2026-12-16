@@ -823,7 +823,7 @@ async fn follow_switchboard(dash: Shared) {
 /// Read the sessions' settings now; publish them when what they say changed.
 async fn read_sessions(dash: &Dash, state: &FleetState) -> Arc<Sessions> {
     let _reading = state.live.reading.lock().await;
-    let read = state.fleet.refresh().await;
+    let read = state.fleet.watched().await;
     lock(dash).sessions = SessionsStatus {
         enabled: true,
         sessions: read.sessions.len(),

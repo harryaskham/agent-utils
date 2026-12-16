@@ -9,7 +9,7 @@
 //! it, so it never reaches an agent as a prompt.
 use crate::{
     Error, Result,
-    chord::Chord,
+    chord::{Chord, MAX_BATCH},
     config::Host,
     paratenic::{self, Endpoint},
     switchboard::{Receipt, SendReceipt, agent_key},
@@ -39,7 +39,7 @@ const NODE_TIMEOUT: Duration = Duration::from_secs(60);
 const RETRY_MS: u64 = 60_000;
 /// A profile's models and commands are read again after this.
 const CATALOGUE_MS: u64 = 5 * 60_000;
-/// An idle session's context is measured again every this many reads.
+/// Recheck unchanged measurements after at least this many dashboard reads.
 const USAGE_EVERY: u64 = 6;
 const STATE_KIND: &str = "pi-daemon.module-state";
 /// The module state of agent-utils' `visual-thoughts.mjs` and `context-limit.mjs`.
@@ -143,6 +143,10 @@ pub struct Session {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
+    /// The token measurement is not available yet. The session's own limit
+    /// is read independently and is always included when set.
+    #[serde(default)]
+    pub context_pending: bool,
     pub context: Context,
     pub thoughts: Thoughts,
     /// None: it is no Cacophony agent, and nothing says it should stay so.
@@ -977,15 +981,30 @@ struct NodeRead {
     models: Vec<Model>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Measurements {
+    Full,    // one-shot CLI / MCP snapshot
+    Watched, // amortize transcript reads over dashboard updates
+    Skip,    // resolving mutation targets needs no token counts
+}
+
+struct Usage {
+    read: u64,
+    active: u64,
+    model: Option<String>,
+    context: Context,
+}
+
 struct Link {
     chord: Option<Chord>,
     /// Not tried again before this (after a failure).
     retry_ms: u64,
     reads: u64,
-    /// Read everything again at the next read (a change was made).
-    dirty: bool,
-    /// Session id → when it was last active as read, and its context then.
-    usage: HashMap<String, (u64, Context)>,
+    /// Recheck changed targets before filling the rest of the cache.
+    dirty: HashSet<String>,
+    usage: HashMap<String, Usage>,
+    // Failed reads also yield their spot to the next unmeasured session.
+    failed_usage: HashMap<String, u64>,
     catalogue: HashMap<String, Catalogue>,
     last: NodeRead,
 }
@@ -1024,7 +1043,6 @@ async fn read_link(
     }
     let chord = link.chord.as_mut().expect("connected");
     link.reads += 1;
-    let sweep = std::mem::take(&mut link.dirty) || link.reads % USAGE_EVERY == 1;
     let host = link.last.host.clone();
 
     // The catalogue, most recently active first, with each session's model.
@@ -1066,36 +1084,8 @@ async fn read_link(
         );
     }
 
-    // Contexts: of whoever worked since the last read, and of everyone at a sweep.
+    // Always read settings independently of the costly transcript measurement.
     let active = |row: &Value| number(row.get("activeAt")).unwrap_or(0);
-    let measure: Vec<&Value> = rows
-        .iter()
-        .filter(|row| {
-            sweep
-                || working(row)
-                || link
-                    .usage
-                    .get(row["id"].as_str().unwrap_or_default())
-                    .is_none_or(|(at, _)| *at != active(row))
-        })
-        .collect();
-    if !measure.is_empty() {
-        let usages = chord
-            .batch(
-                measure
-                    .iter()
-                    .map(|row| ("session.usage", json!({ "sessionId": row["id"] })))
-                    .collect(),
-            )
-            .await?;
-        for (row, usage) in measure.iter().zip(usages) {
-            // Unreadable: unmeasured, as far as can be told.
-            let context = usage.map(|u| context_from(&u)).unwrap_or_default();
-            link.usage.insert(id(row), (active(row), context));
-        }
-    }
-
-    // What each session set for itself: cheap, so read every time.
     let states = chord
         .batch(
             rows.iter()
@@ -1127,12 +1117,10 @@ async fn read_link(
         let id = id(row);
         let profile = row_text(row, "profile");
         let cwd = row_text(row, "cwd");
-        let mut context = link
-            .usage
-            .get(&id)
-            .map(|(_, c)| c.clone())
-            .unwrap_or_default();
-        context.limit = limit_from(&limit);
+        let context = Context {
+            limit: limit_from(&limit),
+            ..Context::default()
+        };
         let title = Some(row_text(row, "title"))
             .filter(|t| !t.is_empty())
             .or_else(|| Some(row_text(row, "name")).filter(|n| !n.is_empty()))
@@ -1150,6 +1138,7 @@ async fn read_link(
                 .and_then(Value::as_str)
                 .filter(|level| THINKING_LEVELS.contains(level))
                 .map(str::to_owned),
+            context_pending: true,
             context,
             thoughts: thoughts_from(&thoughts),
             cacophony: cacophony_from(&cacophony, &cwd, &id),
@@ -1171,6 +1160,8 @@ async fn read_link(
     });
     let live: HashSet<&String> = sessions.iter().map(|s| &s.id).collect();
     link.usage.retain(|id, _| live.contains(id));
+    link.dirty.retain(|id| live.contains(id));
+    link.failed_usage.retain(|id, _| live.contains(id));
     let listed: HashSet<&String> = sessions.iter().map(|s| &s.profile).collect();
     let mut models: Vec<Model> = vec![];
     for (profile, catalogue) in &link.catalogue {
@@ -1187,8 +1178,94 @@ async fn read_link(
     Ok((sessions, models))
 }
 
+/// session.usage rebuilds context from the transcript. A long catalogue can
+/// take minutes to measure even though its models and settings read quickly.
+/// Never discard those settings when an optional measurement fails.
+async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements) {
+    if mode == Measurements::Skip {
+        return;
+    }
+    let mut due = vec![];
+    for (i, s) in sessions.iter_mut().enumerate() {
+        let dirty = link.dirty.contains(&s.id);
+        let cached = link.usage.get(&s.id);
+        if let Some(u) =
+            cached.filter(|u| !dirty && u.active == s.active_at_ms && u.model == s.model)
+        {
+            s.context = Context {
+                limit: s.context.limit,
+                ..u.context.clone()
+            };
+            s.context_pending = false;
+            if !s.working && link.reads - u.read < USAGE_EVERY {
+                continue;
+            }
+        }
+        let attempted = link.failed_usage.get(&s.id).copied().unwrap_or(0);
+        if attempted != 0 && link.reads - attempted < USAGE_EVERY {
+            continue;
+        }
+        due.push((i, dirty, attempted.max(cached.map_or(0, |u| u.read))));
+    }
+    if mode == Measurements::Watched && due.len() > MAX_BATCH * 2 {
+        // First flight: edits and active work. Second: oldest measurements
+        // (never measured first) so constant work cannot starve idle rows.
+        due.sort_by_key(|&(i, dirty, read)| {
+            let s = &sessions[i];
+            (
+                !dirty,
+                !s.working,
+                !s.context_pending,
+                !s.recent,
+                read,
+                std::cmp::Reverse(s.active_at_ms),
+            )
+        });
+        due[MAX_BATCH..].sort_by_key(|&(_, _, read)| read);
+        due.truncate(2 * MAX_BATCH);
+    }
+    for chunk in due.chunks(MAX_BATCH) {
+        let requests = chunk
+            .iter()
+            .map(|&(i, _, _)| ("session.usage", json!({"sessionId": sessions[i].id})))
+            .collect();
+        let chord = link.chord.as_mut().expect("connected");
+        let Ok(replies) = chord.batch(requests).await else {
+            link.chord = None;
+            for &(i, _, _) in chunk {
+                link.failed_usage.insert(sessions[i].id.clone(), link.reads);
+            }
+            break;
+        };
+        for (&(i, _, _), reply) in chunk.iter().zip(replies) {
+            let s = &mut sessions[i];
+            let Ok(value) = reply else {
+                link.failed_usage.insert(s.id.clone(), link.reads);
+                continue;
+            };
+            link.failed_usage.remove(&s.id);
+            let context = context_from(&value);
+            link.usage.insert(
+                s.id.clone(),
+                Usage {
+                    read: link.reads,
+                    active: s.active_at_ms,
+                    model: s.model.clone(),
+                    context: context.clone(),
+                },
+            );
+            link.dirty.remove(&s.id);
+            s.context = Context {
+                limit: s.context.limit,
+                ..context
+            };
+            s.context_pending = false;
+        }
+    }
+}
+
 impl Fleet {
-    /// The sessions of these nodes' pi-daemons, active within `window_minutes`.
+    /// All unarchived sessions; window_minutes only defines Recent.
     pub fn new(targets: Vec<(Host, Option<Endpoint>)>, window_minutes: u64) -> Self {
         Self {
             targets,
@@ -1210,8 +1287,20 @@ impl Fleet {
             .and_then(|(_, endpoint)| endpoint.as_ref())
     }
 
-    /// Read every node, at once.
+    /// One complete snapshot, including token counts on idle sessions.
     pub async fn refresh(&self) -> Arc<Sessions> {
+        self.read(Measurements::Full).await
+    }
+
+    pub async fn watched(&self) -> Arc<Sessions> {
+        self.read(Measurements::Watched).await
+    }
+
+    pub(crate) async fn targets_for_change(&self) -> Arc<Sessions> {
+        self.read(Measurements::Skip).await
+    }
+
+    async fn read(&self, mode: Measurements) -> Arc<Sessions> {
         let now_ms = crate::doctor::now_ms();
         let window_ms = self.window_minutes.saturating_mul(60_000);
         let mut links = self.links.lock().await;
@@ -1220,8 +1309,9 @@ impl Fleet {
                 chord: None,
                 retry_ms: 0,
                 reads: 0,
-                dirty: false,
+                dirty: HashSet::new(),
                 usage: HashMap::new(),
+                failed_usage: HashMap::new(),
                 catalogue: HashMap::new(),
                 last: NodeRead {
                     host: host.name.clone(),
@@ -1247,7 +1337,8 @@ impl Fleet {
                 .await
                 .unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
                 match read {
-                    Ok((sessions, models)) => {
+                    Ok((mut sessions, models)) => {
+                        measure(link, &mut sessions, mode).await;
                         link.retry_ms = 0;
                         link.last.state = "ok".into();
                         link.last.error = None;
@@ -1258,7 +1349,7 @@ impl Fleet {
                         // A broken connection is not reused; what was last read is not shown as live.
                         link.chord = None;
                         link.retry_ms = now_ms + RETRY_MS;
-                        link.dirty = true;
+                        link.usage.clear();
                         link.last.sessions.clear();
                         let message = error.to_string();
                         match paratenic::offline_reason(&message) {
@@ -1400,9 +1491,12 @@ impl Fleet {
             .collect();
         receipts.extend(unlisted);
         let mut links = self.links.lock().await;
-        for (host, _) in &by_node {
+        for (host, targets) in &by_node {
             if let Some(link) = links.get_mut(host) {
-                link.dirty = true;
+                for target in targets {
+                    link.failed_usage.remove(&target.id);
+                    link.dirty.insert(target.id.clone());
+                }
             }
         }
         let failed = receipts.iter().filter(|r| !r.ok).count();

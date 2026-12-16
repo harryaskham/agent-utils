@@ -63,14 +63,16 @@ function status(rows){
   if(!data)text=source&&source.readyState===2?'Not connected':'Reading the fleet…';
   else{
     const failed=data.nodes.filter(n=>n.state==='error');
+    const offline=data.nodes.filter(n=>n.state==='offline');
     const n=(rows||shown()).length,total=data.sessions.length;
     text=n===total?`${total} session${total===1?'':'s'} · ${data.working} working`:`${n} of ${total} sessions`;
+    if(offline.length)text+=` · ${offline.length} offline`;
     if(failed.length){text+=` · ${failed.map(n=>n.host).join(', ')} not read`;cls='warn'}
     if(visible&&source&&source.readyState!==1){text+=' · reconnecting';cls='warn'}
   }
   s.textContent=narrow.matches?text.replace(' · ','\n'):text;
   $('ss-filter').placeholder=narrow.matches?'Filter':'Session, node or model';
-  s.title=text;s.className='status'+(cls?' '+cls:'');
+  s.title=[text,...(data?.nodes||[]).filter(n=>n.state==='offline').map(n=>n.host+': '+(n.error||'offline'))].join('\n');s.className='status'+(cls?' '+cls:'');
 }
 
 // ---- the list --------------------------------------------------------------
@@ -84,7 +86,9 @@ function contextCell(s,pick){
     cell.classList.add('next');cell.append(el('div',{class:'cn'},icon('right'),parts.join(' · ')));
   }else{
     const line=el('div',{class:'cn'});
-    line.append(el('b',{text:c.tokens!==undefined?tokens(c.tokens):'–'}));
+    line.append(el('b',{text:s.context_pending?'…':c.tokens!==undefined?tokens(c.tokens):'–'}));
+    if(s.context_pending)line.title='Token count pending';
+    if(s.context_pending&&c.limit)line.append(' · ',el('span',{class:'own',title:'Its own limit',text:tokens(c.limit)}));
     if(c.compact_at)line.append(' of ',c.limit?el('span',{class:'own',title:'Its own limit',text:tokens(c.compact_at)}):tokens(c.compact_at));
     cell.append(line);
   }
