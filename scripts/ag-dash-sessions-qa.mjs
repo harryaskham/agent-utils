@@ -77,6 +77,15 @@ try{
   // ---- the list: every live session, by node, with what it runs on.
   assert.equal(await rows.count(),15);
   assert.match(await page.textContent('#ss-status'),/^15 sessions · 6 working$/);
+  await row('scheduler').locator('.sk').click();
+  await page.click('#ss-recent');
+  assert.equal(await rows.count(),14);
+  assert.equal(await row('scheduler').count(),0);
+  assert.equal(await page.textContent('#ss-status'),'14 of 15 sessions');
+  assert.ok(await page.locator('#ss-edit').isHidden(),'a hidden selection is cleared');
+  await page.click('#ss-all');
+  assert.equal(await rows.count(),15);
+  assert.equal(await row('scheduler').count(),1);
   assert.deepEqual(await page.locator('#ss-list .sn .node').allTextContents(),['juno','lyra','vega']);
   assert.equal((await row('gallery').locator('.smd').textContent()).trim(),'claude-fable-5.2','one provider: its name is left out');
   assert.equal(await row('gallery').locator('.sth').textContent(),'xhigh');
@@ -317,7 +326,7 @@ try{
     return`${what} → ${s.sessions?.length??1}`;
   });
   await writeFile(path.join(out,'receipt.json'),JSON.stringify({ok:true,source:'isolated ag + fake pi-daemons + Chromium',commands,pageErrors,cleanExit:server.exitCode===0,
-    states:['dark','light','390x844','list','one session','a node','refused','register','deregister','second press','message','queue','stop','rename','archive','filter','loop stop','goal resume','phone list','phone selection','phone panel']},null,2));
+    states:['dark','light','390x844','list','all and recent','one session','a node','refused','register','deregister','second press','message','queue','stop','rename','archive','filter','loop stop','goal resume','phone list','phone selection','phone panel']},null,2));
   console.log(JSON.stringify({ok:true,evidence:out,commands:sent.length}));
 }catch(error){
   console.error(error);process.exitCode=1;

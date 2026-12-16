@@ -24,8 +24,7 @@ pub const MAX_EVENTS: usize = 500;
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_TEXT: usize = 16 * 1024;
 pub const MAX_CLIENTS: usize = 32;
-/// Session names kept for one node, and the bytes of an id or a name.
-pub const MAX_NAMES: usize = 4096;
+/// Bytes of a session id or name.
 const MAX_NAME: usize = 200;
 /// Sessions one `renamed` entry names.
 const MAX_RENAMED: usize = 128;
@@ -342,7 +341,6 @@ impl Feed {
         let names: HashMap<String, String> = titles
             .iter()
             .filter(|(id, title)| !id.is_empty() && !title.trim().is_empty())
-            .take(MAX_NAMES)
             .map(|(id, title)| (clipped(id, MAX_NAME), clipped(title.trim(), MAX_NAME)))
             .collect();
         let mut changed = BTreeMap::new();
@@ -572,6 +570,17 @@ mod tests {
                 .all(|e| { serde_json::to_string(&e.entry).unwrap() == *e.json })
         );
     }
+    #[test]
+    fn a_long_idle_session_keeps_its_name_past_the_first_4096() {
+        let feed = Feed::new(true, &[Host::local()]);
+        let titles: Vec<_> = (0..4100)
+            .map(|i| pair(&format!("chord-{i}"), &format!("agent-{i}")))
+            .collect();
+        feed.rename("local", &titles);
+        feed.publish(said("update", "old", "chord-4099"));
+        assert_eq!(agents(&feed), [pair("update", "agent-4099")]);
+    }
+
     #[test]
     fn renames_are_bounded() {
         let feed = Feed::new(true, &[Host::local()]);

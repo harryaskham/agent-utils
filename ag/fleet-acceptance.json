@@ -149,7 +149,7 @@
     },
     {
       "id": "LOOPS-1",
-      "contract": "ag loops / ag_loops_list / the dash Loops tab list every live /loop, /after, /cron and /goal in each node's pi-daemon sessions, read over /chord (pi-daemon.chord.v1 subprotocol, the daemon's bearer) from sessions active in the last 8 days (at most 128 per node); stopped entries and sessions without loops are left out; unreachable nodes are offline, not errors. The dash reads them at most every two minutes unless refreshed.",
+      "contract": "ag loops / ag_loops_list / the dash Loops tab list every live /loop, /after, /cron and /goal in each node's pi-daemon sessions, read over /chord (pi-daemon.chord.v1 subprotocol, the daemon's bearer) from all catalogue pages regardless of session activity; stopped entries and sessions without loops are left out; unreachable nodes are offline, not errors. The dash reads them at most every two minutes unless refreshed.",
       "tests": [
         "ag/tests/fleet.rs::loops_list_every_live_loop_schedule_and_goal_from_each_pi_daemon_over_chord",
         "ag/src/loops.rs::tests",

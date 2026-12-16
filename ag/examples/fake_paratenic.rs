@@ -340,7 +340,7 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                 chord_sessions: vec![
                     row("chord-m1", "ideas", "personal", 8, true),
                     row("chord-m2", "cache", "personal", 200, false),
-                    row("chord-m3", "scheduler", "personal", 1500, false),
+                    row("chord-m3", "scheduler", "personal", 30 * 86400, false),
                 ],
                 speech: vec![(
                     "chord-m1".into(),

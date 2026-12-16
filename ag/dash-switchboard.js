@@ -249,7 +249,7 @@ function render(){
   column(sinksEl,'Sinks',data.sinks,'sink','Off');
   column(sourcesEl,'Microphones',data.sources,'source','Hang up');
   const shown=shownAgents();
-  const head=el('h5','','Agents');head.append(el('span','',shown.length===data.agents.length?`active in the last ${data.window_minutes} min`:`${shown.length} of ${data.agents.length}`));
+  const head=el('h5','','Agents');head.append(el('span','',shown.length===data.agents.length?String(shown.length):`${shown.length} of ${data.agents.length}`));
   agentsEl.replaceChildren(head,...shown.map(agentRow));
   if(!shown.length)agentsEl.append(el('div','empty',data.agents.length?'No agent matches':'No live agents'));
   // The microphone a mic button plugs in: aliases first.
@@ -603,7 +603,7 @@ $('sb-mode').onchange=selection;
 $('sb-exclusive').onclick=e=>{exclusive=!exclusive;e.currentTarget.setAttribute('aria-pressed',String(exclusive))};
 $('sb-repin').onclick=()=>act('/api/switchboard/repin',{},'Slots renumbered');
 const probe=keys=>act('/api/switchboard/probe',{agents:keys},`Asked ${keys.length} for their status`);
-$('sb-probe').onclick=()=>{const keys=live().filter(a=>a.tts.basis==='assumed'||a.narrate.basis==='assumed').map(a=>a.key).slice(0,128);if(keys.length)probe(keys)};
+$('sb-probe').onclick=()=>{const keys=live().filter(a=>a.tts.basis==='assumed'||a.narrate.basis==='assumed').map(a=>a.key);if(keys.length)probe(keys)};
 $('sb-do-probe').onclick=()=>{if(selected.size)probe(liveKeys([...selected]))};
 $('sb-clear').onclick=()=>{selected.clear();anchor=null;selection();redraw()};
 function chosen(select,channel){

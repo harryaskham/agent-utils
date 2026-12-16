@@ -8,10 +8,7 @@
 //! command (`/loop stop N`, `/after cancel N`, `/cron stop N`, `/goal stop N`,
 //! `/goal resume N`).
 //!
-//! A loop fires work, which keeps its session's activity fresh, so only sessions
-//! active within [`ACTIVE_WINDOW_MS`] are read (at most [`MAX_SESSIONS_READ`]
-//! per node, most recent first); a schedule rarer than that window is missed
-//! until it fires.
+//! A monthly schedule or a paused goal can outlive any activity window.
 use crate::{
     Error, Result,
     chord::Chord,
@@ -24,12 +21,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-/// Sessions active within this window are read.
-pub const ACTIVE_WINDOW_MS: u64 = 8 * 24 * 3600 * 1000;
-/// Sessions read per node at most, most recently active first.
-pub const MAX_SESSIONS_READ: usize = 128;
-/// Catalog pages read per node at most (1000 sessions each).
-const MAX_PAGES: usize = 20;
 /// Characters of a prompt or goal kept.
 const MAX_PROMPT: usize = 240;
 /// One node's whole read, at most.
@@ -101,7 +92,7 @@ pub struct NodeLoops {
     /// Sessions whose loops were read, and documents that could not be.
     pub read: usize,
     pub unreadable: usize,
-    /// Sessions left out: inactive longer than the window, or beyond the cap.
+    /// Legacy count; no age or row cutoff.
     pub skipped: usize,
     pub observed_at: String,
     /// Every session the catalogue listed, as (id, title): the read's
@@ -116,6 +107,7 @@ pub struct FleetLoops {
     /// Live loops and schedules (`loop`, `after`, `cron`), and goals.
     pub loops: usize,
     pub goals: usize,
+    /// Zero means the whole catalogue.
     pub window_ms: u64,
     pub observed_at: String,
 }
@@ -216,39 +208,13 @@ struct NodeRead {
     sessions: Vec<SessionLoops>,
     read: usize,
     unreadable: usize,
-    skipped: usize,
     titles: Vec<(String, String)>,
 }
 
 async fn read_node(endpoint: &Endpoint, now: u64) -> Result<NodeRead> {
     let mut chord = Chord::connect(endpoint).await?;
     let result = async {
-        let mut rows: Vec<Value> = vec![];
-        let mut after: Option<String> = None;
-        for _ in 0..MAX_PAGES {
-            let mut params = json!({ "limit": 1000 });
-            if let Some(cursor) = &after {
-                params["after"] = json!(cursor);
-            }
-            let page = chord.call("sessions.list", params).await?;
-            let items = page
-                .get("items")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            // Most recently active first: stop once a page leaves the window.
-            let past_window = items.iter().any(|row| {
-                row.get("activeAt")
-                    .and_then(number)
-                    .is_some_and(|at| now.saturating_sub(at) > ACTIVE_WINDOW_MS)
-            });
-            rows.extend(items);
-            match page.get("next").and_then(Value::as_str) {
-                Some(next) if !past_window => after = Some(next.to_owned()),
-                _ => break,
-            }
-        }
-        let total = rows.len();
+        let rows = chord.sessions(false).await?;
         // What each session is called now (`/name` renames the title).
         let titles = rows
             .iter()
@@ -258,29 +224,26 @@ async fn read_node(endpoint: &Endpoint, now: u64) -> Result<NodeRead> {
                 (!id.is_empty() && !title.is_empty()).then(|| (id.to_owned(), title.to_owned()))
             })
             .collect();
-        let candidates: Vec<&Value> = rows
+        let requests = rows
             .iter()
-            .filter(|row| {
-                row.get("activeAt")
-                    .and_then(number)
-                    .is_some_and(|at| now.saturating_sub(at) <= ACTIVE_WINDOW_MS)
+            .map(|row| {
+                (
+                    "session.document",
+                    json!({
+                        "sessionId": row["id"],
+                        "kind": "agent-utils.loops",
+                        "version": 1,
+                        "scope": "session",
+                    }),
+                )
             })
-            .take(MAX_SESSIONS_READ)
             .collect();
-        let skipped = total - candidates.len();
+        let docs = chord.batch(requests).await?;
         let (mut read, mut unreadable) = (0, 0);
         let mut sessions = vec![];
-        for row in candidates {
-            let Some(id) = row.get("id").and_then(Value::as_str) else {
-                continue;
-            };
-            let params = json!({
-                "sessionId": id,
-                "kind": "agent-utils.loops",
-                "version": 1,
-                "scope": "session",
-            });
-            let doc = match chord.call("session.document", params).await {
+        for (row, reply) in rows.iter().zip(docs) {
+            let id = row["id"].as_str().unwrap_or_default();
+            let doc = match reply {
                 Ok(doc) => doc,
                 Err(_) => {
                     unreadable += 1;
@@ -316,7 +279,6 @@ async fn read_node(endpoint: &Endpoint, now: u64) -> Result<NodeRead> {
             sessions,
             read,
             unreadable,
-            skipped,
             titles,
         })
     }
@@ -342,7 +304,6 @@ pub async fn node_loops(host: &Host, endpoint: Option<&Endpoint>, now: u64) -> N
             node.sessions = found.sessions;
             node.read = found.read;
             node.unreadable = found.unreadable;
-            node.skipped = found.skipped;
             node.titles = found.titles;
         }
         Ok(Err(error)) => {
@@ -386,7 +347,7 @@ pub async fn fleet_loops(targets: Vec<(Host, NodeEndpoints)>) -> FleetLoops {
         nodes,
         loops,
         goals,
-        window_ms: ACTIVE_WINDOW_MS,
+        window_ms: 0,
         observed_at: paratenic::now_rfc3339(),
     }
 }

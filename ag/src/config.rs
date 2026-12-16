@@ -408,8 +408,7 @@ pub struct SwitchboardConfig {
     /// `pactl` (name or path, not a shell snippet), run here against each
     /// Pulse server for its sinks, sources and live streams. Empty: skip.
     pub pactl: String,
-    /// Sessions active within this many minutes are listed (also: working
-    /// now, or on a call).
+    /// Legacy activity window; all unarchived sessions are listed.
     pub window_minutes: u64,
     /// The Pulse server sessions speak through, when Pi's settings
     /// (`agentUtils.tts.server`) name none.
@@ -454,7 +453,7 @@ impl Default for SwitchboardConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct SessionsConfig {
     pub enabled: bool,
-    /// Sessions active within this many minutes are listed (also: working now).
+    /// Activity window for the optional Recent filter (also includes working sessions).
     pub window_minutes: u64,
 }
 impl Default for SessionsConfig {

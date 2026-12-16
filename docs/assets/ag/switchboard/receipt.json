@@ -22,6 +22,7 @@
     "send narrate on → 15",
     "send narrate off → 3",
     "set tts.voice tts.speed tts.style tts.prefix tts.choices narrate.phases narrate.reasoning_summaries → 2",
+    "set tts.rewrite → 2",
     "set tts.prefix → 2",
     "set narrate.phases → 15",
     "probe → 7",
@@ -49,6 +50,7 @@
     "mute",
     "held",
     "speech",
+    "speech-rewrite",
     "speech-390x844",
     "probe",
     "repin"

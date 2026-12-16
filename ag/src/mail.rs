@@ -2,10 +2,8 @@
 //! unread mail held for their next turn, whether a wake is scheduled, and whether the
 //! agent is idle or working.
 //!
-//! Reads go over each node's `/chord`: `sessions.list` returns `mailPending`
-//! from the SQLite catalogue without opening idle sessions' stores, and
-//! `session.document` (`pi-daemon.a2a` v1) is batched only for unarchived
-//! sessions that hold pending mail or are working now.
+//! Read every unarchived session's `pi-daemon.a2a` document in bounded
+//! batches. A zero `mailPending` count says nothing about settled mail.
 //!
 //! Actions go over `/chord` as well: `wake` submits a turn to a session that
 //! holds unread mail (so pi-daemon's `watchMail` delivers every non-expired
@@ -27,10 +25,7 @@ use std::{
     time::Duration,
 };
 
-/// Mailboxes read per node at most (`mailPending > 0` first, then working).
-pub const MAX_MAILBOXES: usize = 128;
-/// Sessions one action addresses at most.
-pub const MAX_TARGETS: usize = 128;
+pub use crate::chord::MAX_TARGETS;
 /// Most held messages included per mailbox (matches pi-daemon `MAX_MAIL_HELD`).
 pub const MAX_HELD_SHOWN: usize = 64;
 /// Most settled (read/canceled/expired) messages included per mailbox.
@@ -44,11 +39,8 @@ pub const ACTIONS: [&str; 3] = ["wake", "cancel", "cancel_all"];
 
 const A2A_DOC_KIND: &str = "pi-daemon.a2a";
 const A2A_DOC_VERSION: u64 = 1;
-const LIST_PAGE: usize = 200;
-const MAX_PAGES: usize = 10;
-const NODE_TIMEOUT: Duration = Duration::from_secs(20);
+const NODE_TIMEOUT: Duration = Duration::from_secs(60);
 const RETRY_MS: u64 = 60_000;
-const RETRY_TIMEOUT: Duration = Duration::from_secs(3);
 
 // ---------------------------------------------------------------------------
 // The model.
@@ -184,7 +176,7 @@ pub struct MailNode {
     pub mailboxes: usize,
     pub pending: usize,
     pub idle_pending: usize,
-    /// Sessions beyond [`MAX_MAILBOXES`] skipped on this node.
+    /// Mailbox documents the node could not read.
     pub skipped: usize,
 }
 
@@ -651,58 +643,18 @@ async fn read_link(
     now_ms: u64,
 ) -> Result<(Vec<Mailbox>, usize)> {
     if link.chord.is_none() {
-        link.chord = Some(Chord::connect(endpoint).await?);
+        link.chord = Some(if link.retry_ms > 0 {
+            Chord::reconnect(endpoint).await?
+        } else {
+            Chord::connect(endpoint).await?
+        });
     }
     let chord = link.chord.as_mut().expect("connected");
     let host = link.last.host.clone();
 
-    let mut rows: Vec<Value> = vec![];
-    let mut after: Option<String> = None;
-    for _ in 0..MAX_PAGES {
-        let mut params = json!({ "limit": LIST_PAGE });
-        if let Some(cursor) = &after {
-            params["after"] = json!(cursor);
-        }
-        let page = chord.call("sessions.list", params).await?;
-        let items = page
-            .get("items")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        rows.extend(items);
-        match page.get("next").and_then(Value::as_str) {
-            Some(next) if !next.is_empty() => after = Some(next.to_owned()),
-            _ => break,
-        }
-    }
-
-    // Only inspect unarchived sessions that hold pending mail or are currently
-    // working (already open in the worker) — never cold-open idle empty stores.
-    let mut pending_rows: Vec<&Value> = vec![];
-    let mut working_rows: Vec<&Value> = vec![];
-    for row in &rows {
-        if row.get("isArchived").and_then(Value::as_bool) == Some(true)
-            || row.get("id").and_then(Value::as_str).is_none()
-        {
-            continue;
-        }
-        let mp = number(row.get("mailPending")).unwrap_or(0);
-        if mp > 0 {
-            pending_rows.push(row);
-        } else if is_working(row) {
-            working_rows.push(row);
-        }
-    }
-    let candidate_total = pending_rows.len() + working_rows.len();
-    let mut inspect: Vec<&Value> = pending_rows;
-    inspect.extend(working_rows);
-    inspect.truncate(MAX_MAILBOXES);
-    let skipped = candidate_total.saturating_sub(inspect.len());
-
-    if inspect.is_empty() {
-        return Ok((vec![], skipped));
-    }
-
+    let mut inspect = chord.sessions(false).await?;
+    inspect.retain(|row| row["isArchived"] != true);
+    let mut skipped = 0;
     let mut mailboxes = vec![];
     for chunk in inspect.chunks(MAX_BATCH) {
         let reqs: Vec<(&str, Value)> = chunk
@@ -711,7 +663,10 @@ async fn read_link(
             .collect();
         let replies = chord.batch(reqs).await?;
         for (row, reply) in chunk.iter().zip(replies) {
-            let Ok(res) = reply else { continue };
+            let Ok(res) = reply else {
+                skipped += 1;
+                continue;
+            };
             let doc = res.get("value").unwrap_or(&Value::Null);
             if let Some(mb) = build_mailbox(&host, row, doc, now_ms) {
                 mailboxes.push(mb);
@@ -823,13 +778,8 @@ impl MailFleet {
                 if link.retry_ms > now_ms {
                     return (host.name, link);
                 }
-                let timeout = if link.retry_ms > 0 {
-                    RETRY_TIMEOUT
-                } else {
-                    NODE_TIMEOUT
-                };
                 let outcome =
-                    tokio::time::timeout(timeout, read_link(&mut link, &endpoint, now_ms))
+                    tokio::time::timeout(NODE_TIMEOUT, read_link(&mut link, &endpoint, now_ms))
                         .await
                         .unwrap_or_else(|_| Err(Error::Transport("mail read timed out".into())));
                 match outcome {
@@ -914,9 +864,7 @@ impl MailFleet {
                 }),
             )
             .await;
-        let list_res = chord
-            .call("sessions.list", json!({ "limit": LIST_PAGE }))
-            .await;
+        let list_res = chord.sessions(false).await;
         chord.close().await;
 
         let doc_val = res?;
@@ -926,15 +874,11 @@ impl MailFleet {
 
         let (session_title, working) = list_res
             .ok()
-            .and_then(|page| {
-                page.get("items")
-                    .and_then(Value::as_array)
-                    .and_then(|items| {
-                        items
-                            .iter()
-                            .find(|r| r.get("id").and_then(Value::as_str) == Some(session_id))
-                            .map(|r| (session_title(r, session_id), is_working(r)))
-                    })
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|r| r["id"] == session_id)
+                    .map(|r| (session_title(r, session_id), is_working(r)))
             })
             .unwrap_or_else(|| {
                 self.latest()

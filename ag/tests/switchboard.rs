@@ -90,16 +90,22 @@ impl Fixture {
                     120_000,
                     false,
                 ),
-                // Idle for hours: listed only because it is on a call.
+                // Both idle agents are listed, including the one without a call.
                 row("chord-c", "on a call", "personal", 3 * hour, false),
-                row("chord-d", "long idle", "personal", 3 * hour, false),
+                row("chord-d", "long idle", "personal", 720 * hour, false),
                 json!({"id": "chord-e", "title": "archived", "profile": "personal", "activeAt": now, "isArchived": true}),
             ],
-            speech: vec![(
-                "chord-b".into(),
-                json!({"version": 1, "tts": {"enabled": false, "speech": {}, "routing": {"focus": false, "solo": false}},
+            speech: vec![
+                (
+                    "chord-d".into(),
+                    json!({"tts":{"enabled":false}, "narrate":{"enabled":false}}),
+                ),
+                (
+                    "chord-b".into(),
+                    json!({"version": 1, "tts": {"enabled": false, "speech": {}, "routing": {"focus": false, "solo": false}},
                        "narrate": {"enabled": true, "sink": "vsink_music"}}),
-            )],
+                ),
+            ],
             voice: vec![(
                 "chord-c".into(),
                 json!({"settings": {}, "seq": 4, "call": {
@@ -209,6 +215,29 @@ fn pair(owned: &[(String, String)]) -> Vec<(&str, &str)> {
 }
 
 #[test]
+fn roster_keeps_every_agent_past_512_even_after_a_restart() {
+    let fixture = Fixture::new(Fake::default());
+    fixture
+        .fake
+        .lock()
+        .unwrap()
+        .chord_sessions
+        .extend((0..520).map(|i| {
+            json!({
+                "id":format!("idle-{i}"), "title":format!("idle-{i}"), "activeAt":1
+            })
+        }));
+    for _ in 0..2 {
+        let (code, board) = fixture.json(&["switchboard"]);
+        assert_eq!(code, 0);
+        let agents = board["data"]["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 525);
+        assert_eq!(agents[524]["slot"], 525);
+        assert_eq!(agents[524]["fresh"], false);
+    }
+}
+
+#[test]
 fn the_board_lists_sinks_microphones_and_each_live_sessions_routes() {
     let fixture = Fixture::new(Fake::default());
     let (code, listed) = fixture.json(&["switchboard"]);
@@ -217,7 +246,7 @@ fn the_board_lists_sinks_microphones_and_each_live_sessions_routes() {
     assert_eq!(board["servers"], json!([{"server": SERVER, "state": "ok"}]));
     assert_eq!(board["nodes"][0]["state"], "ok");
 
-    // Live: working, recently active, or on a call. In roster order: on a
+    // All unarchived sessions. In roster order: on a
     // call first, then working, then most recently active.
     let titles: Vec<&str> = board["agents"]
         .as_array()
@@ -227,8 +256,14 @@ fn the_board_lists_sinks_microphones_and_each_live_sessions_routes() {
         .collect();
     assert_eq!(
         titles,
-        ["on a call", "alpha one", "beta two", "alpha-caco-dev-0"],
-        "the long idle and the archived sessions are left out"
+        [
+            "on a call",
+            "alpha one",
+            "beta two",
+            "alpha-caco-dev-0",
+            "long idle"
+        ],
+        "only the archived session is left out"
     );
     let slots: Vec<u64> = board["agents"]
         .as_array()
@@ -236,7 +271,8 @@ fn the_board_lists_sinks_microphones_and_each_live_sessions_routes() {
         .iter()
         .map(|a| a["slot"].as_u64().unwrap())
         .collect();
-    assert_eq!(slots, [1, 2, 3, 4]);
+    assert_eq!(slots, [1, 2, 3, 4, 5]);
+    assert_eq!(agent(board, "long idle")["tts"]["basis"], "set");
 
     // Nothing saved: the fleet's defaults, marked as assumed; its speech
     // stream is open on the server.
@@ -332,7 +368,7 @@ fn the_board_lists_sinks_microphones_and_each_live_sessions_routes() {
     );
     let saved: Value = serde_json::from_slice(&std::fs::read(&roster).unwrap()).unwrap();
     assert_eq!(saved["keys"][0], "alpha/chord-c");
-    assert_eq!(saved["pinned"], 4);
+    assert_eq!(saved["pinned"], 5);
 
     // The text view names each route.
     let out = fixture
@@ -487,8 +523,14 @@ fn commands_reach_the_named_agents_and_the_board_follows() {
         .collect();
     assert_eq!(
         titles,
-        ["beta two", "alpha one", "alpha-caco-dev-0", "on a call"],
-        "the one on a call first; the idle one last, listed for its open stream"
+        [
+            "beta two",
+            "alpha one",
+            "alpha-caco-dev-0",
+            "on a call",
+            "long idle"
+        ],
+        "the one on a call first; the oldest idle one last"
     );
 }
 
@@ -900,7 +942,7 @@ fn the_dash_serves_the_board_live_and_sends_only_same_origin_commands() {
             &state["switchboard"]["agents"],
             &state["switchboard"]["calls"]
         ),
-        (&json!(4), &json!(1))
+        (&json!(5), &json!(1))
     );
 
     // The live stream starts with the board.

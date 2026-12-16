@@ -38,7 +38,7 @@ ag choices list                      # print them; --all adds unanswerable ones
 ag choices answer --node ms-dev --session ahp-session:/… --request choice-1 --option 2
 ag doctor                            # per-node SSH, pi-daemon, bridge, Paratenic, speech, media
 ag mail                              # idle & active mailboxes holding unread A2A mail
-ag mail --all                        # include active mailboxes with only read/settled mail
+ag mail --all                        # include idle and working agents with only settled mail
 ag mail show planner a94f1c02        # full message body by unique title/key and task prefix
 ag mail wake -a planner              # wake an idle agent so held mail enters its next turn
 ag mail wake --all-idle              # wake every idle agent holding unread mail
@@ -178,7 +178,7 @@ A node that answers neither SSH nor any AHP host collapses to one `offline` line
 
 Every pi-daemon session has a durable A2A mailbox (`pi-daemon.a2a` session document). Messages sent with `deliver: "now"` wake an idle recipient, whereas messages sent with `deliver: "next-turn"` are **held** while the agent is idle and wake nobody — so critical messages can sit unread until someone notices or the mailbox hits pi-daemon's 64-message held limit. A held `soon` message with `wake_at_ms` has a scheduled wake (Unix milliseconds); without it the message waits for another turn, just like `next-turn`. A scheduled turn takes all held mail together.
 
-`ag mail` lists every active, unarchived mailbox across the fleet holding unread mail (idle agents with unread mail first), showing each message's sender, delivery mode and any scheduled wake, age, expiry and preview. Pass `--all` to also show working sessions with recent read/settled mail. Idle sessions with zero held mail (`mailPending == 0`) are never opened, and archived sessions are excluded.
+`ag mail` lists every active, unarchived mailbox across the fleet holding unread mail (idle agents with unread mail first), showing each message's sender, delivery mode and any scheduled wake, age, expiry and preview. Pass `--all` to include mailboxes with only settled messages, even when idle. Every unarchived mailbox is checked, including those with no pending count in the catalogue.
 
 - `ag mail show <session> <task-id>` prints the full, untruncated text of one message (`<session>` accepts a `HOST/SESSION` key, `HOST/TITLE` or unique title; `<task-id>` accepts an exact ID or unique prefix).
 - `ag mail wake -a <session> [--task <id>] [--note <text>]` (or `--all-idle`) re-reads the mailbox, refuses cleanly if no non-expired held mail remains, and submits a prompt (`conversation.submit`, `whenBusy: steer`) so pi-daemon's `watchMail` delivers every held message into that turn.
@@ -194,7 +194,7 @@ Routes: `GET /api/mail` (`?fresh=1`), `GET /api/mail/events` (SSE event `mail`, 
 
 ## Fleet loops (`ag loops`)
 
-`ag loops` lists the automation running inside each node's pi-daemon sessions: every live `/loop`, `/after`, `/cron` and `/goal` (agent-utils' `loop.mjs` keeps them in each session's `agent-utils.loops` Durable document). It reads each daemon over `/chord` (the same address and token as its `/ahp`): `sessions.list`, then `session.document` for sessions active in the last 8 days (a loop's own ticks keep its session active), at most 128 per node, most recent first. A schedule rarer than that is missed until it next fires. Read-only, concurrent per node; unreachable nodes are listed quietly as offline.
+`ag loops` lists the automation running inside each node's pi-daemon sessions: every live `/loop`, `/after`, `/cron` and `/goal` (agent-utils' `loop.mjs` keeps them in each session's `agent-utils.loops` Durable document). It reads each daemon over `/chord` (the same address and token as its `/ahp`): `sessions.list`, then `session.document` for every listed session, so even monthly schedules and long-paused goals remain visible. `window_ms: 0` in JSON means there is no activity cutoff. Read-only, concurrent per node; unreachable nodes are listed quietly as offline.
 
 ```text
 ⟳ ms-mac  4 live · 41 sessions read
@@ -215,12 +215,12 @@ Routes: `GET /api/mail` (`?fresh=1`), `GET /api/mail/events` (SSE event `mail`, 
 What each pi-daemon session runs on, across the fleet, and the changes an operator makes to one session or to many at once. `ag sessions` prints them; the dash's **Sessions** tab is the same list, live, with a panel that changes whatever is selected.
 
 ```text
-vega  4 sessions · 2 idle longer
+vega  4 sessions
   ● gallery    github-copilot/claude-fable-5.2  xhigh   412k of 500k              on · ink and wash  gallery · visiting-7c1e52d09ab4
     notes      github-copilot/gpt-6-luna        medium  32k of 240k               off
     planner    github-copilot/claude-opus-5.5   high    96k of 400k · own limit   auto               planning · visiting-03fa91b6c2de
   ● vega-ctrl  github-copilot/claude-opus-5.5   high    188k of 500k              auto               fleet · managed
-4 sessions · 2 working · active in the last 1d
+4 sessions · 2 working
 ```
 
 What is read, over each node's pi-daemon `/chord` (as `ag loops`; reading sends no command):
@@ -230,7 +230,7 @@ What is read, over each node's pi-daemon `/chord` (as `ag loops`; reading sends 
 - **Visual thoughts**: the `visual-thoughts` module state: on, off or auto, and the session's own style. Other per-session overrides are listed by name (`own`), not changed here.
 - **Cacophony**: the `cacophony` module state: the visiting agent the session registered as (its id and project), the managed agent it is, or that the operator deregistered it. An older pi-daemon says nothing of a managed agent; its checkout directory does.
 
-A session is listed when it is working or was active in the last `sessions.window_minutes` (a day), at most 128 per node. A node that cannot be read is reported and the others are still listed.
+The default **All** view lists every unarchived session. **Recent** narrows this to working sessions and those active within `sessions.window_minutes` (a day by default; `recent` in JSON). Filtering removes hidden sessions from the selection. CLI `--all` and MCP `all=true` include long-idle sessions. Changes run in order on each node, up to 10,000 targets per request. A node that cannot be read is reported and the others are still listed.
 
 **Settings** (`ag sessions set`) change one or more of these for each named session, each part with its own receipt:
 
@@ -285,7 +285,7 @@ The dash reads the fleet for this view only while a browser shows it (every 10 s
 ```yaml
 sessions:
   enabled: true
-  window_minutes: 1440       # sessions active this recently are listed
+  window_minutes: 1440       # Recent filter only
 ```
 
 ## Speech switchboard (`ag switchboard`)
@@ -301,7 +301,7 @@ sinks  4 of 24
 microphones  2 of 4
   source.bluetooth  suspended  0 routed · 0 live  call:bt
   source.phone      running  1 routed · 1 live  default call:phone
-agents  53 routed · 1 on a call · active in the last 60m
+agents  53 routed · 1 on a call
    #1 ● ms-dev-8  harbour        tts→vsink_agent_tts  narrate→vsink_agent_narrate  call listening←source.phone
    #2 ● ms-dev-6  suplex-android tts→vsink_agent_tts?  narrate→vsink_agent_narrate?
    #3   ms-mac    yoneda         tts→vsink_focus  narrate off
@@ -310,13 +310,13 @@ agents  53 routed · 1 on a call · active in the last 60m
 
 What is read, and from where:
 
-- **Agents**: each node's pi-daemon over `/chord` (as `ag loops`): the catalogue, each live session's saved `/tts` and `/narrate` settings (agent-utils' `tts` module state) and its `agent-utils.voice` document (a live `/call`, `/stt` or `/ptt`: its microphone, phase and own speech output). A session is listed when it is working, was active in the last `switchboard.window_minutes` (60), is on a call, has a speech or capture stream open on the Pulse server, or is on the roster.
+- **Agents**: each node's pi-daemon over `/chord` (as `ag loops`): the catalogue, each live session's saved `/tts` and `/narrate` settings (agent-utils' `tts` module state) and its `agent-utils.voice` document (a live `/call`, `/stt` or `/ptt`: its microphone, phase and own speech output). Every unarchived session is listed, regardless of its last activity.
 - **Sinks and microphones**: `pactl` here, against each Pulse server the settings or a session name (`agentUtils.tts.server`): its sinks, sources and client streams. Agent streams are named `/tts:NAME`, `/narrate:NAME`, `/call:NAME`, so a stream says who is speaking or listening right now (`live`). Sinks the settings give a role (`tts`, `narrate`, `choices`, `focus`, a voice alias's `call:ALIAS`) or that an agent uses come first; the server's others are listed after them. A server that cannot be read is reported and the routes are still listed.
 - **Defaults**: this machine's Pi settings (`agentUtils.tts.device`, `agentUtils.narrate.sink`, `agentUtils.choice.sink`, `agentUtils.voice.aliases`), with the `switchboard` section where they name nothing.
 
 Each route says how it is known (`basis`): `reported` (the session's own `/tts status`), `set` (its saved settings), `call` (its live call's output carries its speech) or **`assumed`**. A session that never ran `/tts` or `/narrate` has nothing saved and follows its own node's settings, which this machine cannot read: it is assumed to do what the fleet's defaults say (on, to the default sinks; sessions of the `cacophony` profile off) and marked `?` (dashed in the dash) until it is asked. `ag switchboard probe` (the dash's **Probe**) sends those sessions `/tts status` and `/narrate status`; each shows as a notice in that session's clients.
 
-The **roster** gives every agent a slot (`#1`, `#2`, …): the live agents when it was pinned (on a call, then working, then most recently active), then whoever joined since, in arrival order. Nobody moves or leaves, and a session on it stays listed however long it idles, until `ag switchboard repin` (the dash's **Repin**) pins it again to the agents live then. It is kept in `~/.local/state/ag/switchboard-roster.json` (`$AG_STATE_DIR`), shared by the CLI and the dash, so a slot number means the same agent everywhere (a key grid can address them).
+The **roster** gives every agent a slot (`#1`, `#2`, …): the live agents when it was pinned (on a call, then working, then most recently active), then whoever joined since, in arrival order. All present agents keep their slots alongside up to 512 departed entries, until `ag switchboard repin` (the dash's **Repin**) pins it again to the agents live then. It is kept in `~/.local/state/ag/switchboard-roster.json` (`$AG_STATE_DIR`), shared by the CLI and the dash, so a slot number means the same agent everywhere (a key grid can address them).
 
 Changes are the sessions' own commands, submitted over `/chord` as any client does (`conversation.submit`; a module command runs without a model turn): only `/tts`, `/narrate`, `/call`, `/stt` and `/ptt`, with one line of arguments.
 
@@ -369,7 +369,6 @@ The dash reads the fleet for the board only while a browser shows the tab (every
 switchboard:
   enabled: true
   pactl: pactl               # "" never reads Pulse: routes without live streams
-  window_minutes: 60         # sessions active this recently are listed
   # server: sgu24:4713       # when Pi's settings (agentUtils.tts.server) name none
   # tts_sink: vsink_agent_tts
   # narrate_sink: vsink_agent_narrate

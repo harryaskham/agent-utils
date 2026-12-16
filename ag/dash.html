@@ -187,7 +187,7 @@ button.danger.armed{background:var(--bad);border-color:var(--bad);color:var(--ac
 /* Mail: active A2A mailboxes (left), selected mailbox & messages (right). */
 #mail{position:relative;display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
 .mlbar{flex-wrap:wrap;gap:8px 10px}
-.mlbar .seg{flex:0 0 auto}.mlbar .seg button{flex:0 0 auto;height:30px;padding:0 10px;font-size:12px}
+.ssbar .seg,.mlbar .seg{flex:0 0 auto}.ssbar .seg button,.mlbar .seg button{flex:0 0 auto;height:30px;padding:0 10px;font-size:12px}
 #ml-sort{height:30px;max-width:146px}
 #ml-body{display:grid;grid-template-columns:minmax(330px,450px) minmax(0,1fr);min-height:0}
 #ml-list{overflow:auto;min-height:0;border-right:1px solid var(--line);background:var(--rail);padding:0 0 84px;overscroll-behavior:contain}
@@ -400,7 +400,7 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
   .se-apply{bottom:-28px;margin:22px -14px -28px;padding:12px 14px calc(16px + var(--safe-b));background:var(--bg)}
   .se-apply .primary,.se-apply .ghost{height:42px}
   #ss-selection{display:flex;bottom:12px}#ss-selection.idle{display:none}
-  .ssbar .spacer{display:none}.ssbar .search{max-width:none;flex:1 1 90px;min-width:90px}#ss-status{flex:0 1 auto}
+  .ssbar .spacer{display:none}.ssbar .search{max-width:none;flex:1 1 90px;min-width:90px}#ss-status{flex:0 1 auto;white-space:pre;line-height:1.2}.ssbar .seg button{height:36px}
   /* Mail on a phone: mailboxes, then the opened mailbox full screen. */
   .mlbar{gap:6px}.mlbar .spacer{display:none}.mlbar .search{flex:1 1 100%;max-width:none}#ml-status{flex:1 1 100%}#ml-sort{flex:1 1 110px;max-width:none}
   #ml-body{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
@@ -503,6 +503,7 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
   <div class="toolbar ssbar">
     <span class="status" id="ss-status" role="status">Connecting…</span>
     <span class="spacer"></span>
+    <div class="seg" role="group" aria-label="Session activity"><button id="ss-all" aria-pressed="true">All</button><button id="ss-recent" aria-pressed="false">Recent</button></div>
     <label class="search"><i data-ic="search"></i><input id="ss-filter" type="search" placeholder="Session, node or model" aria-label="Filter sessions" autocomplete="off"></label>
   </div>
   <div id="ss-body">
@@ -828,15 +829,15 @@ function renderLoops(){
   $('loops-refresh').disabled=!lp||!!data.loops_refreshing;$('loops-refresh').classList.toggle('spin',!!data?.loops_refreshing);
   if(!lp){$('loops-count').textContent=$('loops-goals').textContent='';h.append(el('div',{class:'empty'},icon('loops'),el('strong',{text:'Reading loops…'})));return}
   $('loops-count').replaceChildren(el('b',{text:lp.loops}),lp.loops===1?'loop':'loops');$('loops-goals').replaceChildren(el('b',{text:lp.goals}),lp.goals===1?'goal':'goals');
-  $('loops-read').dataset.pre='read ';$('loops-read').title=`Sessions active in the last ${span(lp.window_ms)}`;
+  $('loops-read').dataset.pre='read ';$('loops-read').title='All sessions';
   const q=$('loops-search').value.trim().toLocaleLowerCase();
   const hit=(n,x,l)=>!q||[n.host,x.title,x.session_id,x.cwd,l.prompt,schedule(l)].some(v=>v&&v.toLocaleLowerCase().includes(q));
   let any=false;
-  for(const n of lp.nodes.filter(n=>n.state==='error'||n.sessions.length).sort((a,b)=>a.host.localeCompare(b.host))){
+  for(const n of lp.nodes.filter(n=>n.state==='error'||n.unreadable||n.sessions.length).sort((a,b)=>a.host.localeCompare(b.host))){
     const sessions=n.sessions.map(x=>({x,loops:x.loops.filter(l=>hit(n,x,l))})).filter(s=>s.loops.length);
-    if(!sessions.length&&(n.state!=='error'||q))continue;any=true;
+    if(!sessions.length&&((n.state!=='error'&&!n.unreadable)||q))continue;any=true;
     const count=sessions.reduce((s,x)=>s+x.loops.length,0);
-    h.append(el('div',{class:'lnode'+(n.state==='error'?' error':'')},el('span',{class:'node',text:n.host}),el('span',{class:'n',text:n.state==='error'?n.error||'failing':`${count} live`})));
+    h.append(el('div',{class:'lnode'+(n.state==='error'||n.unreadable?' error':'')},el('span',{class:'node',text:n.host}),el('span',{class:'n',text:n.state==='error'?n.error||'failing':`${count} live`+(n.unreadable?` · ${n.unreadable} unreadable`:'')})));
     for(const{x,loops}of sessions){
       const card=el('div',{class:'lsess'},el('h4',{},x.title||x.session_id,x.working?el('span',{class:'busy'},el('span',{class:'dot warn'}),'working'):null,el('span',{class:'cwd',text:x.cwd})));
       for(const l of loops){
