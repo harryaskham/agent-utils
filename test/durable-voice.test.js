@@ -286,6 +286,77 @@ test("the owning task releases the daemon gate on startup failure and capture di
   }
 });
 
+function callFixture(options = {}) {
+  const rows = [{ name: "music", index: 6, mute: false }, { name: "speech", index: 7, mute: false }];
+  const writes = [], reads = [];
+  const pulse = {
+    async list(server) { reads.push(server); return structuredClone(rows); },
+    async setMute(server, index, mute) {
+      writes.push([server, index, mute]);
+      rows.find(row => row.index === index).mute = mute;
+      await options.onWrite?.(mute);
+    },
+  };
+  const voice = setup({ options: {
+    callDefaults: { muteSinks: ["music", "speech"] }, pulse,
+    speechRoute: async () => ({ device: "speech", server: "tts" }),
+  } });
+  const store = durable("phone");
+  const { ctx } = commandContext(store, "phone");
+  return { voice, store, ctx, writes, reads };
+}
+
+test("the voice owner mutes only during calls, follows the Pulse route and restores on demotion and end_call", async () => {
+  const { voice, store, ctx, writes, reads } = callFixture();
+  await voice.commands.stt.run("on", ctx);
+  const live = voice.run(store);
+  await until(() => voice.mics.opened.length, "dictation");
+  assert.deepEqual(reads, []);
+  const call = args => voice.commands.call.run(args, ctx);
+  await call("vad");
+  await until(() => writes.length, "promotion");
+  await call("vad");
+  await call("mute");
+  await call("unmute");
+  await call("ptt");
+  await call("cancel");
+  await call("ptt server=remote sink=speech");
+  await until(() => writes.length >= 3, "remote route");
+  assert.deepEqual(writes, [["tts", 6, true], ["tts", 6, false], ["remote", 6, true]]);
+  await call("sink=music");
+  await until(() => writes.length >= 5, "protect moved call output");
+  assert.deepEqual(writes.slice(3), [["remote", 6, false], ["remote", 7, true]]);
+  await voice.commands.stt.run("on", ctx);
+  await until(() => writes.length >= 6, "return to dictation");
+  assert.deepEqual(writes[5], ["remote", 7, false]);
+  await call("ptt sink=speech");
+  await until(() => writes.length >= 7, "call re-entry");
+  await voice.tools[0].execute({}, { commit: store.commit }, {});
+  await live;
+  assert.deepEqual(writes.slice(6), [["remote", 6, true], ["remote", 6, false]]);
+});
+
+test("hang-up, capture failure, task abort and silence drain a pending mute before completing", async () => {
+  for (const reason of ["hangup", "disconnect", "abort", "silence"]) {
+    const pending = Promise.withResolvers();
+    const { voice, store, ctx, writes } = callFixture({ onWrite: mute => mute ? pending.promise : undefined });
+    await voice.commands.call.run("vad", ctx);
+    const record = store.tasks[0].record;
+    const controller = new AbortController();
+    const rt = { ...store.runtime(record), signal: controller.signal };
+    const live = voice.task.definition.phases.live(record, rt, {});
+    await until(() => writes.length, "mute requested");
+    if (reason === "hangup") await voice.commands.call.run("hangup", ctx);
+    if (reason === "disconnect") voice.mics.opened[0].emit("error", Error("connect failed"));
+    if (reason === "abort") controller.abort();
+    if (reason === "silence") voice.advance(DEFAULT_HANGUP_AFTER_MS + 1);
+    pending.resolve();
+    if (reason === "abort") await assert.rejects(live, /abort/i);
+    else await live;
+    assert.deepEqual(writes, [["tts", 6, true], ["tts", 6, false]], reason);
+  }
+});
+
 test("/call holds a call per session, each recording its own device= and server=, and submits what is said", async () => {
   const voice = setup({ persisted: { provider: "openai", model: "whisper-settings" } });
   const one = durable("s1");

@@ -20,6 +20,8 @@ List it in a pi-daemon profile's `extensions:` beside `tts.mjs`. A session's spe
 | `/call [vad\|ptt] [key=value …]` | Start a voice call, or change the live one. With settings and no verb, a live call takes them; with none live, one starts, as TUI `/stt key=value` does. |
 | `/call ALIAS [key=value …]` | Start a call with an alias's settings (below), for this call only. On a live call, switch it to them. |
 | `/call aliases` | The aliases from settings.json. |
+| `/call settings` | Show this session’s preferences for the next call, without opening the microphone. |
+| `/call settings thinking=low mute_sinks=music,radio` | Save either or both preferences. `thinking=inherit` keeps the normal level; `mute_sinks=off` selects no sinks. Use `default` for either value to follow the profile again. |
 | `/call talk` | Push-to-talk: open the microphone (starting a call if none is live), then send what was said. Any client can press it. |
 | `/call send`, `/call cancel` | End a push-to-talk turn, sending it or dropping it. |
 | `/call mute`, `/call unmute` | Drop the microphone's audio while the call stays up. |
@@ -76,6 +78,42 @@ An empty value (`server=`) removes a session's own setting. A value is checked b
 A `device=` the session's Pulse server does not have is refused, with the names it has; when the
 server cannot be asked (`pactl` fails), the name is kept as given. The Nix package records
 `pactl` beside `pacat`.
+
+## Call entry and exit
+
+A profile can supply defaults in `settings.json` under `agentUtils.call`:
+
+```json
+{ "thinkingLevel": "low", "muteSinks": ["vsink_music"] }
+```
+
+Without these settings the extension does not change thinking or the mixer. A session's
+`/call settings` choices take precedence. Changing them while speaking affects the **next**
+call. `/call status` shows the current call's preferences. `/stt` and `/ptt` dictation
+do not enter call mode; `/call ptt` does, including between presses.
+
+With a pi-daemon that supplies the call bridge, the conversation's background prompts wait
+while a call is active. User speech, typed input and controls remain live. Periodic tasks
+skip missed ticks; a stopped or replaced schedule does not fire when the call ends. This
+also covers scheduled commands. The hold is independent of TTS. The daemon caps thinking
+per call (`off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `inherit`), never raising a
+lower level. The caller's normal preference is not overwritten. Older hosts still handle
+speech and the mixer but do not implement the hold or thinking cap.
+
+Select up to 16 exact Pulse **sink names**, not sources, indexes, patterns or shell commands.
+The worker uses `pactl` on the call's Pulse server (the capture server, otherwise speech's
+server or the local default). It skips the call output, a microphone's monitor sink,
+missing and pre-muted sinks. Calls in one worker sharing that server share mute ownership.
+A manual unmute relinquishes ownership; the worker follows sink changes by subscription,
+not a timer. Before restoring, it checks both name and index and that the sink is still
+muted. It never changes volume, source mute or default devices. A missing or unreachable
+server does not prevent calls. Restoration is best effort: a server that stays unreachable
+at hang-up or a killed worker may require a manual unmute.
+
+The voice task owns the call, not a connected observer. Closing a client does not hang
+up a call for other clients. Hang-up, `end_call`, silence, capture disconnect, startup
+failure, task cancellation or switching back to dictation release the call. Muting the
+mic and cancelling just one push-to-talk utterance leave the call active.
 
 ## Aliases: settings for one call
 

@@ -72,14 +72,17 @@ export function splitCallValues(values = {}) {
  * or /ptt run by the daemon, or TUI Pi's local /stt and /ptt) or "client" (pi-client's local
  * /stt and /ptt, through /tts overlay).
  */
-export function setCallOutput(sessionId, output, source = "call") {
+export function setCallOutput(sessionId, output, source = "call", owner) {
   const outputs = map(OUTPUTS);
   const key = String(sessionId ?? "");
   if (!key) return;
-  const entry = { ...(outputs.get(key)?.sources ?? {}) };
+  const previous = outputs.get(key);
+  // A task can finish draining after its successor has published new routing.
+  if (!output && owner !== undefined && previous?.owner !== undefined && previous.owner !== owner) return;
+  const entry = { ...(previous?.sources ?? {}) };
   if (output && typeof output === "object") entry[source] = { ...output };
   else delete entry[source];
-  if (Object.keys(entry).length) remember(outputs, key, { sources: entry });
+  if (Object.keys(entry).length) remember(outputs, key, { sources: entry, owner: source === "call" ? owner : previous?.owner });
   else outputs.delete(key);
 }
 

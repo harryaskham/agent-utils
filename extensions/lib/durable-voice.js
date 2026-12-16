@@ -36,6 +36,8 @@ import { sttEnvUpdates } from "./stt-session-values.js";
 import { labelUntrustedTranscript } from "./untrusted-transcript.js";
 import { VOICE_DOC } from "./voice-doc.js";
 import { setCallScope } from "./durable-call.js";
+import { createCallMixer } from "./call-sinks.js";
+import { createPulseSinks } from "./pulse-sinks.js";
 import { callSettings, changeCallSettings, describeCallSettings } from "./call-settings.js";
 import { callOutputFrom, describeCallOutput, lastSpeechActivity, setCallOutput as publishCallOutput, splitCallValues } from "./call-audio.js";
 import { parseBooleanValue } from "./realtime-helpers.js";
@@ -258,6 +260,7 @@ class VoiceCall {
       this.finish(call?.taskId === this.taskId ? call.end?.reason ?? "ended" : "replaced");
       return;
     }
+    if (this.ending) return; // An error patch may arrive before its hang-up transaction.
     // The call's own settings (an alias's) over the session's, for this call only.
     this.label = typeof call.label === "string" ? call.label : this.label;
     const values = withCallSettings(doc.settings ?? {}, call.overlay?.voice ?? {});
@@ -271,6 +274,7 @@ class VoiceCall {
     if (restart) {
       try { this.settings = voiceSettings(values, this.deps); }
       catch (error) {
+        this.ending = true;
         this.fail(error);
         await this.stopCapture({ flush: false });
         this.requestEnd({ reason: "settings invalid" });
@@ -282,6 +286,8 @@ class VoiceCall {
       if (JSON.stringify(input) !== JSON.stringify(call.input ?? null)) this.patch({ input });
       await this.stopCapture({ flush: false });
     }
+    if (this.done) return; // abort during model lookup or device change
+    this.followSinks(call);
     if (call.mode === "vad") {
       if (!this.capture) this.startCapture({ hold: false });
     } else if (this.seen.talking) {
@@ -297,11 +303,44 @@ class VoiceCall {
     this.armTimer();
   }
 
+  // Don't hold up capture on a network round trip. Teardown, however, waits
+  // for an in-flight acquisition and its matching release, even on abort.
+  followSinks(call) {
+    const muteSinks = call.kind === "call" ? call.muteSinks : undefined;
+    const sink = call.overlay?.output?.sink;
+    const { server, device } = this.settings;
+    const key = muteSinks?.length ? JSON.stringify([server, device, sink, muteSinks]) : undefined;
+    if (this.sinkKey === key) return;
+    this.sinkKey = key;
+    this.sinkChanges = (this.sinkChanges ?? Promise.resolve()).then(async () => {
+      if (this.done || this.sinkKey !== key) return;
+      if (!key) {
+        await this.sinkLease?.release();
+        this.sinkLease = undefined;
+        return;
+      }
+      const route = await this.deps.speechRoute(this.sessionId);
+      if (this.done || this.sinkKey !== key) return;
+      const { env, speechDefaults } = this.deps;
+      const options = {
+        server: server || route?.server || speechDefaults?.server || null,
+        output: sink || route?.routed || route?.device || env.PULSE_SINK || speechDefaults?.device,
+        source: device, muteSinks,
+      };
+      if (this.sinkLease?.server === options.server) await this.sinkLease.update(options);
+      else {
+        await this.sinkLease?.release();
+        this.sinkLease = undefined;
+        if (!this.done && this.sinkKey === key) this.sinkLease = await this.deps.mixer.enter(options);
+      }
+    }).catch(error => this.deps.log(`agent-utils voice: call sinks: ${error?.message ?? error}`));
+  }
+
   publishOutput(output) {
     const key = JSON.stringify(output);
     if (key === this.outputKey) return;
     this.outputKey = key;
-    this.deps.setCallOutput(this.sessionId, output);
+    this.deps.setCallOutput(this.sessionId, output, "call", this.taskId);
   }
 
   idlePhase() {
@@ -352,20 +391,22 @@ class VoiceCall {
       const kind = this.seen.kind === "call" ? "call" : this.seen.mode === "ptt" ? "ptt" : "stt";
       capture = deps.capture({ env: settings.env, executables: deps.executables, streamName: speechStreamName(kind, this.label || sessionLabel({ sessionId: this.sessionId })), sessionId: this.sessionId });
     } catch (error) {
+      controller.dispose();
+      this.ending = true;
       this.fail(error);
       this.requestEnd({ reason: "capture failed" });
       return;
     }
     let stderr = "";
     capture.stdout?.on?.("data", (chunk) => {
-      if (this.capture !== capture) return;
+      if (this.capture !== capture || this.ending) return;
       controller.pushFrame(chunk).catch((error) => this.fail(error));
     });
     capture.stderr?.on?.("data", (chunk) => { stderr = bounded(`${stderr}${chunk}`.trim(), MAX_ERROR); });
     const disconnected = (error) => {
-      if (this.capture !== capture || this.done) return;
-      // The microphone went away (a missing device, a server gone): say why and hang up.
-      this.capture = null;
+      if (this.capture !== capture || this.done || this.ending) return;
+      // The microphone went away. Keep its handle for stopCapture to dispose.
+      this.ending = true;
       this.fail(error);
       this.requestEnd({ reason: "capture ended" });
     };
@@ -516,10 +557,13 @@ class VoiceCall {
     if (this.timer) this.deps.clearInterval(this.timer);
     this.timer = null;
     // The call's speech output goes with it: speech is as the session's /tts says again.
-    if (this.outputKey !== undefined && this.outputKey !== "null") this.deps.setCallOutput(this.sessionId, null);
+    if (this.outputKey !== undefined && this.outputKey !== "null") this.deps.setCallOutput(this.sessionId, null, "call", this.taskId);
     this.outputKey = undefined;
-    if (this.seen.mode === "ptt" && this.seen.talking) await this.release({ discard });
-    else await this.stopCapture({ flush: !discard });
+    const restore = this.sinkChanges?.then(() => this.sinkLease?.release());
+    try {
+      if (this.seen.mode === "ptt" && this.seen.talking) await this.release({ discard });
+      else await this.stopCapture({ flush: !discard });
+    } finally { await restore; }
   }
 }
 
@@ -709,6 +753,9 @@ function voiceDeps({
   listSources,
   log = (line) => { try { process.stderr.write(`${line}\n`); } catch {} },
   callDefaults,
+  speechDefaults,
+  speechRoute = sessionId => globalThis[AUDIO_INSTANCE]?.speechRoute?.(sessionId),
+  pulse,
   aliases = {},
   send = DEFAULT_VOICE_SEND,
   setCallOutput = publishCallOutput,
@@ -718,7 +765,8 @@ function voiceDeps({
     env, persisted, audioProviders, executables, transcribe, encodeAudio, sessionMedia, sessionNotice, audioModels,
     insert: normalizeVoiceInsert(insert, "agentUtils.voice.insert"),
     transcriptNotice: transcriptNotice !== false,
-    speaking, now, tickMs, log, callDefaults,
+    speaking, now, tickMs, log, callDefaults, speechDefaults, speechRoute,
+    mixer: createCallMixer({ pulse: pulse ?? createPulseSinks({ env, pactl: executables.pactl, timeoutMs: 2000 }), log }),
     aliases: callAliases(aliases), send: normalizeVoiceSend(send, "agentUtils.voice.send"), setCallOutput, lastSpeech,
     capture: capture ?? ((options) => defaultCapture({ ...options, ...(spawnImpl ? { spawnImpl } : {}) })),
     listSources: listSources ?? ((options) => defaultListSources({ executables, ...options, ...(spawnImpl ? { spawnImpl } : {}) })),

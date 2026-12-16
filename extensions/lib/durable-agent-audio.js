@@ -1033,6 +1033,15 @@ export function createDurableAgentAudio({
     loadedAt,
     /** Settle every in-flight speech request (tests and orderly shutdown). */
     async idle() { while (pending.size) await Promise.allSettled([...pending]); },
+    // Only share route information with the call mixer, never provider configuration.
+    async speechRoute(sessionId) {
+      const session = await sessions.get(String(sessionId))?.loading;
+      if (!session) return;
+      const { device, server } = session.speech.getConfig();
+      const routing = session.routing.snapshot();
+      const route = routing.soloOutput ?? routing.focusOutput;
+      return { server, device, routed: route?.sink ?? route?.device };
+    },
     /** Whether a session's speech is queued or playing (voice input mutes meanwhile). */
     isSpeaking(sessionId) { return (speaking.get(String(sessionId)) ?? 0) > 0; },
     async dispose() {
