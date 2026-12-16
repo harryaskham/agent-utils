@@ -378,6 +378,7 @@ fn speech_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value
                         let known: &[&str] = if name == "tts" {
                             &[
                                 "sink", "voice", "speed", "style", "prefix", "suffix", "choices",
+                                "rewrite",
                             ]
                         } else {
                             &[
@@ -405,6 +406,17 @@ fn speech_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value
                         if key == "phases" && !matches!(value.as_str(), "before" | "after" | "both")
                         {
                             return refuse("phases must be before, after or both".into());
+                        }
+                        // The profiles the fixture's settings name, as agent-utils checks them.
+                        if key == "rewrite"
+                            && !matches!(
+                                value.as_str(),
+                                "off" | "tts-friendly" | "summary" | "poetry" | "prefix" | "default"
+                            )
+                        {
+                            return refuse(format!(
+                                "unknown rewrite profile '{value}' (one of off, tts-friendly, summary, poetry, prefix, or default)"
+                            ));
                         }
                         match key.as_str() {
                             "sink" => sink = (!value.is_empty()).then_some(value),
@@ -440,6 +452,12 @@ fn speech_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value
                                 }
                             }
                             "choices" => saved["tts"]["choices"] = json!(value == "on"),
+                            // `default`: the session follows settings' profile again.
+                            "rewrite" if value == "default" => {
+                                if let Some(tts) = saved["tts"].as_object_mut() {
+                                    tts.remove("rewrite");
+                                }
+                            }
                             _ => saved["tts"][key.as_str()] = json!(value),
                         }
                     }

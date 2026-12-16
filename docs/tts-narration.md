@@ -220,43 +220,73 @@ slice, followed by shared built-in defaults. These direct surfaces share
 interruptible `/tts` playback where applicable; credentials are still never
 read from settings.
 
-### Rewriting lines before they are spoken: `preprocessor.command`
+### Rewriting lines before they are spoken: rewrite profiles
 
-`agentUtils.tts.preprocessor.command` names a command that rewrites each line
-before it is spoken. Agents write URLs, commit hashes, IDs, paths and long
-numbers, which a voice reads out character by character. tools' `speech` turns
-them into words:
-
-| Written | Said |
-|---|---|
-| `blah https://www.github.com/a/b/pull/1` | blah b PR 1 |
-| `merged as 5eefb915 (bd-cf8fb7)` | merged as a commit |
-| `edited /home/harry/x/docs/tts.md` | edited tts.md |
+A rewrite profile is a shell pipe that each line goes through before it is
+spoken. Agents write URLs, commit hashes, IDs, paths, units and timestamps,
+which a voice reads out character by character or gets wrong. A profile can
+turn them into words (tools' `speech`), have a model summarise the line, or
+say it some other way. Profiles are named in settings, and each session picks
+one:
 
 ```json
 {
   "agentUtils": {
     "tts": {
-      "preprocessor": { "command": "speech", "timeoutMs": 1500 }
+      "rewrite": {
+        "profile": "tts-friendly",
+        "profiles": {
+          "summary": {
+            "command": "pi -p --no-session -nt -ne -np -ns -nc --model github-copilot/claude-haiku-5.5:off --system-prompt 'Turn this coding agent message into one or two short spoken sentences.' 'Message:' | speech",
+            "timeoutMs": 15000,
+            "description": "a model's one-sentence summary"
+          },
+          "prefix": "{ printf '%s: ' \"$PI_TTS_SESSION_NAME\"; speech; }"
+        }
+      }
     }
   }
 }
 ```
 
-The command gets the line on stdin, and what it prints on stdout is spoken. It
-runs through `sh -c`, so pipes work, for example `speech | sed 's/Merlin/merlin/'`.
-It runs after narration's model has written its line, and before the line's
-style is chosen (`style=auto`, `ssml --tag`), so styles are chosen for the words
-that are said. It applies to `/tts` and `/narrate` in TUI Pi and in pi-daemon.
-pi-daemon runs it with the session's variables, as the agent's bash has them.
+| Profile | Where it comes from | Said for `merged https://github.com/a/b/pull/1 as 5eefb915` |
+|---|---|---|
+| `off` | built in | the line as written |
+| `tts-friendly` | built in: tools' `speech` | merged b PR 1 as a commit |
+| `summary`, `poetry`, `prefix`, … | `profiles` in settings | whatever the pipe prints |
 
-If the command is not on PATH, fails, prints nothing or takes longer than
-`timeoutMs` (1500 by default), the line is spoken as it came. A missing command
-gives no warning; it is expected until `speech` is installed. Any other failure
-gives one warning. `/tts status` shows the preprocessor and what it did with the
-last line. `/tts preview TEXT` shows what a line would become, without speaking
-it. `PI_TTS_PREPROCESSOR_COMMAND` (empty turns it off) and
-`PI_TTS_PREPROCESSOR_TIMEOUT_MS` override the settings.
+- **Choosing:** `/tts rewrite` lists the profiles and marks the current one.
+  `/tts rewrite NAME` sets this session's profile and leaves `/tts` on or off
+  as it was. `rewrite=NAME` also works among other `/tts key=value` settings.
+  `/tts rewrite default` returns to settings' `profile`. In pi-daemon, ag's
+  switchboard sets it too: the **Rewrite** buttons in the Speech panel, or
+  `ag switchboard set -a AGENT --rewrite summary`.
+- **Scope:** the choice is saved with the session's other `/tts` settings, so
+  it survives restarts (TUI Pi: the session's entries; pi-daemon: its module
+  state). The default is `profile` (`PI_TTS_REWRITE`), else `off`. A profile in
+  settings may redefine a built-in one.
+- **The command:** it runs through `sh -c` in the session's directory, with the
+  line on stdin, and what it prints on stdout is spoken. It gets
+  `PI_TTS_SESSION_NAME` (the session's name, else its directory),
+  `PI_TTS_KIND` (`tts` or `narrate`) and `PI_TTS_REWRITE` (the profile).
+  pi-daemon runs it with the session's variables, as the agent's bash has them.
+  `timeoutMs` is the profile's own, else the rewrite's, else 1500 (at most
+  60000).
+- **Order:** it runs after narration's model has written its line and before
+  the line's style is chosen (`style=auto`, `ssml --tag`), so styles are chosen
+  for the words that are said. It applies to `/tts` and `/narrate` in TUI Pi and
+  in pi-daemon. `prefix` and `suffix` are added after it, so a summary never
+  rewrites them. Lines go on in the order they came, even when a slow profile
+  holds one up; with direct playback, a newer line still replaces one not yet
+  spoken.
+- **Failures:** if the command is not on PATH, fails, prints nothing or takes
+  longer than its timeout, the line is spoken as it came. A missing command
+  gives no warning, since it is expected until it is installed. Any other
+  failure gives one warning.
+- **Checking:** `/tts status` shows the profile, whose choice it is and what it
+  did with the last line (`rewrite:summary (session; rewrote the last line,
+  2100 ms)`). `/tts preview TEXT` shows what a line would become, without
+  speaking it.
 
 ### Speaking style chosen per line: `style=auto`
 

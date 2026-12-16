@@ -7,7 +7,8 @@
  * Off target to route, reroute or cancel; click a jack to switch it. Every
  * change is the session's own command (/tts, /narrate, /call, /stt, /ptt).
  * Speech (the selection's bar) sets how they sound: voice, speed, style,
- * prefix and suffix, spoken questions, narration's phases. */
+ * prefix and suffix, spoken questions, the rewrite profile each line goes
+ * through (Pi's agentUtils.tts.rewrite), narration's phases. */
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id);
@@ -217,7 +218,7 @@ const voiceLabel=voice=>{
   return(m?m[1]:name).replace(/(MultilingualNeural|Neural|Multilingual)$/,'')||voice;
 };
 /** What agent-utils does where nothing is set, under the fleet's defaults (this machine's Pi settings). */
-const BUILTIN={tts:{choices:true},narrate:{phases:'before',reasoning_summaries:true}};
+const BUILTIN={tts:{choices:true,rewrite:'off'},narrate:{phases:'before',reasoning_summaries:true}};
 const speechDefault=(group,key)=>data?.speech_defaults?.[group]?.[key]??BUILTIN[group][key];
 /** What is a session's own, in a few words. Its saved settings carry its node's defaults: what equals the fleet's is not said. */
 function speechSummary(sp){
@@ -232,8 +233,9 @@ function speechSummary(sp){
     if(own(group,'prefix')||own(group,'suffix'))out.push(own(group,'prefix')?'prefix':'suffix');
     return out;
   };
-  const out=part('tts'),nar=part('narrate'),choices=own('tts','choices'),summaries=own('narrate','reasoning_summaries');
+  const out=part('tts'),nar=part('narrate'),choices=own('tts','choices'),summaries=own('narrate','reasoning_summaries'),rewrite=own('tts','rewrite');
   if(choices!==undefined)out.push('choices '+(choices?'on':'off'));
+  if(rewrite)out.push('rewrite '+rewrite);
   if(summaries!==undefined)nar.push(summaries?'summaries':'no summaries');
   if(nar.length)out.push('narrate '+nar.join(' '));
   return out;
@@ -321,9 +323,10 @@ function speechInput(group,key,label,kind,placeholder,list){
   return f;
 }
 function speechSeg(group,key,label,choices){
-  const f=speechField(group,key,label),seg=el('div','seg');
-  for(const[text,value]of choices){
-    const b=el('button','',text);b.type='button';b.dataset.value=String(value);
+  // More than three: they wrap, each its own width (profile names are long).
+  const f=speechField(group,key,label),seg=el('div',choices.length>3?'seg wrap':'seg');
+  for(const[text,value,title]of choices){
+    const b=el('button','',text);b.type='button';b.dataset.value=String(value);if(title)b.title=title;
     b.onclick=()=>{if(speech.edit[group][key]===value)delete speech.edit[group][key];else speech.edit[group][key]=value;speech.armed=false;speechUpdate()};
     seg.append(b);
   }
@@ -345,6 +348,8 @@ function speechOpen(){
       two(speechInput('tts','speed','Speed','speed','1'),speechInput('tts','style','Style','name','auto','sb-styles')),
       two(speechInput('tts','prefix','Prefix','affix','Said before'),speechInput('tts','suffix','Suffix','affix','Said after')),
       speechSeg('tts','choices','Questions',[['Spoken',true],['Silent',false]]),
+      // Each line through a profile's pipe before it is spoken (/tts and /narrate): Pi's settings name them.
+      speechSeg('tts','rewrite','Rewrite',(data.rewrite_profiles?.length?data.rewrite_profiles:[{name:'off'},{name:'tts-friendly'}]).map(p=>[p.name,p.name,p.description||''])),
     ]),
     column('nar','Narrate',[
       speechSeg('narrate','phases','Tool batches',[['before','before'],['after','after'],['both','both']]),

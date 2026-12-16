@@ -52,7 +52,7 @@ function durableStore() {
 function stubSpeech(log, sessionId) {
   let config = { provider: "azure", voice: "stub-voice", speed: 1, backend: "pulse" };
   return {
-    async speak(text, overrides = {}) { log.push({ sessionId, kind: overrides.speechKind, text, overrides }); return { interrupted: false }; },
+    async speak(text, overrides = {}) { log.push({ sessionId, kind: overrides.speechKind, text: `${overrides.affix?.prefix ?? ""}${text}${overrides.affix?.suffix ?? ""}`, overrides }); return { interrupted: false }; },
     async interrupt(options) { log.push({ sessionId, interrupt: options?.kind ?? "all" }); },
     dispose() {},
     getConfig: () => ({ ...config }),
