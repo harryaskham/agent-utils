@@ -525,6 +525,9 @@ test("/tts focus and solo route each session's speech on its own, and are kept a
   assert.equal(host.notifications.at(-1).text, "audio:focus · focus:on · solo:off · sink:vsink_focus · server:inherit");
   await host.command("s2", "/tts solo");
   assert.match(host.notifications.at(-1).text, /^audio:solo · focus:off · solo:on · sink:pi_s2/);
+  assert.equal((await host.audio.speechRoute("s1")).routed, "vsink_focus");
+  assert.equal((await host.audio.speechRoute("s2")).routed, "pi_s2");
+  assert.equal(await host.audio.speechRoute("not-loaded"), undefined);
   await host.command("s1", "/tts focus status");
   assert.match(host.notifications.at(-1).text, /^audio:focus · focus:on · solo:off/, "s2's solo left s1 alone");
   assert.deepEqual(given.map(({ sessionId, routing }) => [sessionId, routing === routings.get(sessionId)]), [["s1", true], ["s2", true]], "each session's speech has its own routing");

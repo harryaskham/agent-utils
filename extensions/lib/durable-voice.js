@@ -865,10 +865,12 @@ export function voiceOperations({ task, now = () => Date.now() }) {
       });
     },
     /** Forget a call whose task is gone (it ended without saying so). */
-    async reconcile(commit, liveTaskIds) {
+    async reconcile(commit, liveTaskIds, inspectedId) {
       return commit(async (tx) => {
         const doc = await tx.doc(VOICE_DOC);
-        if (doc.call && !liveTaskIds.has(String(doc.call.taskId))) {
+        // An older inspector's task list says nothing about a replacement started
+        // by another client between inspect() and this transaction.
+        if (doc.call && (inspectedId === undefined || doc.call.taskId === inspectedId) && !liveTaskIds.has(String(doc.call.taskId))) {
           if (!doc.call.end) await setCallScope(tx, doc.call, false);
           doc.last = { kind: doc.call.kind, mode: doc.call.mode, startedAt: doc.call.startedAt, endedAt: now(), reason: "gone", sent: doc.call.sent ?? 0 };
           doc.call = null;
@@ -920,8 +922,12 @@ export function createVoiceCommands({ task, now = () => Date.now() } = {}) {
   };
   const prune = async (ctx) => {
     if (typeof ctx.harness.inspect !== "function") return;
+    const { call } = await ops.read(commitOf(ctx));
+    const id = call?.taskId;
+    if (id == null) return;
     const tasks = (await ctx.harness.inspect(ctx.context)).tasks.filter((entry) => entry.record.kind === VOICE_TASK && !entry.record.abortRequested);
-    await ops.reconcile(commitOf(ctx), new Set(tasks.map((entry) => String(entry.record.id))));
+    const liveIds = new Set(tasks.map((entry) => String(entry.record.id)));
+    if (!liveIds.has(String(id))) await ops.reconcile(commitOf(ctx), liveIds, id);
   };
   const status = async (ctx) => voiceStatus(await ops.read(commitOf(ctx)), deps, now());
   // The session's name (or a short id), for the microphone's Pulse name.
@@ -938,7 +944,7 @@ export function createVoiceCommands({ task, now = () => Date.now() } = {}) {
   // /call talk and /ptt talk: start PTT (a call if none), or send what was said.
   const talk = async (ctx, kind, overlay) => {
     const { call } = await ops.read(commitOf(ctx));
-    if (!isLive(call)) {
+    if (!isLive(call) || (kind === "call" && call.kind !== "call" && !call.talking)) {
       await startOf(ctx, kind, "ptt", true, overlay);
       return "🎙 talking: /" + (kind === "call" ? "call" : "ptt") + " talk again to send";
     }

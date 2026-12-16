@@ -256,6 +256,26 @@ test("an old voice task cannot clear a new call; a gone task releases its own sc
   assert.deepEqual(changes.map(c => [c.taskId, c.active]), [["replace-t1", true], ["replace-t1", false], ["replace-t2", true], ["replace-t2", false]]);
 });
 
+test("a second client with a stale task list cannot end a replacement call or change its owner", async t => {
+  const changes = callBridge(t);
+  const { commands } = setup();
+  const store = durable("race");
+  const { ctx } = commandContext(store, "race");
+  const second = commandContext(store, "race").ctx;
+  second.conversationId = "other";
+  await commands.stt.run("on", ctx);
+  await commands.call.run("talk", second);
+  assert.equal(changes[0].conversationId, ctx.conversationId, "promotion retains the task's conversation");
+  second.harness.inspect = async () => {
+    await commands.call.run("hangup", ctx);
+    await commands.call.run("ptt", ctx);
+    return { tasks: [] };
+  };
+  await commands.call.run("status", second);
+  assert.equal(store.doc().call.taskId, "race-t2");
+  assert.deepEqual(changes.map(c => c.active), [true, false, true]);
+});
+
 test("the owning task releases the daemon gate on startup failure and capture disconnect, not on observer detach", async t => {
   const changes = callBridge(t);
   for (const failure of ["missing", "throw", "error", "exit", "close", "abort"]) {
