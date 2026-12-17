@@ -128,6 +128,9 @@ enum Commands {
     },
     /// Every pi-daemon session's model, thinking level, context and visual thoughts; set changes them.
     Sessions {
+        /// Read every model, setting and token count (expensive on large nodes).
+        #[arg(long)]
+        full: bool,
         #[command(subcommand)]
         command: Option<SessionsCommand>,
     },
@@ -1894,6 +1897,16 @@ fn print_sessions(board: &ag::sessions::Sessions, color: bool) -> Result<u8> {
         .sessions
         .iter()
         .map(|s| {
+            if s.settings_pending {
+                return [
+                    s.title.clone(),
+                    "…".into(),
+                    "…".into(),
+                    "…".into(),
+                    "…".into(),
+                    "…".into(),
+                ];
+            }
             let thoughts = match (
                 &s.thoughts.style,
                 s.commands.iter().any(|c| c == "thoughts"),
@@ -1908,8 +1921,11 @@ fn print_sessions(board: &ag::sessions::Sessions, color: bool) -> Result<u8> {
                 s.title.clone(),
                 s.model.clone().unwrap_or_else(|| "–".into()),
                 s.thinking.clone().unwrap_or_else(|| "–".into()),
-                context_text(&s.context)
-                    + s.context.limit.map(|_| " · own limit").unwrap_or_default(),
+                if s.context_pending {
+                    "…".into()
+                } else {
+                    context_text(&s.context)
+                } + s.context.limit.map(|_| " · own limit").unwrap_or_default(),
                 thoughts,
                 // What it is to Cacophony: a visitor's project and id, a
                 // managed agent's project.
@@ -2883,7 +2899,7 @@ fn execute(cli: Cli) -> Result<u8> {
             }
             return Ok(if failed > 0 { 3 } else { 0 });
         }
-        Commands::Sessions { command } => {
+        Commands::Sessions { command, full } => {
             use ag::sessions::{SessionsActInput, SessionsInput, SessionsSetInput};
             let color = color_enabled(cli.color);
             let act = |action: &str, sessions: Vec<String>, all: bool| SessionsActInput {
@@ -2896,7 +2912,7 @@ fn execute(cli: Cli) -> Result<u8> {
             };
             let receipt = match command {
                 None => {
-                    let board = service.sessions(SessionsInput { selection })?;
+                    let board = service.sessions(SessionsInput { selection, full })?;
                     return if cli.json {
                         json(&board)?;
                         Ok(0)

@@ -215,6 +215,28 @@ fn pair(owned: &[(String, String)]) -> Vec<(&str, &str)> {
 }
 
 #[test]
+fn watched_board_budgets_voice_and_speech_together() {
+    let fixture = Fixture::new(Fake::default());
+    fixture.fake.lock().unwrap().chord_sessions.extend(
+        (0..300)
+            .map(|i| json!({"id":format!("idle-{i}"),"title":format!("idle-{i}"), "activeAt":1})),
+    );
+    let (_server, addr) = dash(&fixture, &[]);
+    let first = get_json(addr, "/api/switchboard?fresh=1");
+    let rows = first["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 305);
+    assert_eq!(
+        rows.iter()
+            .filter(|a| a["settings_pending"] == true)
+            .count(),
+        289
+    );
+    let fake = fixture.fake.lock().unwrap();
+    assert_eq!(fake.documents["agent-utils.voice"], 16);
+    assert_eq!(fake.documents["pi-daemon.module-state"], 16);
+}
+
+#[test]
 fn roster_keeps_every_agent_past_512_even_after_a_restart() {
     let fixture = Fixture::new(Fake::default());
     fixture

@@ -275,6 +275,7 @@ struct BoardState {
 /// The process's one view of the sessions' settings.
 struct FleetState {
     fleet: Fleet,
+    focus: Mutex<Option<String>>,
     live: Live,
 }
 
@@ -301,6 +302,7 @@ struct Dash {
     choices_busy: AtomicBool,
     doctor_busy: AtomicBool,
     loops_busy: AtomicBool,
+    loop_caches: tokio::sync::Mutex<crate::loops::Caches>,
     images_busy: Arc<AtomicBool>,
     audio_busy: Arc<AtomicBool>,
     canvases_busy: AtomicBool,
@@ -564,7 +566,8 @@ fn refresh_loops(dash: &Shared, force: bool) {
     lock(dash).loops_refreshing = true;
     let dash = dash.clone();
     tokio::spawn(async move {
-        let mut fleet = crate::loops::fleet_loops(dash.targets.clone()).await;
+        let mut fleet =
+            crate::loops::watched(&dash.targets, &mut *dash.loop_caches.lock().await).await;
         // The catalogues just listed say what each session is called now:
         // speech is shown under that name, not the one it was recorded with.
         for node in &mut fleet.nodes {
@@ -792,7 +795,7 @@ async fn follow_canvases(dash: Shared) {
 /// Read the switchboard now; publish it to watchers when what it says changed.
 async fn read_switchboard(dash: &Dash, state: &BoardState) -> Arc<Switchboard> {
     let _reading = state.live.reading.lock().await;
-    let board = state.board.refresh().await;
+    let board = state.board.read(true).await;
     lock(dash).switchboard = SwitchboardStatus {
         enabled: true,
         agents: board.agents.iter().filter(|a| !a.gone).count(),
@@ -823,7 +826,8 @@ async fn follow_switchboard(dash: Shared) {
 /// Read the sessions' settings now; publish them when what they say changed.
 async fn read_sessions(dash: &Dash, state: &FleetState) -> Arc<Sessions> {
     let _reading = state.live.reading.lock().await;
-    let read = state.fleet.watched().await;
+    let focus = state.focus.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let read = state.fleet.watched_focus(focus.as_deref()).await;
     lock(dash).sessions = SessionsStatus {
         enabled: true,
         sessions: read.sessions.len(),
@@ -853,7 +857,7 @@ async fn follow_sessions(dash: Shared) {
 /// Read the fleet's A2A mailboxes now; publish them when what they say changed.
 async fn read_mail(dash: &Dash, state: &MailState) -> Arc<MailBoard> {
     let _reading = state.live.reading.lock().await;
-    let read = state.fleet.refresh().await;
+    let read = state.fleet.read(true).await;
     lock(dash).mail = MailStatus {
         enabled: true,
         mailboxes: read.mailboxes.len(),
@@ -1218,6 +1222,21 @@ async fn sessions_get(
     let Some(state) = &dash.fleet else {
         return no_sessions();
     };
+    // A single pending row can take priority on the next normal read.
+    // No extra fleet scan per tap, no queue of stale selections.
+    if let Some(key) = query.get("focus") {
+        if let Err(response) = dash.mutation(&headers) {
+            return *response;
+        }
+        if state.fleet.latest().is_some_and(|s| {
+            s.sessions
+                .iter()
+                .any(|r| &r.key == key && (r.settings_pending || r.context_pending))
+        }) {
+            *state.focus.lock().unwrap_or_else(|e| e.into_inner()) = Some(key.clone());
+        }
+        return StatusCode::NO_CONTENT.into_response();
+    }
     state.live.asked_ms.store(now_ms(), Ordering::Release);
     match state.live.latest().filter(|_| !query.contains_key("fresh")) {
         Some(json) => {
@@ -2592,6 +2611,7 @@ pub async fn run(
         live: Live::new(),
     });
     let fleet = options.sessions.then(|| FleetState {
+        focus: Mutex::default(),
         fleet: Fleet::new(
             targets
                 .iter()
@@ -2634,6 +2654,7 @@ pub async fn run(
         choices_busy: AtomicBool::new(false),
         doctor_busy: AtomicBool::new(false),
         loops_busy: AtomicBool::new(false),
+        loop_caches: Default::default(),
         images_busy: Arc::new(AtomicBool::new(false)),
         audio_busy: Arc::new(AtomicBool::new(false)),
         canvases_busy: AtomicBool::new(false),

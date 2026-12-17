@@ -628,6 +628,40 @@ fn cli_and_mcp_mail_commands_list_show_cancel_and_wake() {
 }
 
 #[test]
+fn watched_mail_prioritizes_new_held_mail_even_on_a_cold_last_page() {
+    let fixture = Fixture::new("");
+    fixture
+        .fake
+        .lock()
+        .unwrap()
+        .chord_sessions
+        .extend((0..510).map(|i| json!({"id":format!("cold-{i}"),"activeAt":1})));
+    let (_guard, addr) = spawn_dash(&fixture, &[]);
+    let read = || {
+        let (status, body) = http(addr, "GET", "/api/mail?fresh=1", &[], None);
+        assert_eq!(status, 200);
+        object(&body)
+    };
+    let first = read();
+    assert!(first["nodes"][0]["unchecked"].as_u64().unwrap() > 0);
+    assert_eq!(first["pending"], 2);
+    {
+        let mut fake = fixture.fake.lock().unwrap();
+        let held = fake.mail_docs[0].1.clone();
+        fake.mail_docs.push(("cold-509".into(), held));
+    }
+    let second = read();
+    assert_eq!(second["pending"], 4);
+    assert!(
+        second["mailboxes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == "cold-509")
+    );
+    assert!(fixture.fake.lock().unwrap().documents["pi-daemon.a2a"] <= 3 * 96);
+}
+#[test]
 fn dash_serves_mail_endpoints_sse_and_mutation_guards() {
     let fixture = Fixture::new("");
     let (_guard, addr) = spawn_dash(&fixture, &[]);

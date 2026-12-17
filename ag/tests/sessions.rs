@@ -323,7 +323,7 @@ fn each_live_session_is_listed_with_its_model_context_and_visual_thoughts() {
 }
 
 #[test]
-fn watched_sessions_fill_token_counts_without_hiding_idle_settings() {
+fn watched_sessions_rotate_worker_reads_without_hiding_idle_rows() {
     let fixture = Fixture::new(Fake::default(), "");
     {
         let mut state = fixture.fake.lock().unwrap();
@@ -347,21 +347,116 @@ fn watched_sessions_fill_token_counts_without_hiding_idle_settings() {
     let (_server, address) = dash(&fixture);
     let first = get_json(address, "/api/sessions?fresh=1");
     assert_eq!(first["sessions"].as_array().unwrap().len(), 220);
-    assert_eq!(fixture.fake.lock().unwrap().usage_reads, 96);
+    {
+        let s = fixture.fake.lock().unwrap();
+        assert_eq!(s.usage_reads, 4);
+        assert!(s.model_reads <= 32);
+        assert!(s.documents["pi-daemon.module-state"] <= 96);
+    }
     let last = session(&first, "worker-219");
     assert_eq!(last["context_pending"], true);
-    assert_eq!(last["model"], "copilot/small");
-    assert_eq!(last["context"]["limit"], 120_000);
+    assert_eq!(last["settings_pending"], true);
     // Even more than a flight of continuously working agents cannot crowd out the last row.
     let mut board = first;
-    for _ in 0..4 {
+    for _ in 0..14 {
         board = get_json(address, "/api/sessions?fresh=1");
     }
     let last = session(&board, "worker-219");
-    assert_eq!(last["context_pending"], false);
-    assert_eq!(last["context"], json!({"tokens":1234,"limit":120_000}));
+    assert_eq!(last["settings_pending"], false);
+    assert_eq!(last["model"], "copilot/small");
+    assert_eq!(last["context"]["limit"], 120_000);
+    assert!(fixture.fake.lock().unwrap().usage_reads <= 60);
+    // All 160 idle sessions are cached. Only working agents use the next budget.
+    {
+        let mut s = fixture.fake.lock().unwrap();
+        for row in &mut s.chord_sessions {
+            row["liveWork"] = json!(false);
+        }
+        s.model_reads = 0;
+        s.documents.insert("pi-daemon.module-state".into(), 0);
+    }
+    get_json(address, "/api/sessions?fresh=1");
+    {
+        let s = fixture.fake.lock().unwrap();
+        assert_eq!(s.model_reads, 0);
+        assert_eq!(s.documents["pi-daemon.module-state"], 0);
+    }
+    {
+        let mut s = fixture.fake.lock().unwrap();
+        s.chord_sessions[219]["activeAt"] = json!(999);
+        s.chord_sessions[219]["model"] = json!("copilot/big");
+    }
+    let changed = get_json(address, "/api/sessions?fresh=1");
+    assert_eq!(session(&changed, "worker-219")["model"], "copilot/big");
+    assert_eq!(fixture.fake.lock().unwrap().model_reads, 1);
+    let mail = get_json(address, "/api/mail?fresh=1");
+    assert!(mail["nodes"][0]["unchecked"].as_u64().unwrap() >= 28);
+    let state = get_json(address, "/api/state");
+    assert_eq!(state["loops"]["nodes"][0]["unchecked"], 124);
+    let s = fixture.fake.lock().unwrap();
+    assert_eq!(s.documents["agent-utils.loops"], 96);
+    assert!(s.documents["pi-daemon.a2a"] <= 192);
 }
 
+#[test]
+fn ordinary_sweeps_never_eventually_open_every_cold_worker() {
+    let fixture = Fixture::new(Fake::default(), "");
+    fixture.fake.lock().unwrap().chord_sessions = (0..513)
+        .map(|i| {
+            json!({
+                "id":format!("s-{i}"), "title":format!("alpha-{i}"),"activeAt":1,
+                "profile":"personal","model":"copilot/small"
+            })
+        })
+        .collect();
+    let (_server, addr) = dash(&fixture);
+    for _ in 0..10 {
+        let board = get_json(addr, "/api/sessions?fresh=1");
+        assert_eq!(board["sessions"].as_array().unwrap().len(), 513);
+        assert_eq!(session(&board, "alpha-512")["settings_pending"], true);
+    }
+    assert_eq!(fixture.fake.lock().unwrap().model_reads, 256);
+    let focus = "/api/sessions?focus=vega%2Fs-512";
+    assert_eq!(http(addr, "GET", focus, &[], None).0, 403);
+    assert_eq!(http(addr, "GET", focus, &["x-ag-dash: 1"], None).0, 204);
+    assert_eq!(fixture.fake.lock().unwrap().model_reads, 256);
+    let board = get_json(addr, "/api/sessions?fresh=1");
+    assert_eq!(session(&board, "alpha-512")["model"], "copilot/small");
+    assert_eq!(fixture.fake.lock().unwrap().model_reads, 257);
+}
+
+#[test]
+fn archived_rows_never_require_workers_even_on_mixed_pages() {
+    let fixture = Fixture::new(Fake::default(), "");
+    {
+        let mut state = fixture.fake.lock().unwrap();
+        state.chord_sessions=(0..2435).map(|i|json!({"id":format!("s-{i}"), "profile":"personal", "isArchived": i%52!=0, "model":"copilot/small"})).collect();
+    }
+    let (code, board) = fixture.json(&["sessions"]);
+    assert_eq!(code, 0);
+    let rows = board["data"]["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 47);
+    assert!(rows.iter().all(|s| s["model"] == "copilot/small"));
+    let (code, loops) = fixture.json(&["loops"]);
+    assert_eq!(code, 0);
+    assert_eq!(loops["data"]["nodes"][0]["read"], 47);
+    let s = fixture.fake.lock().unwrap();
+    assert_eq!(s.model_reads, 47);
+    assert_eq!(s.usage_reads, 4);
+    assert_eq!(s.documents["pi-daemon.module-state"], 141);
+    assert_eq!(s.documents["agent-utils.loops"], 47);
+}
+
+#[test]
+fn archiving_by_name_only_needs_the_catalogue() {
+    let fixture = Fixture::new(Fake::default(), "");
+    let (code, reply) = fixture.json(&["sessions", "archive", "-a", "planner"]);
+    assert_eq!(code, 0, "{reply}");
+    let state = fixture.fake.lock().unwrap();
+    assert_eq!(state.model_reads + state.usage_reads, 0);
+    assert!(state.documents.is_empty());
+    assert_eq!(state.calls[0].0, "session.mark");
+}
 #[test]
 fn all_reaches_idle_sessions_past_ten_pages_once() {
     let fixture = Fixture::new(Fake::default(), "");
@@ -374,7 +469,7 @@ fn all_reaches_idle_sessions_past_ten_pages_once() {
         let repeated = state.chord_sessions[0].clone();
         state.chord_sessions.push(repeated);
     }
-    let (code, listed) = fixture.json(&["sessions"]);
+    let (code, listed) = fixture.json(&["sessions", "--full"]);
     assert_eq!(code, 0);
     assert_eq!(listed["data"]["sessions"].as_array().unwrap().len(), 705);
     assert_eq!(

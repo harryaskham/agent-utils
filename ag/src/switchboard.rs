@@ -20,7 +20,7 @@
 //! `/call bt`, `/call hangup`), submitted over `/chord` as any client does.
 use crate::{
     Error, Result,
-    chord::Chord,
+    chord::{Chord, Details},
     config::{Config, Host, SwitchboardConfig},
     paratenic::{self, Endpoint},
 };
@@ -308,6 +308,8 @@ pub struct Agent {
     pub cwd: String,
     pub working: bool,
     pub active_at_ms: u64,
+    #[serde(default)]
+    pub settings_pending: bool,
     /// Its place on the roster (1-based), stable until the roster is re-pinned.
     pub slot: usize,
     /// Joined since the roster was pinned.
@@ -1083,6 +1085,7 @@ pub struct SessionRead {
     pub cwd: String,
     pub working: bool,
     pub active_at_ms: u64,
+    pub settings_pending: bool,
     pub saved: Option<Saved>,
     pub call: Option<VoiceCall>,
     /// The saved settings as read, to tell when they change.
@@ -1514,6 +1517,7 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
                 profile: session.profile.clone(),
                 cwd: session.cwd.clone(),
                 working: session.working,
+                settings_pending: session.settings_pending,
                 active_at_ms: session.active_at_ms,
                 tts,
                 narrate,
@@ -2036,6 +2040,25 @@ pub fn plan(input: &SendInput, board: Option<&Switchboard>) -> Result<Vec<(Strin
     }
     let mut out = vec![];
     if input.exclusive && matches!(input.command.as_str(), "call" | "stt" | "ptt") {
+        // An unmatched recording on this source may belong to a voice
+        // still being checked. A quiet unchecked row alone blocks nothing.
+        if board.is_some_and(|b| {
+            b.agents.iter().any(|a| !a.gone && a.settings_pending)
+                && b.sources.iter().any(|p| {
+                    input.source.as_ref().is_none_or(|s| s == &p.id)
+                        && (p.live
+                            > b.agents
+                                .iter()
+                                .filter_map(|a| a.call.as_ref())
+                                .filter(|c| c.live && c.source.as_ref() == Some(&p.id))
+                                .count()
+                            || p.others.iter().any(|s| stream_kind(s).is_some()))
+                })
+        }) {
+            return Err(Error::Invalid(
+                "voice checks pending; cannot confirm exclusive microphone use yet".into(),
+            ));
+        }
         let targets: HashSet<&String> = input.agents.iter().collect();
         for agent in board.into_iter().flat_map(|b| &b.agents) {
             let Some(call) = &agent.call else { continue };
@@ -2239,8 +2262,8 @@ struct NodeLink {
     /// Not tried again before this (after a failure).
     retry_ms: u64,
     reads: u64,
-    /// Re-read saved speech settings at the next read (a command was sent).
-    dirty: bool,
+    dirty: HashSet<String>,
+    voices: Details<Option<VoiceCall>>,
     /// Session id → its saved settings and their fingerprint, as last read.
     speech: HashMap<String, (Option<Saved>, String)>,
     last: NodeRead,
@@ -2329,7 +2352,12 @@ fn document_params(session: &str, kind: &str, key: Option<&str>) -> Value {
 }
 
 /// One node's live sessions with their speech settings and voice documents.
-async fn read_link(link: &mut NodeLink, endpoint: &Endpoint) -> Result<Vec<SessionRead>> {
+async fn read_link(
+    link: &mut NodeLink,
+    endpoint: &Endpoint,
+    watched: bool,
+    live_labels: &HashSet<&str>,
+) -> Result<Vec<SessionRead>> {
     if link.chord.is_none() {
         link.chord = Some(if link.retry_ms > 0 {
             Chord::reconnect(endpoint).await?
@@ -2341,10 +2369,22 @@ async fn read_link(link: &mut NodeLink, endpoint: &Endpoint) -> Result<Vec<Sessi
     let mut rows = chord.sessions(false).await?;
     rows.retain(|row| row["isArchived"] != true);
     link.reads += 1;
-    let all_speech = std::mem::take(&mut link.dirty) || link.reads % SPEECH_EVERY == 1;
+    let all_speech = link.reads % SPEECH_EVERY == 1 || rows.len() > 16;
+    let selected = link
+        .voices
+        .plan(&rows, if watched { 16 } else { usize::MAX }, |row, old| {
+            let id = row["id"].as_str().unwrap();
+            link.dirty.contains(id)
+                || old.is_some_and(Option::is_some)
+                || (!live_labels.is_empty()
+                    && session_labels(id, &[row["title"].as_str(), row["name"].as_str()])
+                        .iter()
+                        .any(|name| live_labels.contains(name.as_str())))
+        });
     let voices = chord
         .batch(
-            rows.iter()
+            selected
+                .iter()
                 .map(|row| {
                     (
                         "session.document",
@@ -2354,14 +2394,19 @@ async fn read_link(link: &mut NodeLink, endpoint: &Endpoint) -> Result<Vec<Sessi
                 .collect(),
         )
         .await?;
+    let mut wanted = vec![];
+    for (row, voice) in selected.into_iter().zip(voices) {
+        let id = row["id"].as_str().unwrap();
+        link.voices
+            .record(row, voice.ok().map(|doc| voice_call(&doc["value"])));
+        if link.dirty.remove(id) || all_speech || !link.speech.contains_key(id) {
+            wanted.push(id.to_owned());
+        }
+    }
     let mut sessions = vec![];
-    for (row, voice) in rows.iter().zip(voices) {
-        let id = row["id"].as_str().unwrap_or_default().to_owned();
-        let call = voice
-            .ok()
-            .as_ref()
-            .and_then(|doc| doc.get("value"))
-            .and_then(voice_call);
+    for row in &rows {
+        let id = row["id"].as_str().unwrap().to_owned();
+        let call = link.voices.get(&id).cloned().flatten();
         let name = row
             .get("name")
             .and_then(Value::as_str)
@@ -2375,6 +2420,7 @@ async fn read_link(link: &mut NodeLink, endpoint: &Endpoint) -> Result<Vec<Sessi
             cwd: row_text(row, "cwd"),
             working: row["liveWork"] == true,
             active_at_ms: number(row.get("activeAt")),
+            settings_pending: link.voices.get(&id).is_none(),
             saved: None,
             call,
             fingerprint: String::new(),
@@ -2382,11 +2428,6 @@ async fn read_link(link: &mut NodeLink, endpoint: &Endpoint) -> Result<Vec<Sessi
         });
     }
     // Saved speech settings of the live ones: when due, and for newcomers.
-    let wanted: Vec<String> = sessions
-        .iter()
-        .filter(|s| all_speech || !link.speech.contains_key(&s.id))
-        .map(|s| s.id.clone())
-        .collect();
     if !wanted.is_empty() {
         let states = chord
             .batch(
@@ -2402,11 +2443,12 @@ async fn read_link(link: &mut NodeLink, endpoint: &Endpoint) -> Result<Vec<Sessi
             )
             .await?;
         for (id, state) in wanted.into_iter().zip(states) {
-            // Unreadable: nothing saved, as far as can be told.
-            let value = state
-                .ok()
-                .and_then(|doc| doc.get("value").cloned())
-                .unwrap_or(Value::Null);
+            let Ok(state) = state else {
+                link.speech.remove(&id);
+                link.voices.invalidate(&id);
+                continue;
+            };
+            let value = state.get("value").cloned().unwrap_or_default();
             let settings = value
                 .get("values")
                 .and_then(|v| v.get("settings"))
@@ -2419,10 +2461,13 @@ async fn read_link(link: &mut NodeLink, endpoint: &Endpoint) -> Result<Vec<Sessi
         if let Some((saved, fingerprint)) = link.speech.get(&session.id) {
             session.saved = saved.clone();
             session.fingerprint = fingerprint.clone();
+        } else {
+            session.settings_pending = true;
         }
     }
     let live: HashSet<&String> = sessions.iter().map(|s| &s.id).collect();
     link.speech.retain(|id, _| live.contains(id));
+    link.dirty.retain(|id| live.contains(id));
     Ok(sessions)
 }
 
@@ -2517,6 +2562,9 @@ impl Board {
 
     /// Read every Pulse server and node, and assemble the board.
     pub async fn refresh(&self) -> Arc<Switchboard> {
+        self.read(false).await
+    }
+    pub(crate) async fn read(&self, watched: bool) -> Arc<Switchboard> {
         let now_ms = crate::doctor::now_ms();
         let answers = self.answers.load(std::sync::atomic::Ordering::SeqCst);
         let sb = &self.config.switchboard;
@@ -2536,6 +2584,13 @@ impl Board {
         }
         let mut seen = HashSet::new();
         let (_, mut pulse) = self.read_servers(&servers, &mut seen).await;
+        // Audio can start without a catalogue activity change.
+        let live_labels: HashSet<_> = pulse
+            .iter()
+            .filter_map(|(_, v)| v.as_ref().ok())
+            .flat_map(|v| v.playing.iter().chain(&v.recording))
+            .filter_map(|s| stream_kind(&s.name).map(|(_, label)| label))
+            .collect();
 
         let mut links = self.links.lock().await;
         for (host, _) in &self.targets {
@@ -2543,7 +2598,8 @@ impl Board {
                 chord: None,
                 retry_ms: 0,
                 reads: 0,
-                dirty: false,
+                dirty: HashSet::new(),
+                voices: Details::default(),
                 speech: HashMap::new(),
                 last: NodeRead {
                     host: host.name.clone(),
@@ -2554,6 +2610,7 @@ impl Board {
         }
         let reads = links.iter_mut().map(|(name, link)| {
             let endpoint = self.endpoint(name).cloned();
+            let live_labels = &live_labels;
             async move {
                 let Some(endpoint) = endpoint else {
                     link.last.state = "none".into();
@@ -2562,9 +2619,12 @@ impl Board {
                 if link.chord.is_none() && now_ms < link.retry_ms {
                     return;
                 }
-                let read = tokio::time::timeout(NODE_TIMEOUT, read_link(link, &endpoint))
-                    .await
-                    .unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
+                let read = tokio::time::timeout(
+                    NODE_TIMEOUT,
+                    read_link(link, &endpoint, watched, live_labels),
+                )
+                .await
+                .unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
                 match read {
                     Ok(sessions) => {
                         link.retry_ms = 0;
@@ -2730,7 +2790,13 @@ impl Board {
         let mut links = self.links.lock().await;
         for host in hosts {
             if let Some(link) = links.get_mut(*host) {
-                link.dirty = true;
+                for receipt in receipts {
+                    if let Ok((node, id)) = agent_key(&receipt.agent) {
+                        if node == *host {
+                            link.dirty.insert(id.to_owned());
+                        }
+                    }
+                }
             }
         }
     }

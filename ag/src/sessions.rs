@@ -9,7 +9,7 @@
 //! it, so it never reaches an agent as a prompt.
 use crate::{
     Error, Result,
-    chord::{Chord, MAX_BATCH},
+    chord::{Chord, Details, MAX_BATCH},
     config::Host,
     paratenic::{self, Endpoint},
     switchboard::{Receipt, SendReceipt, agent_key},
@@ -143,8 +143,10 @@ pub struct Session {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
-    /// The token measurement is not available yet. The session's own limit
-    /// is read independently and is always included when set.
+    /// Per-session settings have not yet been read from the worker.
+    #[serde(default)]
+    pub settings_pending: bool,
+    /// The token measurement is not available yet.
     #[serde(default)]
     pub context_pending: bool,
     pub context: Context,
@@ -982,10 +984,11 @@ struct NodeRead {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Measurements {
+enum Measurements<'a> {
+    Selected(&'a HashSet<String>),
     Full,    // one-shot CLI / MCP snapshot
     Watched, // amortize transcript reads over dashboard updates
-    Skip,    // resolving mutation targets needs no token counts
+    Skip,    // actions resolve against the plain catalogue only
 }
 
 struct Usage {
@@ -1002,6 +1005,8 @@ struct Link {
     reads: u64,
     /// Recheck changed targets before filling the rest of the cache.
     dirty: HashSet<String>,
+    settings: Details<Session>,
+    urgent_usage: HashSet<String>,
     usage: HashMap<String, Usage>,
     // Failed reads also yield their spot to the next unmeasured session.
     failed_usage: HashMap<String, u64>,
@@ -1033,6 +1038,7 @@ async fn read_link(
     endpoint: &Endpoint,
     now_ms: u64,
     window_ms: u64,
+    mode: Measurements<'_>,
 ) -> Result<(Vec<Session>, Vec<Model>)> {
     if link.chord.is_none() {
         link.chord = Some(if link.retry_ms > 0 {
@@ -1045,15 +1051,72 @@ async fn read_link(
     link.reads += 1;
     let host = link.last.host.clone();
 
-    // The catalogue, most recently active first, with each session's model.
+    // The plain catalogue, most recently active first.
     let working = |row: &Value| row.get("liveWork").and_then(Value::as_bool) == Some(true);
-    let mut rows = chord.sessions(true).await?;
+    const PAGE: usize = 16;
+    let mut pages = HashMap::new();
+    let mut rows = if mode == Measurements::Skip {
+        chord.sessions(false).await?
+    } else {
+        chord.catalogue(false, PAGE * 12, Some(&mut pages)).await?
+    };
     rows.retain(|row| row["isArchived"] != true);
     let id = |row: &Value| row["id"].as_str().unwrap_or_default().to_owned();
+    // withModel looks up the agent *in every worker*, even for old sessions.
+    // Enrich priority and rotating rows, matching by id in case a
+    // row moved while we were reading. Never manufacture a cursor.
+    let mut enriched = HashMap::new();
+    if mode != Measurements::Skip {
+        let mut chosen = match mode {
+            Measurements::Selected(keys) => rows
+                .iter()
+                .filter(|r| keys.contains(&format!("{host}/{}", id(r))))
+                .collect(),
+            _ => link.settings.plan(
+                &rows,
+                if mode == Measurements::Full {
+                    usize::MAX
+                } else {
+                    32
+                },
+                |row, old| {
+                    link.dirty.contains(row["id"].as_str().unwrap())
+                        || old.is_some_and(|s| s.settings_pending)
+                },
+            ),
+        };
+        // Coalesce only adjacent chosen rows, never their archived or
+        // unchanged neighbours. Cursors are opaque; sort within each page.
+        chosen.sort_by_key(|row| &pages[row["id"].as_str().unwrap()]);
+        let mut remaining = chosen.as_slice();
+        while let Some(first) = remaining.first() {
+            let (cursor, offset) = &pages[first["id"].as_str().unwrap()];
+            let n = remaining
+                .iter()
+                .take(PAGE)
+                .enumerate()
+                .take_while(|(i, r)| {
+                    let (other, pos) = &pages[r["id"].as_str().unwrap()];
+                    other == cursor && *pos == offset + i
+                })
+                .count();
+            let (run, rest) = remaining.split_at(n);
+            remaining = rest;
+            for item in chord.model_page((cursor.clone(), *offset), n).await? {
+                let key = id(&item);
+                if run.iter().any(|r| r["id"] == key) {
+                    enriched.insert(key, item);
+                }
+            }
+        }
+    }
 
     // Each profile's models and commands, now and then.
     let mut profiles: Vec<(String, String)> = vec![];
-    for row in &rows {
+    for row in rows
+        .iter()
+        .filter(|_| matches!(mode, Measurements::Full | Measurements::Watched))
+    {
         let profile = row_text(row, "profile");
         let stale = link
             .catalogue
@@ -1089,6 +1152,7 @@ async fn read_link(
     let states = chord
         .batch(
             rows.iter()
+                .filter(|row| enriched.contains_key(row["id"].as_str().unwrap()))
                 .flat_map(|row| {
                     let id = row["id"].as_str().unwrap_or_default();
                     [
@@ -1100,27 +1164,51 @@ async fn read_link(
                 .collect(),
         )
         .await?;
-    let mut states = states.into_iter().map(|state| {
-        state
-            .ok()
-            .and_then(|doc| doc.get("value").cloned())
-            .unwrap_or(Value::Null)
-    });
-
+    let mut states = states.into_iter();
     let mut sessions = vec![];
     for row in &rows {
-        let (thoughts, limit, cacophony) = (
-            states.next().unwrap_or(Value::Null),
-            states.next().unwrap_or(Value::Null),
-            states.next().unwrap_or(Value::Null),
-        );
         let id = id(row);
         let profile = row_text(row, "profile");
         let cwd = row_text(row, "cwd");
-        let context = Context {
-            limit: limit_from(&limit),
-            ..Context::default()
-        };
+        let fresh = enriched.get(&id);
+        if let Some(detail) = fresh {
+            let docs = [states.next(), states.next(), states.next()];
+            let complete = docs.iter().all(|s| matches!(s, Some(Ok(_))));
+            let [thoughts, limit, cacophony] = docs.map(|s| {
+                s.and_then(Result::ok)
+                    .and_then(|v| v.get("value").cloned())
+                    .unwrap_or_default()
+            });
+            let settings = Session {
+                model: model_ref(detail.get("model")),
+                thinking: detail["thinkingLevel"]
+                    .as_str()
+                    .filter(|l| THINKING_LEVELS.contains(l))
+                    .map(str::to_owned),
+                context: Context {
+                    limit: limit_from(&limit),
+                    ..Context::default()
+                },
+                thoughts: thoughts_from(&thoughts),
+                cacophony: cacophony_from(&cacophony, &cwd, &id),
+                settings_pending: !complete,
+                ..Session::default()
+            };
+            link.settings.record(row, Some(settings));
+            if complete && link.dirty.remove(&id) {
+                link.urgent_usage.insert(id.clone());
+            }
+        }
+        let settings = link
+            .settings
+            .get(&id)
+            .filter(|_| !matches!(mode, Measurements::Selected(_)) || fresh.is_some())
+            .cloned()
+            .unwrap_or_else(|| Session {
+                settings_pending: true,
+                cacophony: managed(&cwd, &id),
+                ..Session::default()
+            });
         let title = Some(row_text(row, "title"))
             .filter(|t| !t.is_empty())
             .or_else(|| Some(row_text(row, "name")).filter(|n| !n.is_empty()))
@@ -1132,16 +1220,7 @@ async fn read_link(
             working: working(row),
             active_at_ms: active(row),
             recent: working(row) || now_ms.saturating_sub(active(row)) <= window_ms,
-            model: model_ref(row.get("model")),
-            thinking: row
-                .get("thinkingLevel")
-                .and_then(Value::as_str)
-                .filter(|level| THINKING_LEVELS.contains(level))
-                .map(str::to_owned),
             context_pending: true,
-            context,
-            thoughts: thoughts_from(&thoughts),
-            cacophony: cacophony_from(&cacophony, &cwd, &id),
             commands: link
                 .catalogue
                 .get(&profile)
@@ -1150,6 +1229,7 @@ async fn read_link(
             profile,
             cwd,
             id,
+            ..settings
         });
     }
     sessions.sort_by(|a, b| {
@@ -1161,6 +1241,7 @@ async fn read_link(
     let live: HashSet<&String> = sessions.iter().map(|s| &s.id).collect();
     link.usage.retain(|id, _| live.contains(id));
     link.dirty.retain(|id| live.contains(id));
+    link.urgent_usage.retain(|id| live.contains(id));
     link.failed_usage.retain(|id, _| live.contains(id));
     let listed: HashSet<&String> = sessions.iter().map(|s| &s.profile).collect();
     let mut models: Vec<Model> = vec![];
@@ -1181,13 +1262,17 @@ async fn read_link(
 /// session.usage rebuilds context from the transcript. A long catalogue can
 /// take minutes to measure even though its models and settings read quickly.
 /// Never discard those settings when an optional measurement fails.
-async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements) {
-    if mode == Measurements::Skip {
+async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements<'_>) {
+    if matches!(mode, Measurements::Skip | Measurements::Selected(_)) {
         return;
     }
+    let sessions_large = sessions.len() > 32;
     let mut due = vec![];
     for (i, s) in sessions.iter_mut().enumerate() {
-        let dirty = link.dirty.contains(&s.id);
+        let dirty = link.urgent_usage.contains(&s.id);
+        if s.settings_pending {
+            continue;
+        }
         let cached = link.usage.get(&s.id);
         if let Some(u) =
             cached.filter(|u| !dirty && u.active == s.active_at_ms && u.model == s.model)
@@ -1197,7 +1282,7 @@ async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements) 
                 ..u.context.clone()
             };
             s.context_pending = false;
-            if !s.working && link.reads - u.read < USAGE_EVERY {
+            if !s.working && (sessions_large || link.reads - u.read < USAGE_EVERY) {
                 continue;
             }
         }
@@ -1207,7 +1292,8 @@ async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements) 
         }
         due.push((i, dirty, attempted.max(cached.map_or(0, |u| u.read))));
     }
-    if mode == Measurements::Watched && due.len() > MAX_BATCH * 2 {
+    let budget = if sessions_large { 4 } else { 16 };
+    if mode == Measurements::Watched && due.len() > budget {
         // First flight: edits and active work. Second: oldest measurements
         // (never measured first) so constant work cannot starve idle rows.
         due.sort_by_key(|&(i, dirty, read)| {
@@ -1221,8 +1307,8 @@ async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements) 
                 std::cmp::Reverse(s.active_at_ms),
             )
         });
-        due[MAX_BATCH..].sort_by_key(|&(_, _, read)| read);
-        due.truncate(2 * MAX_BATCH);
+        due[budget / 2..].sort_by_key(|&(_, _, read)| read);
+        due.truncate(budget);
     }
     for chunk in due.chunks(MAX_BATCH) {
         let requests = chunk
@@ -1254,7 +1340,7 @@ async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements) 
                     context: context.clone(),
                 },
             );
-            link.dirty.remove(&s.id);
+            link.urgent_usage.remove(&s.id);
             s.context = Context {
                 limit: s.context.limit,
                 ..context
@@ -1293,14 +1379,22 @@ impl Fleet {
     }
 
     pub async fn watched(&self) -> Arc<Sessions> {
-        self.read(Measurements::Watched).await
+        self.watched_focus(None).await
+    }
+
+    pub(crate) async fn watched_focus(&self, focus: Option<&str>) -> Arc<Sessions> {
+        self.read_focused(Measurements::Watched, focus).await
     }
 
     pub(crate) async fn targets_for_change(&self) -> Arc<Sessions> {
         self.read(Measurements::Skip).await
     }
 
-    async fn read(&self, mode: Measurements) -> Arc<Sessions> {
+    async fn read(&self, mode: Measurements<'_>) -> Arc<Sessions> {
+        self.read_focused(mode, None).await
+    }
+
+    async fn read_focused(&self, mode: Measurements<'_>, focus: Option<&str>) -> Arc<Sessions> {
         let now_ms = crate::doctor::now_ms();
         let window_ms = self.window_minutes.saturating_mul(60_000);
         let mut links = self.links.lock().await;
@@ -1310,6 +1404,8 @@ impl Fleet {
                 retry_ms: 0,
                 reads: 0,
                 dirty: HashSet::new(),
+                settings: Details::default(),
+                urgent_usage: HashSet::new(),
                 usage: HashMap::new(),
                 failed_usage: HashMap::new(),
                 catalogue: HashMap::new(),
@@ -1320,9 +1416,22 @@ impl Fleet {
                 },
             });
         }
+        if let Some((host, id)) = focus.and_then(|k| k.split_once('/')) {
+            if let Some(link) = links.get_mut(host) {
+                link.dirty.insert(id.into());
+            }
+        }
         let reads = links.iter_mut().map(|(name, link)| {
             let endpoint = self.endpoint(name).cloned();
             async move {
+                if let Measurements::Selected(keys) = mode {
+                    if !keys
+                        .iter()
+                        .any(|key| key.split_once('/').is_some_and(|(host, _)| host == name))
+                    {
+                        return;
+                    }
+                }
                 let Some(endpoint) = endpoint else {
                     link.last.state = "none".into();
                     return;
@@ -1332,7 +1441,7 @@ impl Fleet {
                 }
                 let read = tokio::time::timeout(
                     NODE_TIMEOUT,
-                    read_link(link, &endpoint, now_ms, window_ms),
+                    read_link(link, &endpoint, now_ms, window_ms, mode),
                 )
                 .await
                 .unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
@@ -1415,7 +1524,20 @@ impl Fleet {
                 "confirmed=true is required: this changes what agents run on and cost".into(),
             ));
         }
-        self.apply(&input.sessions, steps(input)?).await
+        let steps = steps(input)?;
+        let latest = self.latest();
+        let keys: HashSet<_> = input.sessions.iter().cloned().collect();
+        let selected: HashSet<_> = latest
+            .iter()
+            .flat_map(|l| &l.sessions)
+            .filter(|s| keys.contains(&s.key))
+            .map(|s| s.key.clone())
+            .collect();
+        // Revalidate the exact targets, never infer identity or "already
+        // set" from an unmeasured or cached row.
+        let checked = self.read(Measurements::Selected(&selected)).await;
+        self.apply(&input.sessions, steps, Some(&checked), Some(&selected))
+            .await
     }
 
     /// Message, stop, archive or rename sessions, or stop their background
@@ -1426,14 +1548,26 @@ impl Fleet {
                 "confirmed=true is required: this interrupts or instructs agents".into(),
             ));
         }
-        self.apply(&input.sessions, actions(input)?).await
+        self.apply(
+            &input.sessions,
+            actions(input)?,
+            self.latest().as_deref(),
+            None,
+        )
+        .await
     }
 
-    async fn apply(&self, sessions: &[String], steps: Vec<Step>) -> Result<SendReceipt> {
-        let latest = self.latest();
+    async fn apply(
+        &self,
+        sessions: &[String],
+        steps: Vec<Step>,
+        latest: Option<&Sessions>,
+        selected: Option<&HashSet<String>>,
+    ) -> Result<SendReceipt> {
         let listed: HashMap<_, _> = latest
             .iter()
             .flat_map(|l| &l.sessions)
+            .filter(|s| selected.is_none_or(|keys| keys.contains(&s.key) && !s.settings_pending))
             .map(|s| (s.key.as_str(), s))
             .collect();
         let mut by_node: Vec<(String, Vec<Target>)> = vec![];
@@ -1495,6 +1629,8 @@ impl Fleet {
             if let Some(link) = links.get_mut(host) {
                 for target in targets {
                     link.failed_usage.remove(&target.id);
+                    link.settings.invalidate(&target.id);
+                    link.usage.remove(&target.id);
                     link.dirty.insert(target.id.clone());
                 }
             }
@@ -1516,6 +1652,9 @@ impl Fleet {
 pub struct SessionsInput {
     #[serde(flatten)]
     pub selection: crate::model::Selection,
+    /// Explicit exhaustive settings and transcript read; expensive on large nodes.
+    #[serde(default)]
+    pub full: bool,
 }
 
 /// A change for sessions named as the operator would: see [`resolve`].

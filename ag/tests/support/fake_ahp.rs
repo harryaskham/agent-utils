@@ -60,6 +60,8 @@ pub struct Fake {
     /// `session.usage` by session id.
     pub usage: Vec<(String, Value)>,
     pub usage_reads: usize,
+    pub model_reads: usize,
+    pub documents: std::collections::HashMap<String, usize>,
     /// agent-utils' module state by `SESSION KEY` (`visual-thoughts`,
     /// `context-limit`): `/thoughts` and `/context` change it as the modules do.
     pub states: Vec<(String, Value)>,
@@ -727,6 +729,7 @@ pub fn fixture_sessions(demo: bool, answered: &[String]) -> Vec<(Value, Value)> 
 // tungstenite fixes the callback signature.
 #[allow(clippy::result_large_err)]
 pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fake>>) {
+    stream.set_nodelay(true).unwrap();
     use futures_util::{SinkExt, StreamExt};
     let auth_state = state.clone();
     let callback = move |request: &Request,
@@ -835,7 +838,7 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
             // pi-daemon's /chord (`ag loops`, `ag mail`): the catalogue with
             // dynamic `mailPending` counted from `mail_docs`.
             "sessions.list" => {
-                let s = state.lock().unwrap();
+                let mut s = state.lock().unwrap();
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap()
@@ -878,6 +881,9 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                         row
                     })
                     .collect();
+                if params["withModel"] == true {
+                    s.model_reads += items.len();
+                }
                 let end = offset + items.len();
                 let mut page = json!({"items": items});
                 if end < s.chord_sessions.len() {
@@ -1064,7 +1070,10 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 Some(json!({"taskId": 7}))
             }
             "session.document" => {
-                let s = state.lock().unwrap();
+                let mut s = state.lock().unwrap();
+                *s.documents
+                    .entry(params["kind"].as_str().unwrap().to_owned())
+                    .or_default() += 1;
                 let of = |list: &[(String, Value)]| {
                     list.iter()
                         .find(|(id, _)| params["sessionId"] == id.as_str())

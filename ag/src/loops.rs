@@ -11,7 +11,7 @@
 //! A monthly schedule or a paused goal can outlive any activity window.
 use crate::{
     Error, Result,
-    chord::Chord,
+    chord::{Chord, Details},
     config::Host,
     paratenic::{self, Endpoint, NodeEndpoints},
     switchboard::{Receipt, agent_key},
@@ -92,6 +92,8 @@ pub struct NodeLoops {
     /// Sessions whose loops were read, and documents that could not be.
     pub read: usize,
     pub unreadable: usize,
+    #[serde(default)]
+    pub unchecked: usize,
     /// Legacy count; no age or row cutoff.
     pub skipped: usize,
     pub observed_at: String,
@@ -208,13 +210,22 @@ struct NodeRead {
     sessions: Vec<SessionLoops>,
     read: usize,
     unreadable: usize,
+    unchecked: usize,
     titles: Vec<(String, String)>,
 }
 
-async fn read_node(endpoint: &Endpoint, now: u64) -> Result<NodeRead> {
+type Cache = Details<Vec<LoopItem>>;
+pub(crate) type Caches = std::collections::HashMap<String, Cache>;
+
+async fn read_node(
+    endpoint: &Endpoint,
+    now: u64,
+    cache: &mut Cache,
+    watched: bool,
+) -> Result<NodeRead> {
     let mut chord = Chord::connect(endpoint).await?;
     let result = async {
-        let rows = chord.sessions(false).await?;
+        let mut rows = chord.sessions(false).await?;
         // What each session is called now (`/name` renames the title).
         let titles = rows
             .iter()
@@ -224,7 +235,13 @@ async fn read_node(endpoint: &Endpoint, now: u64) -> Result<NodeRead> {
                 (!id.is_empty() && !title.is_empty()).then(|| (id.to_owned(), title.to_owned()))
             })
             .collect();
-        let requests = rows
+        // The catalogue is also the source of historical TTS titles.
+        // Preserve those names without opening archived sessions.
+        rows.retain(|r| r["isArchived"] != true || r["liveWork"] == true);
+        let selected = cache.plan(&rows, if watched { 96 } else { usize::MAX }, |_, items| {
+            items.is_some_and(|v| !v.is_empty())
+        });
+        let requests = selected
             .iter()
             .map(|row| {
                 (
@@ -239,22 +256,30 @@ async fn read_node(endpoint: &Endpoint, now: u64) -> Result<NodeRead> {
             })
             .collect();
         let docs = chord.batch(requests).await?;
-        let (mut read, mut unreadable) = (0, 0);
+        for (row, reply) in selected.into_iter().zip(docs) {
+            cache.record(
+                row,
+                reply.ok().map(|d| loops_from_document(&d["value"], now)),
+            );
+        }
+        let (mut read, mut unreadable, mut unchecked) = (0, 0, 0);
         let mut sessions = vec![];
-        for (row, reply) in rows.iter().zip(docs) {
-            let id = row["id"].as_str().unwrap_or_default();
-            let doc = match reply {
-                Ok(doc) => doc,
-                Err(_) => {
+        for row in &rows {
+            let id = row["id"].as_str().unwrap();
+            let Some(mut loops) = cache.get(id).cloned() else {
+                if cache.attempted(id) {
                     unreadable += 1;
-                    continue;
+                } else {
+                    unchecked += 1;
                 }
+                continue;
             };
             read += 1;
-            let loops = doc
-                .get("value")
-                .map(|value| loops_from_document(value, now))
-                .unwrap_or_default();
+            for item in &mut loops {
+                if let (Some(start), Some(secs)) = (item.started_at_ms, item.interval_secs) {
+                    item.next_at_ms = Some(next_fire_at(start, secs * 1000, now));
+                }
+            }
             if loops.is_empty() {
                 continue;
             }
@@ -279,6 +304,7 @@ async fn read_node(endpoint: &Endpoint, now: u64) -> Result<NodeRead> {
             sessions,
             read,
             unreadable,
+            unchecked,
             titles,
         })
     }
@@ -289,6 +315,15 @@ async fn read_node(endpoint: &Endpoint, now: u64) -> Result<NodeRead> {
 
 /// One node's pi-daemon loops; failures are the node's state, never an error.
 pub async fn node_loops(host: &Host, endpoint: Option<&Endpoint>, now: u64) -> NodeLoops {
+    node_cached(host, endpoint, now, &mut Cache::default(), false).await
+}
+async fn node_cached(
+    host: &Host,
+    endpoint: Option<&Endpoint>,
+    now: u64,
+    cache: &mut Cache,
+    watched: bool,
+) -> NodeLoops {
     let mut node = NodeLoops {
         host: host.name.clone(),
         observed_at: paratenic::now_rfc3339(),
@@ -298,12 +333,13 @@ pub async fn node_loops(host: &Host, endpoint: Option<&Endpoint>, now: u64) -> N
         node.state = "none".into();
         return node;
     };
-    match tokio::time::timeout(NODE_TIMEOUT, read_node(endpoint, now)).await {
+    match tokio::time::timeout(NODE_TIMEOUT, read_node(endpoint, now, cache, watched)).await {
         Ok(Ok(found)) => {
             node.state = "ok".into();
             node.sessions = found.sessions;
             node.read = found.read;
             node.unreadable = found.unreadable;
+            node.unchecked = found.unchecked;
             node.titles = found.titles;
         }
         Ok(Err(error)) => {
@@ -337,6 +373,30 @@ pub async fn fleet_loops(targets: Vec<(Host, NodeEndpoints)>) -> FleetLoops {
             .map(|(host, endpoints)| node_loops(host, endpoints.daemon.as_ref(), now)),
     )
     .await;
+    assemble(nodes)
+}
+
+/// Dash sweeps retain both known schedules and confirmed empty documents.
+pub(crate) async fn watched(targets: &[(Host, NodeEndpoints)], caches: &mut Caches) -> FleetLoops {
+    let now = crate::doctor::now_ms();
+    let reads = targets.iter().map(|(host, endpoints)| {
+        let mut cache = caches.remove(&host.name).unwrap_or_default();
+        async move {
+            let node = node_cached(host, endpoints.daemon.as_ref(), now, &mut cache, true).await;
+            (node, cache)
+        }
+    });
+    let nodes = futures_util::future::join_all(reads)
+        .await
+        .into_iter()
+        .map(|(node, cache)| {
+            caches.insert(node.host.clone(), cache);
+            node
+        })
+        .collect();
+    assemble(nodes)
+}
+fn assemble(nodes: Vec<NodeLoops>) -> FleetLoops {
     let all = nodes
         .iter()
         .flat_map(|n| &n.sessions)

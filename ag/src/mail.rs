@@ -11,7 +11,7 @@
 //! via `conversation.command` without waking an idle agent.
 use crate::{
     Error, Result,
-    chord::{Chord, MAX_BATCH},
+    chord::{Chord, Details},
     config::Host,
     paratenic::{self, Endpoint},
     switchboard::{Receipt, SendReceipt},
@@ -178,6 +178,8 @@ pub struct MailNode {
     pub idle_pending: usize,
     /// Mailbox documents the node could not read.
     pub skipped: usize,
+    #[serde(default)]
+    pub unchecked: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -619,9 +621,11 @@ struct NodeRead {
     error: Option<String>,
     mailboxes: Vec<Mailbox>,
     skipped: usize,
+    unchecked: usize,
 }
 
 struct Link {
+    details: Details<Option<Mailbox>>,
     chord: Option<Chord>,
     retry_ms: u64,
     last: NodeRead,
@@ -641,7 +645,8 @@ async fn read_link(
     link: &mut Link,
     endpoint: &Endpoint,
     now_ms: u64,
-) -> Result<(Vec<Mailbox>, usize)> {
+    watched: bool,
+) -> Result<(Vec<Mailbox>, usize, usize)> {
     if link.chord.is_none() {
         link.chord = Some(if link.retry_ms > 0 {
             Chord::reconnect(endpoint).await?
@@ -654,26 +659,47 @@ async fn read_link(
 
     let mut inspect = chord.sessions(false).await?;
     inspect.retain(|row| row["isArchived"] != true);
-    let mut skipped = 0;
+    let selected = link.details.plan(
+        &inspect,
+        if watched { 96 } else { usize::MAX },
+        |row, old| {
+            row["mailPending"].as_u64().unwrap_or(0) > 0
+                || old.is_some_and(|m| m.as_ref().is_some_and(|m| m.pending > 0))
+        },
+    );
+    let replies = chord
+        .batch(
+            selected
+                .iter()
+                .map(|row| mail_doc_request(row["id"].as_str().unwrap()))
+                .collect(),
+        )
+        .await?;
+    for (row, reply) in selected.into_iter().zip(replies) {
+        let value = reply
+            .ok()
+            .map(|res| build_mailbox(&host, row, &res["value"], now_ms));
+        link.details.record(row, value);
+    }
+    let (mut skipped, mut unchecked) = (0, 0);
     let mut mailboxes = vec![];
-    for chunk in inspect.chunks(MAX_BATCH) {
-        let reqs: Vec<(&str, Value)> = chunk
-            .iter()
-            .map(|row| mail_doc_request(row["id"].as_str().unwrap_or_default()))
-            .collect();
-        let replies = chord.batch(reqs).await?;
-        for (row, reply) in chunk.iter().zip(replies) {
-            let Ok(res) = reply else {
-                skipped += 1;
-                continue;
-            };
-            let doc = res.get("value").unwrap_or(&Value::Null);
-            if let Some(mb) = build_mailbox(&host, row, doc, now_ms) {
-                mailboxes.push(mb);
+    for row in &inspect {
+        let id = row["id"].as_str().unwrap();
+        match link.details.get(id) {
+            None if link.details.attempted(id) => skipped += 1,
+            None => unchecked += 1,
+            Some(None) => (),
+            Some(Some(m)) => {
+                let mut m = m.clone();
+                m.title = session_title(row, id);
+                m.working = is_working(row);
+                m.idle_pending = !m.working && m.pending > 0;
+                m.active_at_ms = number(row.get("activeAt")).unwrap_or(0);
+                mailboxes.push(m);
             }
         }
     }
-    Ok((mailboxes, skipped))
+    Ok((mailboxes, skipped, unchecked))
 }
 
 fn assemble(nodes: Vec<NodeRead>, now_ms: u64) -> MailBoard {
@@ -695,6 +721,7 @@ fn assemble(nodes: Vec<NodeRead>, now_ms: u64) -> MailBoard {
             pending,
             idle_pending,
             skipped: n.skipped,
+            unchecked: n.unchecked,
         });
         mailboxes.extend(n.mailboxes);
     }
@@ -746,12 +773,16 @@ impl MailFleet {
     }
 
     pub async fn refresh(&self) -> Arc<MailBoard> {
+        self.read(false).await
+    }
+    pub(crate) async fn read(&self, watched: bool) -> Arc<MailBoard> {
         let now_ms = crate::doctor::now_ms();
         let mut links = self.links.lock().await;
         let mut active: Vec<(Host, Option<Endpoint>, Link)> =
             Vec::with_capacity(self.targets.len());
         for (host, endpoint) in &self.targets {
             let link = links.remove(&host.name).unwrap_or_else(|| Link {
+                details: Details::default(),
                 chord: None,
                 retry_ms: 0,
                 last: NodeRead {
@@ -778,12 +809,14 @@ impl MailFleet {
                 if link.retry_ms > now_ms {
                     return (host.name, link);
                 }
-                let outcome =
-                    tokio::time::timeout(NODE_TIMEOUT, read_link(&mut link, &endpoint, now_ms))
-                        .await
-                        .unwrap_or_else(|_| Err(Error::Transport("mail read timed out".into())));
+                let outcome = tokio::time::timeout(
+                    NODE_TIMEOUT,
+                    read_link(&mut link, &endpoint, now_ms, watched),
+                )
+                .await
+                .unwrap_or_else(|_| Err(Error::Transport("mail read timed out".into())));
                 match outcome {
-                    Ok((mailboxes, skipped)) => {
+                    Ok((mailboxes, skipped, unchecked)) => {
                         link.retry_ms = 0;
                         link.last = NodeRead {
                             host: host.name.clone(),
@@ -791,6 +824,7 @@ impl MailFleet {
                             error: None,
                             mailboxes,
                             skipped,
+                            unchecked,
                         };
                     }
                     Err(error) => {
@@ -811,6 +845,7 @@ impl MailFleet {
                             error: Some(offline.map(str::to_owned).unwrap_or(message)),
                             mailboxes: vec![],
                             skipped: 0,
+                            unchecked: 0,
                         };
                     }
                 }
