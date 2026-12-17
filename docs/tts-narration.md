@@ -68,7 +68,11 @@ expansion, for example `/tts prefix="$AGENT_ID"`; command substitutions are neve
 executed. `PI_TTS_PREFIX` and `PI_TTS_SUFFIX` override durable values. Editor-only delay/on-send settings remain
 owned by `/read` and are rejected by `/tts`.
 
-The local Pulse client/stream is named `/tts`. New synthesis aborts old synthesis and terminates prior **local** playback. Daemon-owned playback queues new messages without cancelling earlier narration (`interrupt=false`, the default); `interrupt=true` opts into replacement. Explicit off/mute/shutdown requests scoped cancellation when the daemon advertises it. Older daemons may keep playing. Failures produce a warning but never block an agent turn.
+The local Pulse client/stream is named `/tts`. There are two separate decisions:
+- **Within one session**, `/tts interrupt=false` lets each local line finish before the next starts (including rewrite, synthesis and playback). This covers both `/tts` and `/narrate`. `interrupt=true` replaces pending and playing speech on the next line. The session setting overrides `PI_TTS_INTERRUPT`, then `agentUtils.tts.interrupt`, then for local playback `TTS_SELF_INTERRUPT` (default true). A remote playback daemon queues by default and retains its own ordering. Off, mute and shutdown still cancel the corresponding work; older remote daemons may not support cancellation.
+- **Across sessions**, the optional TUI machine queue schedules local audio if loaded. The pi-daemon audio extension normally plays directly through the backend (such as `pacat`); it is not itself a TTS playback daemon. Neither path blocks agent turns.
+
+`/tts status` shows the path (`direct`, `machine-queue`, or `daemon`), replacement policy, pending count, and session-local outcome counts. `last:tts/playback/failed` distinguishes a player failure from `replaced`, `stopped` or `muted`. For PCM, compare `audio` (synthesized duration) with `elapsed` (time awaiting playback, including any machine queue wait). `lastPlayerError` retains the most recent direct child exit failure, with `afterWrite` from the parent’s final pipe write to child exit when available. A drain timeout means the completion acknowledgement didn’t arrive in time; even the full line might have played. A successful return does not guarantee audible output. These counters retain no text and reset when the controller is recreated.
 
 `/tts` is off by default. Avoid enabling legacy `speak-replies` simultaneously,
 since it is a separate historical auto-speech surface.
@@ -327,8 +331,7 @@ one:
   for the words that are said. It applies to `/tts` and `/narrate` in TUI Pi and
   in pi-daemon. `prefix` and `suffix` are added after it, so a summary never
   rewrites them. Lines go on in the order they came, even when a slow profile
-  holds one up; with direct playback, a newer line still replaces one not yet
-  spoken.
+  holds one up. The session’s interrupt policy still applies.
 - **Failures:** if the command is not on PATH, fails, prints nothing or takes
   longer than its timeout, the line is spoken as it came. A missing command
   gives no warning, since it is expected until it is installed. Any other
@@ -574,8 +577,8 @@ Pi executes tools normally; narration is never awaited by the tool lifecycle.
 After every sibling emits `tool_execution_end`, one non-blocking request creates
 a short natural outcome. Prompts ask for varied, non-formulaic sentence
 structure rather than forcing every message to begin with “I am” or “I found.”
-Each available narration is spoken immediately through the shared `/tts` speech
-controller; newer speech interrupts older playback.
+Each available narration goes through the shared `/tts` speech controller and
+follows its interrupt policy.
 
 A newer tool batch or a final plain assistant answer aborts stale narration model
 requests. Errors and unavailable narration models are warnings only.

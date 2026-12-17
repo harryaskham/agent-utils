@@ -29,7 +29,7 @@ export function ttsSynthesisOptions(config, extra = {}) {
   return withAudioConnection({ ...result, ...extra }, { kind: "tts" });
 }
 
-export function speechCredentialStatus(config, env = process.env) {
+export function speechCredentialStatus(config, env = process.env, { includeInterrupt = true } = {}) {
   let connection;
   try { connection = config.providerName ? resolveAudioConnection(config.providerName, { kind: "tts", env, audioProviders: config.audioProviders }) : undefined; } catch (error) { return `audio-provider:${config.providerName} invalid (${error.message})`; }
   if (connection) {
@@ -38,7 +38,7 @@ export function speechCredentialStatus(config, env = process.env) {
     return `audio-provider:${connection.name} · auth:${auth}`;
   }
   const provider = normalizeTtsProvider(config.provider);
-  if (provider === "daemon") return `auth:${env.TTS_DAEMON_TOKEN || env.TTS_DAMEON_TOKEN ? "env-token" : "token-file"} · playback:${config.playback || "daemon"} · interrupt:${speechReplacesPrevious(config) ? "replace" : "queue"} · cancel:capability-gated`;
+  if (provider === "daemon") return `auth:${env.TTS_DAEMON_TOKEN || env.TTS_DAMEON_TOKEN ? "env-token" : "token-file"} · playback:${config.playback || "daemon"}${includeInterrupt ? ` · interrupt:${speechReplacesPrevious(config) ? "replace" : "queue"}` : ""} · cancel:capability-gated`;
   if (provider === "command") return "auth:command";
   if (provider === "azure") {
     const auth = azureAuthSettings({ env, options: config });

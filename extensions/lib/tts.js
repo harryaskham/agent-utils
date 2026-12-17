@@ -469,6 +469,10 @@ export function createInterruptiblePcmPlayer({ spawnImpl = spawn, killDelayMs = 
         return;
       }
       const record = { proc, resolve, reject, settled: false, exited: false, interrupted: false, killTimer: null, stderr: "", stdinError: null };
+      // A pipe finish is the parent's last write, not an acknowledgement
+      // from the sound server. A Pulse drain timeout can follow a full write.
+      let writtenAt;
+      proc.stdin?.once?.("finish", () => { writtenAt = performance.now(); });
       current = record;
       const abort = () => { if (current === record) interrupt(); };
       record.cleanup = () => options.signal?.removeEventListener("abort", abort);
@@ -479,9 +483,16 @@ export function createInterruptiblePcmPlayer({ spawnImpl = spawn, killDelayMs = 
         record.exited = true;
         if (record.killTimer) clearTimeout(record.killTimer);
         if (record.interrupted) return settle(record, null, { interrupted: true });
-        if (code && code !== 0) {
+        if (signal || (code && code !== 0)) {
           const detail = record.stderr.trim() || record.stdinError?.message || "";
-          return settle(record, new Error(`tts playback exited ${code}${detail ? `: ${detail}` : ""}`));
+          const error = new Error(`tts playback exited ${signal || code}${detail ? `: ${detail}` : ""}`);
+          error.playback = {
+            reason: signal || (/Failed to drain stream: Timeout/i.test(detail) ? "drain-timeout"
+              : /Connection failure:/i.test(detail) ? "connection-failure"
+              : /Stream error:/i.test(detail) ? "stream-error" : `exit-${code}`),
+            afterWriteMs: writtenAt == null ? undefined : Math.round(performance.now() - writtenAt),
+          };
+          return settle(record, error);
         }
         if (record.stdinError) return settle(record, record.stdinError);
         return settle(record, null, { interrupted: false, code, signal });

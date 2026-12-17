@@ -74,6 +74,56 @@ test("all speech surfaces retain separate pacat names and selective mute gates s
   } finally { agent.dispose(); read.dispose(); choices.dispose(); await f.close(); }
 });
 
+test("local FIFO: scoped stop removes a waiter, playback failures release the next, mute drops the backlog", async () => {
+  const f = await fixture(), spawned = fakeProcesses(), started = [];
+  const agent = createAgentSpeechController({
+    env: { ...f.env, PI_TTS_INTERRUPT: "false" },
+    synthesize: async text => { started.push(text); return Buffer.alloc(48000); },
+    player: createInterruptiblePcmPlayer({ spawnImpl: spawned.spawnImpl }),
+  });
+  try {
+    const first = agent.speak("first");
+    await waitFor(() => spawned.processes.length === 1);
+    const middle = agent.speak("stale tool", { speechKind: "narrate" });
+    const next = agent.speak("next");
+    await bounded(agent.interrupt({ kind: "narrate" }));
+    assert.equal((await middle).interrupted, true);
+    assert.deepEqual(started, ["first"]);
+    const proc = spawned.processes[0];
+    assert.deepEqual(proc.kills, []);
+    proc.stdin.emit("finish");
+    proc.stderr.emit("data", "Failed to drain stream: Timeout");
+    proc.emit("exit", 1);
+    await assert.rejects(first, /Failed to drain stream: Timeout/);
+    assert.match(agent.playbackStatus(), /last:tts\/playback\/failed audio:1000ms/);
+    await waitFor(() => spawned.processes.length === 2);
+    const tail = agent.speak("discard on mute");
+    await f.put({ tts: true }, { tts: 1 });
+    assert.equal((await bounded(next)).muted, true);
+    assert.equal((await bounded(tail)).muted, true);
+    assert.deepEqual(started, ["first", "next"]);
+    assert.deepEqual(spawned.processes[1].kills, ["SIGTERM"]);
+    assert.match(agent.playbackStatus(), /pending:0 .*muted:2/);
+    assert.match(agent.playbackStatus(), /lastPlayerError:drain-timeout afterWrite:\d+ms/);
+    assert.deepEqual(speechControlObserverCounts(), { files: 0, watchers: 0, listeners: 0 });
+  } finally { await agent.dispose(); await f.close(); }
+});
+
+test("an unexpected player signal without any next line is a playback failure, not completion", async () => {
+  const f = await fixture(), spawned = fakeProcesses();
+  const speech = createAgentSpeechController({
+    env: f.env, synthesize: async () => Buffer.alloc(96000),
+    player: createInterruptiblePcmPlayer({ spawnImpl: spawned.spawnImpl }),
+  });
+  try {
+    const speaking = speech.speak("standalone");
+    await waitFor(() => spawned.processes.length === 1);
+    spawned.processes[0].emit("exit", null, "SIGTERM");
+    await assert.rejects(speaking, /tts playback exited SIGTERM/);
+    assert.match(speech.playbackStatus(), /failed:1 .*audio:2000ms .*lastPlayerError:SIGTERM/);
+  } finally { await speech.dispose(); await f.close(); }
+});
+
 test("runtime mute interrupts an active PCM child and releases watchers", async () => {
   const f = await fixture(), spawned = fakeProcesses();
   const player = createInterruptiblePcmPlayer({ spawnImpl: spawned.spawnImpl });
@@ -102,6 +152,45 @@ test("local command providers receive the source name and live mute terminates t
     assert.throws(() => process.kill(child.pid, 0), /ESRCH/);
     assert.equal(speechControlObserverCounts().files, 0);
   } finally { if (child?.exitCode == null && child?.signalCode == null) child?.kill("SIGKILL"); await f.close(); }
+});
+
+test("a later line leaves its predecessor intact in the machine queue and during playback", async () => {
+  const f = await fixture(), spawned = fakeProcesses();
+  const raw = createInterruptiblePcmPlayer({ spawnImpl: spawned.spawnImpl });
+  const queue = new MachineTtsQueue({ root: join(f.root, "queue"), player: raw, pollMs: 5 });
+  const previous = globalThis[TTS_QUEUE_SYMBOL];
+  const agent = createAgentSpeechController({
+    env: { ...f.env, TTS_SELF_INTERRUPT: "false" },
+    synthesize: async () => Buffer.alloc(48000),
+  });
+  let release;
+  try {
+    globalThis[TTS_QUEUE_SYMBOL] = queue;
+    queue.configure({ maxParallel: 1, overlapMs: 0 });
+    const blocker = queue.enqueueTask(() => new Promise(resolve => { release = resolve; }));
+    await waitFor(() => release);
+    const first = agent.speak("one");
+    await waitFor(() => queue.status().queued === 1);
+    const id = queue.status().jobs[0].id;
+    const second = agent.speak("two");
+    assert.match(agent.playbackStatus(), /path:machine-queue · interrupt:queue · pending:2/);
+    release({ interrupted: false });
+    await blocker;
+    await waitFor(() => spawned.processes.length === 1);
+    assert.equal(queue.current.id, id);
+    assert.deepEqual(spawned.processes[0].kills, []);
+    spawned.processes[0].emit("close", 0);
+    assert.equal((await bounded(first)).interrupted, false);
+    await waitFor(() => spawned.processes.length === 2);
+    spawned.processes[1].emit("close", 0);
+    assert.equal((await bounded(second)).interrupted, false);
+  } finally {
+    release?.({ interrupted: true });
+    await agent.dispose(); queue.stop(); raw.dispose();
+    globalThis[TTS_QUEUE_SYMBOL] = previous;
+    await waitFor(() => !queue.current && !queue.maintenance);
+    await f.close();
+  }
 });
 
 test("queued speech is cancelled and recovered stale PCM is fenced after unmute", async () => {

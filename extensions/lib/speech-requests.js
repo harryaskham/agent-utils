@@ -1,7 +1,5 @@
-// Session-owned request lifetimes, not a second playback queue. The daemon is
-// authoritative for queue order/output. New daemon speech doesn't supersede
-// earlier work unless interrupt=true; explicit cancel/dispose always aborts all
-// owned requests and waits for their bounded remote cleanup.
+// Session-owned request lifetimes. A shared local player may need serialized
+// access; remote playback daemons still own their queue order and output.
 export function speechReplacesPrevious(options = {}) {
   return options.provider !== "daemon" || options.playback === "local" || options.interrupt === true;
 }
@@ -9,9 +7,15 @@ export function speechReplacesPrevious(options = {}) {
 export function createSpeechRequests({ interruptPlayback = () => {}, maxPending = 64 } = {}) {
   const active = new Set();
   let latest = null;
-  const cancel = ({ kind } = {}) => {
+  // The insertion order is the order callers asked to speak, even if a later
+  // mute check finishes first. Only local controllers sharing one player opt in.
+  const firstLocal = () => {
+    for (const r of active) if (r.serial && !r.controller.signal.aborted) return r;
+  };
+  const cancel = ({ kind } = {}, reason = "stopped") => {
     const pending = [...active].filter(request => !kind || request.kind === kind);
     for (const request of pending) {
+      request.reason ??= reason;
       request.controller.abort();
       try { request.cancelOwner?.(); } catch {}
     }
@@ -19,18 +23,34 @@ export function createSpeechRequests({ interruptPlayback = () => {}, maxPending 
     return Promise.all(pending.map(request => request.done));
   };
   return {
-    start(options = {}, { replace = speechReplacesPrevious(options) } = {}) {
-      if (replace) void cancel();
-      if (active.size >= maxPending) throw new Error("speech: too many pending requests; stop speech or wait for the daemon queue");
+    start(options = {}, { replace = speechReplacesPrevious(options), serial = false } = {}) {
+      if (replace) void cancel({}, "replaced");
+      if (active.size >= maxPending) throw new Error("speech: too many pending requests; stop speech or wait for earlier lines to finish");
       const controller = new AbortController();
       let resolve;
-      const request = { controller, cancelOwner: options.cancelOwner, kind: options.speechKind ?? String(options.streamName || "").replace(/^\//, ""), done: new Promise(done => { resolve = done; }) };
+      const request = { controller, serial, cancelOwner: options.cancelOwner, kind: options.speechKind ?? String(options.streamName || "").replace(/^\//, ""), done: new Promise(done => { resolve = done; }) };
       active.add(request);
       latest = request;
       return {
         signal: controller.signal,
         isLatest: () => latest === request,
-        finish() { active.delete(request); resolve(); },
+        get stopReason() { return request.reason; },
+        // A stopped or muted line must be able to leave the middle immediately,
+        // without waiting for an unrelated kind or letting its successor jump ahead.
+        async waitTurn(signal) {
+          if (!serial || signal.aborted || firstLocal() === request) return;
+          await new Promise(wake => {
+            request.wake = wake;
+            signal.addEventListener("abort", wake, { once: true });
+          });
+          signal.removeEventListener("abort", request.wake);
+          delete request.wake;
+        },
+        finish() {
+          active.delete(request);
+          resolve();
+          if (serial) firstLocal()?.wake?.();
+        },
       };
     },
     cancel,

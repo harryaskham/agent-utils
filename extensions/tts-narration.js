@@ -73,7 +73,8 @@ function formatTtsStatus(enabled, speech, env, enabledSource = "runtime", { pref
     `styledegree:${optional(config.styleDegree)}${isAutoStyle(config.style) ? " (auto's strongest)" : ""}`,
     `embedding:${config.embedding ? "set" : "none"}`,
     `endpoint:${source(config.endpoint, "AZURE_SPEECH_ENDPOINT", env)}`,
-    speechCredentialStatus(config, env),
+    speechCredentialStatus(config, env, { includeInterrupt: !speech.playbackStatus }),
+    ...(speech.playbackStatus ? [speech.playbackStatus()] : []),
     `output:${usesDaemonPlayback(config) ? `daemon/${config.daemonSink || "server-default"}` : `${config.backend}/${optional(config.device)}`}`,
     // Local /stt or /ptt with sink=, pan= or an alias: its output wins until it stops.
     ...(callOutput(LOCAL_VOICE_OUTPUT_KEY) ? [`voice:${describeCallOutput(callOutput(LOCAL_VOICE_OUTPUT_KEY))} (until /stt or /ptt stops)`] : []),

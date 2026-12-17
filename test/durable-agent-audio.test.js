@@ -20,6 +20,7 @@ import {
   DURABLE_AUDIO_SETTINGS_KEY,
 } from "../extensions/lib/durable-agent-audio.js";
 import { createAgentSpeechController } from "../extensions/lib/tts-narration.js";
+import { waitForSpeech } from "./helpers/speech-environment.js";
 
 const tmp = mkdtempSync(join(tmpdir(), "durable-audio-"));
 test.after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -114,6 +115,60 @@ const text = (value) => ({ type: "text", text: value });
 const toolCall = (id, name, args = {}) => ({ type: "toolCall", id, name, arguments: args });
 const toolStart = (toolCallId, toolName, args = {}) => ({ type: "tool_execution_start", toolCallId, toolName, args });
 const toolEnd = (toolCallId, toolName, isError = false) => ({ type: "tool_execution_end", toolCallId, toolName, entry: { id: `r-${toolCallId}`, kind: "tool_result", model: [{ role: "toolResult", toolCallId, toolName, isError, content: [text("ok")] }] } });
+
+test("A2A receipt doesn't stop speech; its answer queues only behind this session's player", { timeout: 5000 }, async t => {
+  const plays = [], received = [], controllers = new Map();
+  const host = fakeHost({
+    env: { ...baseEnv(), TTS_SELF_INTERRUPT: "false", PI_TTS_ENABLED: "1" },
+    appendFeed: row => received.push(row.text),
+    createSpeech({ sessionId, env, config }) {
+      const controller = createAgentSpeechController({
+        env, initialConfig: config, synthesize: async text => Buffer.from(text),
+        player: { play(pcm, { signal }) {
+          return new Promise(resolve => {
+            const finish = () => resolve({ interrupted: false });
+            plays.push({ sessionId, line: String(pcm), signal, finish });
+            signal.addEventListener("abort", () => resolve({ interrupted: true }), { once: true });
+          });
+        } },
+      });
+      controllers.set(sessionId, controller);
+      return controller;
+    },
+  });
+  t.after(() => host.audio.dispose());
+  const say = (id, line) => host.audio.observe(assistantEnd([text(line)]), host.ctx(id));
+  await say("a", "First.");
+  await waitForSpeech(() => plays.length === 1);
+  await host.audio.observe({ type: "message_end", entry: {
+    id: "mail", kind: "pi.user", data: { origin: { kind: "agent" } },
+    model: [{ role: "user", content: [text("Incoming mail")] }],
+  } }, host.ctx("a"));
+  assert.equal(plays[0].signal.aborted, false);
+  await say("a", "Reply.");
+  await say("b", "Independent.");
+  await waitForSpeech(() => plays.length >= 2 && received.length === 3);
+  assert.deepEqual(plays.map(p => p.line), ["First.", "Independent."]);
+  assert.equal(plays[0].signal.aborted, false);
+  await host.command("a", "/tts status");
+  assert.match(host.notifications.at(-1).text, /path:direct · interrupt:queue · pending:2/);
+  plays[1].finish();
+  plays[0].finish();
+  await waitForSpeech(() => plays.length === 3);
+  assert.equal(plays[2].line, "Reply.");
+  plays[2].finish();
+  await host.audio.idle();
+  assert.match(controllers.get("a").playbackStatus(), /pending:0 · finished:2/);
+  await host.command("a", "/tts interrupt=true");
+  await say("a", "Replace me.");
+  await waitForSpeech(() => plays.length === 4);
+  await say("a", "Replacement.");
+  await waitForSpeech(() => plays.length === 5);
+  assert.equal(plays[3].signal.aborted, true);
+  await host.command("a", "/tts off");
+  await host.audio.idle();
+  assert.match(controllers.get("a").playbackStatus(), /replaced:1 stopped:1/);
+});
 
 test("priority: durable per-session gate runs before speech, retains filtered feed rows and leaves sinks alone", async () => {
   const store = durableStore(), env = baseEnv(), states = [];
