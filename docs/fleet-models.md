@@ -74,9 +74,15 @@ This machine is reached over loopback (`PI_DAEMON_URL`, else `http://127.0.0.1:7
 is the host's `tokenFile`, else `PI_DAEMON_TOKEN_FILE`, else `client.tokenFile`. Every host is
 read at once:
 
-- **pi-daemon sessions:** the daemon's `/chord` `sessions.list` with `withModel`, 100 at a
-  time, newest activity first, until a page leaves the `--since` window. The model is the
-  session's root conversation's, the one its next turn uses. Forks and side chats keep their own.
+- **pi-daemon sessions:** first the daemon's `/chord` `sessions.list`, 500 at a time, newest
+  activity first, until a page leaves the `--since` window. Listing opens no session. Then each
+  session kept is opened for its model: one in the window, not archived (unless `--archived`), and of
+  a `--profile` asked for. That is the first value of a one-entry `conversation.watch`
+  (`docs["pi.agent"]`). Four sessions of a daemon are opened at a time, and at most 400 per read.
+  Older ones stay listed without a model, under "Not read". Archived and old sessions are never
+  opened, because opening a session starts its MCP servers. `--archived --since all` asks for every
+  session. The model is the session's root conversation's, the one its next turn uses. Forks and
+  side chats keep their own.
 - **TUI Pis:** the bridge's `/chord` `sessions.list` (the host's `bridge` URL, pi-daemon 1.11+,
   with `pi-durable-adaptor` loaded in each TUI Pi).
 - **Profiles:** each daemon's `profiles.list`, for the config check.

@@ -85,9 +85,22 @@ export async function connectChord({ url, token, timeoutMs = CONNECT_TIMEOUT_MS,
   });
   let next = 1;
   const pending = new Map();
+  // first(): a subscription's first value, which may arrive before the call's answer names it.
+  const firstWaiters = new Map();
+  const earlyValues = new Map();
   socket.addEventListener("message", (event) => {
     let message;
     try { message = JSON.parse(String(event.data)); } catch { return; }
+    if (message && message.id === undefined && message.sub !== undefined) {
+      const item = (Array.isArray(message.items) ? message.items : []).find((candidate) => candidate?.type === "value");
+      if (item === undefined) return;
+      const waiter = firstWaiters.get(message.sub);
+      if (waiter) {
+        firstWaiters.delete(message.sub);
+        waiter(item.value);
+      } else if (!earlyValues.has(message.sub) && earlyValues.size < 64) earlyValues.set(message.sub, item.value);
+      return;
+    }
     const waiter = message && pending.get(message.id);
     if (!waiter) return;
     pending.delete(message.id);
@@ -102,7 +115,7 @@ export async function connectChord({ url, token, timeoutMs = CONNECT_TIMEOUT_MS,
     }
     pending.clear();
   });
-  return {
+  const client = {
     call(method, params = {}, { timeoutMs: callTimeoutMs = CALL_TIMEOUT_MS } = {}) {
       return new Promise((resolveCall, rejectCall) => {
         const id = next++;
@@ -114,10 +127,42 @@ export async function connectChord({ url, token, timeoutMs = CONNECT_TIMEOUT_MS,
         socket.send(JSON.stringify({ id, method, params }));
       });
     },
+    /**
+     * A watch's first value, then the watch is ended: `method` is a subscribing call (such as
+     * `conversation.watch`). Within `timeoutMs` for the answer and the value together.
+     */
+    async first(method, params = {}, { timeoutMs: firstTimeoutMs = CALL_TIMEOUT_MS } = {}) {
+      const started = Date.now();
+      const answer = await client.call(method, params, { timeoutMs: firstTimeoutMs });
+      const sub = answer?.sub;
+      if (sub === undefined) throw new Error(`${method} did not start a watch`);
+      const end = () => client.call("unsubscribe", { sub }).catch(() => undefined);
+      if (earlyValues.has(sub)) {
+        const value = earlyValues.get(sub);
+        earlyValues.delete(sub);
+        void end();
+        return value;
+      }
+      try {
+        return await new Promise((resolveValue, rejectValue) => {
+          const timer = setTimeout(() => {
+            firstWaiters.delete(sub);
+            rejectValue(Object.assign(new Error(`${method} sent no value in time`), { code: "timeout" }));
+          }, Math.max(1, firstTimeoutMs - (Date.now() - started)));
+          firstWaiters.set(sub, (value) => {
+            clearTimeout(timer);
+            resolveValue(value);
+          });
+        });
+      } finally {
+        void end();
+      }
+    },
     close() {
       try { socket.close(); } catch {}
     },
   };
+  return client;
 }
 
 /** Connect to a resolved host with its token file. */
