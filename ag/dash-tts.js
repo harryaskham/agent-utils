@@ -33,7 +33,6 @@ function statusBar(){
   follow.textContent=following?'Pause':pending?`Live · ${pending>=MAX?'500+':pending} new`:'Follow live';
   follow.setAttribute('aria-pressed',String(following));
   $('tts-notice').textContent=notice;
-  $('tts-count').textContent=`${records.length} recent`+(evicted?' · bounded':'');
 }
 function updateHosts(){
   const current=host.value;
@@ -49,11 +48,45 @@ function matches(entry){
   const r=entry.record,q=search.value.trim().toLowerCase();
   return (!host.value||entry.node.host===host.value)&&(!kind.value||r.kind===kind.value)&&(!q||[r.agent,r.session,r.text,entry.node.host,decision(r)].some(v=>v?.toLowerCase().includes(q)));
 }
+// Summarise the rows actually rendered, not the collector lifetime or the live
+// buffer behind a paused view. Unknown decisions pass through; legacy rows
+// have no decision at all. Never infer playback or reapply today's threshold.
+function priorityStats(shown){
+  const tiers=new Map(['p0','p1','p2','p3','unknown'].map(key=>[key,{total:0,filtered:0}]));
+  let total=0,filtered=0;
+  for(const {record:r} of shown){
+    const tier=tiers.get(r.priority);
+    if(!tier)continue;
+    total++;tier.total++;
+    if(r.filtered){filtered++;tier.filtered++}
+  }
+  const stats=$('tts-priority');stats.hidden=!total;
+  if(!total)return;
+  const percent=n=>`${Math.round(1000*n/total)/10}%`;
+  $('tts-rate').textContent=`${percent(filtered)} filtered`;
+  $('tts-ratio').textContent=`${filtered} of ${total}`;
+  $('tts-meter').max=total;$('tts-meter').value=filtered;
+  $('tts-passed').textContent=`${total-filtered} passed`;
+  const rows=document.createDocumentFragment();
+  for(const [key,tier] of tiers){
+    if(key==='unknown'&&!tier.total)continue;
+    const row=node('tr'),label=node('th','',key==='unknown'?'Unknown':key.toUpperCase());
+    label.scope='row';row.append(label);
+    for(const value of [tier.total,percent(tier.total),tier.filtered,tier.total-tier.filtered])row.append(node('td','',value));
+    rows.append(row);
+  }
+  $('tts-tiers').replaceChildren(rows);
+  const missing=shown.length-total;
+  $('tts-untracked').textContent=missing?`${missing} without a priority decision`:'';
+}
+$('tts-priority').addEventListener('toggle',()=>{if(following)list.scrollTop=list.scrollHeight});
 function render(){
   if(!visible||document.hidden)return;
   updateHosts();
-  const oldTop=list.scrollTop,fragment=document.createDocumentFragment(),filtered=records.filter(matches);
-  for(const entry of filtered){
+  const oldTop=list.scrollTop,fragment=document.createDocumentFragment(),shown=records.filter(matches);
+  $('tts-count').textContent=(shown.length===records.length?'':`${shown.length} of `)+`${records.length} recent`+(evicted?' · bounded':'');
+  priorityStats(shown);
+  for(const entry of shown){
     const r=entry.record,row=node('article','speech');row.dataset.id=entry.id;row.dataset.kind=r.kind||'';
     const meta=node('div','speech-meta'),clock=node('time','',time(r.timestamp));clock.dateTime=r.timestamp;clock.title=r.timestamp;
     const type=node('span','speech-kind',r.kind||'speech');type.dataset.kind=r.kind;
@@ -67,7 +100,7 @@ function render(){
     if(r.truncated)row.append(node('small','feed-muted','Entry shortened · full text remains on the source node'));
     fragment.append(row);
   }
-  if(!filtered.length){
+  if(!shown.length){
     const empty=node('div','empty');empty.append(node('strong','',!enabled?'Speech feed disabled':!running?'Speech collector stopped':records.length?'No matching speech':source?.readyState===1?'Waiting for speech':'Connecting to speech…'));fragment.append(empty);
   }
   list.replaceChildren(fragment);

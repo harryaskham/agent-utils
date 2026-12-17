@@ -274,8 +274,24 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 .feed-muted{color:var(--muted)}.feed-error{color:var(--bad)}
 #tts-count{font:12px var(--mono);color:var(--faint);white-space:nowrap}
 #tts-follow{min-width:86px}#tts-follow[aria-pressed=true]{border-color:var(--line);color:var(--text)}#tts-follow[aria-pressed=false]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:650}
-.feedinfo{padding:6px var(--gut);border-bottom:1px solid var(--line);font:12px var(--mono);color:var(--warn)}
-.feedinfo:has(#tts-notice:empty){display:none}
+.feedinfo{font:12px var(--mono);color:var(--muted)}
+#tts-notice:not(:empty){display:block;padding:6px var(--gut);color:var(--warn);border-bottom:1px solid var(--line)}
+#tts-priority{border-bottom:1px solid var(--line)}
+#tts-priority summary{cursor:pointer;padding:8px var(--gut);line-height:16px;outline-offset:-3px}
+#tts-priority summary:hover{background:var(--surface)}
+#tts-rate{color:var(--text);margin:0 10px;font-weight:600}
+#tts-meter{appearance:none;width:94px;height:5px;margin:0 12px;vertical-align:middle;border:none;border-radius:3px;overflow:hidden;background:var(--line-strong);color:var(--warn)}
+#tts-meter::-webkit-progress-bar{background:var(--line-strong)}
+#tts-meter::-webkit-progress-value{background:var(--warn)}
+#tts-meter::-moz-progress-bar{background:var(--warn)}
+#tts-breakdown{padding:0 var(--gut) 8px;max-height:36vh;overflow:auto}
+#tts-breakdown table{width:min(100%,460px);border-collapse:collapse;text-align:right;font:inherit}
+#tts-breakdown th,#tts-breakdown td{padding:3px 0;font-weight:400}
+#tts-breakdown th:first-child{text-align:left}
+#tts-breakdown td{color:var(--text)}
+#tts-breakdown tbody tr{border-top:1px solid var(--line)}
+#tts-untracked:not(:empty){margin-top:5px}
+@media(max-width:560px){#tts-meter,#tts-passed,.feedbar>.spacer{display:none}#tts-rate{margin:0 6px}.feedbar #tts-kind,.feedbar #tts-host{flex-basis:94px}}
 #tts-nodes{position:relative;font:12px var(--mono);color:var(--muted)}
 #tts-nodes summary{display:flex;align-items:center;height:32px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r);cursor:pointer;list-style:none;white-space:nowrap}
 #tts-nodes summary::-webkit-details-marker{display:none}
@@ -543,7 +559,19 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
     <details id="tts-nodes"><summary id="tts-nodes-summary">Nodes</summary><ul id="tts-nodes-list"></ul></details>
     <button id="tts-follow" aria-pressed="true" title="Hold the scroll still; speech is still collected">Pause</button>
   </div>
-  <div class="feedinfo"><span id="tts-notice" role="status"></span></div>
+  <div class="feedinfo">
+    <details id="tts-priority" hidden>
+      <summary title="Priority decisions for the requests shown">Priority <b id="tts-rate"></b> <span id="tts-ratio"></span><progress id="tts-meter" aria-hidden="true"></progress><span id="tts-passed"></span></summary>
+      <div id="tts-breakdown">
+        <table aria-label="Priority decisions for matching requests">
+          <thead><tr><th>Tier</th><th>Total</th><th>Share</th><th>Filtered</th><th>Passed</th></tr></thead>
+          <tbody id="tts-tiers"></tbody>
+        </table>
+        <div id="tts-untracked"></div>
+      </div>
+    </details>
+    <span id="tts-notice" role="status"></span>
+  </div>
   <div id="tts-log" role="region" aria-label="Speech feed" tabindex="0"></div>
 </section>
 <section id="switchboard" role="tabpanel" aria-labelledby="tab-switchboard" hidden>
