@@ -7,6 +7,7 @@ import { createInterruptiblePcmPlayer, normalizeTtsProvider, synthesizeSpeechDir
 import { isAutoStyle } from "./tts-style-auto.js";
 import { ttsSynthesisOptions } from "./tts-provider-config.js";
 import { createSpeechRequests } from "./speech-requests.js";
+import { sharedTtsQueueEnabled } from "./privacy.js";
 import { withSpeechOutputRouting } from "./speech-output-routing.js";
 
 export const DEFAULT_NARRATION_MODEL = "github-copilot/gpt-6.1-terra";
@@ -275,6 +276,19 @@ export function createAgentSpeechController({
   let config = initialConfig ? { ...initialConfig, streamName: "/tts" } : defaultAgentTtsConfig(env);
   const requests = createSpeechRequests({ interruptPlayback: () => player.interrupt?.() });
   const interrupt = (options) => requests.cancel(options);
+  // A direct Azure/OpenAI request is local playback even inside pi-daemon.
+  // Keep the existing local default for unconfigured installations, but respect
+  // /tts interrupt=false and the fleet's TTS_SELF_INTERRUPT=false. A remote
+  // playback daemon always owns its own ordering.
+  const replaces = options => options.interrupt ?? (!usesDaemonPlayback(options) && enabledValue(env.TTS_SELF_INTERRUPT, true));
+  const outcomes = new Map();
+  let last = "", lastFailure = "";
+  const playbackStatus = () => {
+    const path = usesDaemonPlayback(config) ? "daemon"
+      : sharedTtsQueueEnabled(env) && globalThis[Symbol.for("agent-utils.tts-queue.v1")] ? "machine-queue" : "direct";
+    const counts = Array.from(outcomes, ([key, value]) => `${key}:${value}`).join(" ");
+    return [`path:${path}`, `interrupt:${replaces(config) ? "replace" : "queue"}`, `pending:${requests.size}`, counts, last, lastFailure].filter(Boolean).join(" · ");
+  };
   // Rewritten lines go on in the order they came: a slow profile (a model's summary) must not let
   // a later, quicker line be said first.
   let rewritten = Promise.resolve();
@@ -289,13 +303,22 @@ export function createAgentSpeechController({
     // A /call's own sink (bypassRouting) plays there, not on /tts focus's or solo's.
     const route = bypassRouting === true ? null : routing;
     route?.assertPlayable(effective);
-    const request = requests.start({ ...effective, speechKind: speechKind(effective) || "tts" });
+    const kind = speechKind(effective) || "tts";
+    const request = requests.start({ ...effective, speechKind: kind }, {
+      replace: replaces(effective), serial: !usesDaemonPlayback(effective),
+    });
+    let stage = "waiting", result, audioMs, playbackStart, failure;
     // Its place among rewritten lines, taken as it is asked for: lines go on in that order.
     const before = rewritten;
     let rewriteDone;
     if (typeof rewrite === "function") rewritten = new Promise((resolve) => { rewriteDone = resolve; });
     try {
-      return await withSpeechControl({ ...effective, speechKind: speechKind(effective) || "tts", signal: request.signal, env }, async (controlled) => {
+      result = await withSpeechControl({ ...effective, speechKind: kind, signal: request.signal, env }, async (controlled) => {
+        // Reserve in request order, but arm mute before waiting. Do not start a
+        // second local player (play() itself interrupts the current player).
+        await request.waitTurn(controlled.signal);
+        if (controlled.signal.aborted) return { interrupted: true };
+        stage = "preparing";
         let spoken = body;
         if (typeof rewrite === "function") {
           try { spoken = String((await rewrite(body, { signal: controlled.signal, kind: controlled.speechKind })) ?? body); } catch { spoken = body; }
@@ -316,7 +339,10 @@ export function createAgentSpeechController({
           effective.styleDegree = chosen.style ? chosen.styleDegree : undefined;
           if (chosen.fragment) effective.ssmlFragment = chosen.fragment;
         }
-        if (["command", "local"].includes(effective.provider)) return withSpeechOutputRouting(route, controlled, output => playTtsCommand(spoken, output));
+        if (["command", "local"].includes(effective.provider)) {
+          stage = "command";
+          return withSpeechOutputRouting(route, controlled, output => playTtsCommand(spoken, output));
+        }
         // A style (or rich fragment) auto chose that the provider refuses (HTTP 400) is dropped,
         // and the line said plainly.
         const withStyleFallback = async (run) => {
@@ -331,6 +357,7 @@ export function createAgentSpeechController({
             return run(ttsSynthesisOptions(effective, { signal: controlled.signal, env }));
           }
         };
+        stage = usesDaemonPlayback(effective) ? "daemon" : "synthesis";
         if (usesDaemonPlayback(effective)) { route?.assertPlayable(effective); return withStyleFallback((options) => playDaemonSpeech(spoken, options)); }
         const pcm = await withStyleFallback((options) => synthesize(spoken, options));
         if (controlled.signal.aborted) return { interrupted: true };
@@ -344,15 +371,36 @@ export function createAgentSpeechController({
           speechControl: controlled.speechControl,
           signal: controlled.signal,
           env,
-        }, output => player.play(pcm, output));
+        }, output => {
+          stage = "playback";
+          audioMs = Math.round(pcm.byteLength / 48); // mono 24 kHz s16le, before panning
+          playbackStart = performance.now();
+          return player.play(pcm, output);
+        });
       });
+      return result;
     } catch (error) {
-      if (request.signal.aborted || error?.name === "AbortError") return { interrupted: true, cancellation: error.cancellation, remotePending: error.remotePending };
+      if (request.signal.aborted || error?.name === "AbortError") {
+        result = { interrupted: true, cancellation: error.cancellation, remotePending: error.remotePending };
+        return result;
+      }
+      failure = error?.playback;
       throw error;
     } finally {
       // A line that never reached its rewrite (muted, interrupted, refused) holds no one up.
       rewriteDone?.();
       request.finish();
+      // Session-local diagnostics only. Feed rows describe requests, not
+      // playback; do not retain text or treat a player exit as proof of audibility.
+      const outcome = result?.muted ? "muted" : result?.dropped ? "dropped" : result?.error ? "failed"
+        : result?.interrupted ? request.stopReason ?? "interrupted" : result?.skipped || result?.empty ? "skipped"
+        : result === undefined ? "failed" : "finished";
+      outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
+      const timing = playbackStart == null ? "" : ` audio:${audioMs}ms elapsed:${Math.round(performance.now() - playbackStart)}ms`;
+      last = `last:${kind}/${stage}/${outcome}${timing}`;
+      if (failure) {
+        lastFailure = `lastPlayerError:${failure.reason}` + (failure.afterWriteMs == null ? "" : ` afterWrite:${failure.afterWriteMs}ms`);
+      }
     }
   };
 
@@ -361,6 +409,7 @@ export function createAgentSpeechController({
     interrupt,
     dispose: interrupt,
     getConfig: () => ({ ...config }),
+    playbackStatus,
     routingStatus: () => routing?.snapshot(),
     setConfig(next) { config = { ...next, streamName: "/tts" }; return { ...config }; },
     apply(values) { config = applyAgentTtsConfig(config, values, env); return { ...config }; },

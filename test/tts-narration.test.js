@@ -294,6 +294,33 @@ test("/tts and /narrate Harry presets use Flash and preserve session pan and spe
   }
 });
 
+test("TUI /tts interrupt=false protects a slow line, including synthesis and playback", { timeout: 5000 }, async t => {
+  const calls = [], played = [];
+  const speech = createAgentSpeechController({
+    env: { TTS_SELF_INTERRUPT: "true" },
+    synthesize: (line, { signal }) => new Promise(resolve => {
+      calls.push({ line, signal, finish: () => resolve(Buffer.from(line)) });
+      signal.addEventListener("abort", () => resolve(Buffer.alloc(0)), { once: true });
+    }),
+    player: { async play(pcm) { played.push(String(pcm)); return { interrupted: false }; } },
+  });
+  t.after(() => speech.dispose());
+  const h = harness({ speech });
+  await h.commands.get("tts").handler("interrupt=false", h.ctx);
+  assert.match(h.notifications.at(-1).message, /path:direct · interrupt:queue/);
+  const emit = (text, timestamp) => h.emit("message_end", { message: { role: "assistant", content: [{ type: "text", text }], timestamp } });
+  emit("first", 1);
+  await waitForSpeech(() => calls.length === 1);
+  emit("next", 2);
+  await waitForSpeech(() => h.feed.length === 2);
+  assert.equal(calls[0].signal.aborted, false);
+  calls[0].finish();
+  await waitForSpeech(() => calls.length === 2);
+  calls[1].finish();
+  await waitForSpeech(() => !speech.isPlaying());
+  assert.deepEqual(played, ["first", "next"]);
+});
+
 test("shared /tts speech controller inherits /read defaults and interrupts stale synthesis/playback", async () => {
   const synthCalls = [];
   const synthesize = (text, options) => new Promise((resolve, reject) => {

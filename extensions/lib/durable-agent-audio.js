@@ -774,7 +774,7 @@ export function createDurableAgentAudio({
   const ttsStatus = (session, { check = false } = {}) => {
     const config = session.speech.getConfig();
     let credentials = "";
-    try { credentials = speechCredentialStatus(config, session.env); } catch {}
+    try { credentials = speechCredentialStatus(config, session.env, { includeInterrupt: !session.speech.playbackStatus }); } catch {}
     return [
       `tts:${session.tts.enabled ? "on" : "off"}`,
       `provider:${config.providerName && config.providerName !== config.provider ? `${config.providerName}(${config.provider})` : config.provider}`,
@@ -785,6 +785,7 @@ export function createDurableAgentAudio({
       ...(isAutoStyle(config.style) ? [`style:${session.styleAuto?.describe() ?? "auto"}`] : config.style ? [`style:${config.style}`] : []),
       `pan:${optional(config.pan == null ? null : Number(config.pan).toFixed(2))}`,
       credentials,
+      session.speech.playbackStatus?.(),
       `output:${usesDaemonPlayback(config) ? `daemon/${config.daemonSink || "server-default"}` : `${config.backend}/${optional(config.device)}`}`,
       `choices:${session.tts.choices ? "on" : "off"}`,
       `choices_sink:${sinkNote(session, session.tts.choicesSink, "choices")}`,
