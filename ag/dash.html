@@ -835,6 +835,8 @@ function renderLoops(){
   const offline=lp.nodes.filter(n=>n.state==='offline');
   $('loops-read').dataset.pre='read ';$('loops-read').title=offline.length?'Offline: '+offline.map(n=>n.host).join(', '):'All sessions';
   const q=$('loops-search').value.trim().toLocaleLowerCase();
+  const unchecked=lp.nodes.reduce((n,x)=>n+(x.unchecked||0),0);
+  if(unchecked)h.append(el('div',{class:'lnode'},el('span',{class:'n',text:`${unchecked} sessions unchecked`})));
   if(offline.length&&!q)h.append(el('div',{class:'lnode'},el('span',{class:'n',text:`${offline.length} offline`,title:$('loops-read').title})));
   const hit=(n,x,l)=>!q||[n.host,x.title,x.session_id,x.cwd,l.prompt,schedule(l)].some(v=>v&&v.toLocaleLowerCase().includes(q));
   let any=false;
@@ -857,7 +859,7 @@ function renderLoops(){
       h.append(card);
     }
   }
-  if(!any)h.append(el('div',{class:'empty'},icon('loops'),el('strong',{text:q?'No loop matches':'No loops running'}),q?null:el('span',{class:'mono',text:'/loop 10m <prompt> · /after · /cron · /goal'})));
+  if(!any)h.append(el('div',{class:'empty'},icon('loops'),el('strong',{text:q?'No loop matches':unchecked?'No loops found yet':'No loops running'}),q?null:el('span',{class:'mono',text:'/loop 10m <prompt> · /after · /cron · /goal'})));
   const off=lp.nodes.filter(n=>n.state==='offline').map(n=>n.host);
   if(off.length&&!q)h.append(el('div',{class:'loff',text:'offline · '+off.join(', ')}));
   tickLoops();

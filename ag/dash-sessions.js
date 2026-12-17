@@ -109,10 +109,11 @@ function row(s,providers){
   if(pick&&draft.cacophony)caco=next(draft.cacophony);
   else if(agent){
     caco=el('span',{class:'sv',title:`${c.agent} in ${c.project}`},c.project,el('i',{text:' · '+(c.kind==='managed'?'managed':c.agent.replace(/^visiting-/,''))}));
-  }else caco=el('span',{class:'sv none',text:c?'deregistered':'–'});
+  }else caco=el('span',{class:'sv none',text:s.settings_pending?'…':c?'deregistered':'–'});
   caco.classList.add('sca');
   let model;
   if(pick&&draft.model)model=next(draft.model.slice(draft.model.indexOf('/')+1));
+  else if(s.settings_pending)model=el('span',{class:'sv none',text:'…',title:'Settings pending'});
   else if(!m)model=el('span',{class:'sv none',text:'–'});
   else{
     const cut=m.indexOf('/');
@@ -121,14 +122,15 @@ function row(s,providers){
     model.append(m.slice(cut+1));
   }
   model.classList.add('smd');
-  const thinking=pick&&draft.thinking?next(draft.thinking):el('span',{class:'sv'+(s.thinking?'':' none'),text:s.thinking||'–'});
+  const thinking=pick&&draft.thinking?next(draft.thinking):el('span',{class:'sv'+(s.thinking?'':' none'),text:s.settings_pending?'…':s.thinking||'–'});
   thinking.classList.add('sth');
   const t=s.thoughts||{},can=s.commands?.includes('thoughts');
   let thoughts;
   if(pick&&(draft.thoughts||draft.style!==undefined)){
     const style=draft.style!==undefined?draft.style:t.style;
     thoughts=next([draft.thoughts||t.choice||'auto',style].filter(Boolean).join(' · '));
-  }else if(!can)thoughts=el('span',{class:'sv none',title:'This session has no /thoughts',text:'–'});
+  }else if(s.settings_pending)thoughts=el('span',{class:'sv none',text:'…'});
+  else if(!can)thoughts=el('span',{class:'sv none',title:'This session has no /thoughts',text:'–'});
   else thoughts=el('span',{class:'sv'+(t.choice==='on'?' on':t.choice==='off'?' none':''),title:t.style||null,text:[t.choice||'auto',t.style].filter(Boolean).join(' · ')});
   thoughts.classList.add('stt');
   r.append(box,title,el('div',{class:'sx'},model,thinking,thoughts,caco),contextCell(s,pick));
@@ -186,6 +188,8 @@ list.addEventListener('click',e=>{
     const only=selected.size===1&&selected.has(key);
     selected=new Set(only&&!narrow.matches?[]:[key]);anchor=key;
     if(narrow.matches)root.classList.add('open');
+    const s=selected.size&&data.sessions.find(s=>s.key===key);
+    if(s&&(s.settings_pending||s.context_pending))fetch('/api/sessions?focus='+encodeURIComponent(key),{headers:{'x-ag-dash':'1'},cache:'no-store'}).catch(()=>{});
   }
   changed();
 });
@@ -303,6 +307,7 @@ function draw(){
   f.thinkingField.now.textContent=level===null?'mixed':level;
   const limit=common(picked,s=>s.context?.limit||0);
   f.contextField.now.textContent=limit===null?'mixed':limit?tokens(limit):'none';
+  if(picked.some(s=>s.settings_pending))f.contextField.now.textContent='…';
   const can=name=>picked.some(s=>s.commands?.includes(name));
   f.context.disabled=draft.context==='off'||!can('context');f.nolimit.disabled=!can('context');
   f.context.classList.toggle('next',draft.context!==undefined&&draft.context!=='off'&&!invalid());
@@ -312,7 +317,7 @@ function draw(){
   const choice=common(picked,s=>s.thoughts?.choice||'auto'),style=common(picked,s=>s.thoughts?.style||'');
   f.thoughts.fill(['on','off','auto'],choice);
   f.thoughtsField.box.hidden=!can('thoughts');
-  f.thoughtsField.now.textContent=choice===null?'mixed':choice;
+  f.thoughtsField.now.textContent=picked.some(s=>s.settings_pending)?'…':choice===null?'mixed':choice;
   f.style.placeholder=style||'Style';f.style.disabled=draft.style==='';
   f.style.classList.toggle('next',!!draft.style);
   f.nostyle.hidden=!picked.some(s=>s.thoughts?.style)&&draft.style!=='';

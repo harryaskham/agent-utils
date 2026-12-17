@@ -22,7 +22,114 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Requests one [`Chord::batch`] sends before reading their replies.
 // pi-daemon allows 64 in-flight calls per connection.
-pub const MAX_BATCH: usize = 48;
+pub const MAX_BATCH: usize = 8;
+/// Above this size a single read must not fan out to every worker.
+const LARGE: usize = 128;
+/// Opening a session may start its MCP children. A per-refresh limit
+/// alone would still eventually open thousands on a long-lived dash.
+/// Catalogue order is newest first. Older rows need a signal or a pick.
+const AUTO_DETAILS: usize = 256;
+
+/// The catalogue is cheap. Each per-session read, even of an absent
+/// document, goes to a worker. Cache only parsed results, including misses.
+/// Each view owns its cache per node, never across endpoints or processes.
+#[derive(Default)]
+pub(crate) struct Details<T> {
+    entries: HashMap<String, Detail<T>>,
+    round: u64,
+}
+struct Detail<T> {
+    round: u64,
+    checked: std::time::Instant,
+    active: u64,
+    pending: u64,
+    value: Option<T>,
+}
+
+impl<T> Details<T> {
+    pub fn get(&self, id: &str) -> Option<&T> {
+        self.entries.get(id)?.value.as_ref()
+    }
+    pub fn attempted(&self, id: &str) -> bool {
+        self.entries.contains_key(id)
+    }
+    pub fn invalidate(&mut self, id: &str) {
+        self.entries.remove(id);
+    }
+    pub fn record(&mut self, row: &Value, value: Option<T>) {
+        self.entries.insert(
+            row["id"].as_str().unwrap().to_owned(),
+            Detail {
+                round: self.round,
+                checked: std::time::Instant::now(),
+                active: row["activeAt"].as_u64().unwrap_or(0),
+                pending: row["mailPending"].as_u64().unwrap_or(0),
+                value,
+            },
+        );
+    }
+    /// Give half the budget to changed, live and priority rows, half to
+    /// oldest attempts. Even a permanently failing row yields its place.
+    pub fn plan<'a>(
+        &mut self,
+        rows: &'a [Value],
+        budget: usize,
+        priority: impl Fn(&Value, Option<&T>) -> bool,
+    ) -> Vec<&'a Value> {
+        self.round += 1;
+        let ids: HashSet<_> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+        self.entries.retain(|id, _| ids.contains(id.as_str()));
+        if rows.len() <= 16 || budget == usize::MAX {
+            return rows.iter().collect();
+        }
+        let mut due: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                let old = self.entries.get(row["id"].as_str().unwrap());
+                let active = row["activeAt"].as_u64().unwrap_or(0);
+                let mail = row["mailPending"].as_u64().unwrap_or(0);
+                let changed = old.is_some_and(|o| o.active != active || o.pending != mail);
+                let urgent = priority(row, old.and_then(|o| o.value.as_ref()));
+                if index >= AUTO_DETAILS && !urgent && !changed && row["liveWork"] != true {
+                    return None;
+                }
+                // Do not reopen quiet workers on every watched tick. A
+                // changed activity stamp, pending mail, known automation,
+                // active work or our own edit bypasses the reuse interval.
+                if !urgent
+                    && !changed
+                    && row["liveWork"] != true
+                    && old.is_some_and(|d| {
+                        d.value.is_some() && d.checked.elapsed() < Duration::from_secs(300)
+                    })
+                {
+                    return None;
+                }
+                let round = old.map_or(0, |o| o.round);
+                Some((
+                    (
+                        !urgent,
+                        !changed,
+                        row["liveWork"] != true,
+                        round,
+                        std::cmp::Reverse(active),
+                    ),
+                    row,
+                ))
+            })
+            .collect();
+        if rows.len() <= LARGE || due.len() <= budget {
+            return due.into_iter().map(|(_, r)| r).collect();
+        }
+        due.sort_by_key(|(order, _)| *order);
+        due[budget / 2..].sort_by_key(|(order, _)| order.3);
+        due.into_iter().take(budget).map(|(_, r)| r).collect()
+    }
+}
+/// Page boundary plus an offset into it, for fetching a small model page.
+pub(crate) type Position = (Option<String>, usize);
+
 /// Guard against oversized mutation inputs, not a limit on discovery.
 pub const MAX_TARGETS: usize = 10_000;
 
@@ -150,7 +257,19 @@ impl Chord {
     /// Walk the whole catalogue, including sessions without recent activity.
     /// A moving catalogue can repeat a session; never read or act on it twice.
     pub async fn sessions(&mut self, with_model: bool) -> Result<Vec<Value>> {
-        let mut params = json!({"limit": if with_model { 64 } else { 200 }});
+        self.catalogue(with_model, if with_model { MAX_BATCH } else { 200 }, None)
+            .await
+    }
+
+    /// Remember page boundaries so a watched view can enrich only the
+    /// requested model pages. A withModel list hits one worker per row.
+    pub(crate) async fn catalogue(
+        &mut self,
+        with_model: bool,
+        limit: usize,
+        mut pages: Option<&mut HashMap<String, Position>>,
+    ) -> Result<Vec<Value>> {
+        let mut params = json!({"limit": limit});
         if with_model {
             params["withModel"] = json!(true);
         }
@@ -162,9 +281,15 @@ impl Chord {
             let items = page["items"]
                 .as_array()
                 .ok_or_else(|| Error::Transport("missing sessions.list items".into()))?;
-            for row in items {
+            for (offset, row) in items.iter().enumerate() {
                 if let Some(id) = row["id"].as_str().filter(|id| !id.is_empty()) {
                     if ids.insert(id.to_owned()) {
+                        if let Some(pages) = pages.as_mut() {
+                            pages.insert(
+                                id.to_owned(),
+                                (params["after"].as_str().map(str::to_owned), offset),
+                            );
+                        }
                         rows.push(row.clone());
                     }
                 }
@@ -177,6 +302,33 @@ impl Chord {
             }
             params["after"] = json!(next);
         }
+    }
+
+    /// Advance from the nearest catalogue cursor without reading models
+    /// along the way. Only the final small page hits the worker pool.
+    pub(crate) async fn model_page(
+        &mut self,
+        (cursor, offset): Position,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        let mut params = json!({"limit":offset});
+        if let Some(after) = cursor {
+            params["after"] = json!(after);
+        }
+        if offset > 0 {
+            let prior = self.call("sessions.list", params.clone()).await?;
+            let Some(next) = prior["next"].as_str() else {
+                return Ok(vec![]);
+            };
+            params["after"] = json!(next);
+        }
+        params["limit"] = json!(limit);
+        params["withModel"] = json!(true);
+        let mut page = self.call("sessions.list", params).await?;
+        page["items"]
+            .as_array_mut()
+            .map(std::mem::take)
+            .ok_or_else(|| Error::Transport("missing model page".into()))
     }
 
     /// Keep request order across bounded flights. Each result is its own;

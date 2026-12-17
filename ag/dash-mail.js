@@ -139,6 +139,8 @@ function status(){
     const offline=data.nodes.filter(n=>n.state==='offline').length;
     if(offline)text+=` · ${offline} offline`;
     const skipped=data.nodes.reduce((sum,n)=>sum+(n.skipped||0),0);
+    const unchecked=data.nodes.reduce((n,x)=>n+(x.unchecked||0),0);
+    if(unchecked)text+=` · ${unchecked} unchecked`;
     if(skipped){text+=` · ${skipped} unreadable`;cls='warn'}
     if(failed.length){text+=` · ${failed.map(n=>n.host).join(', ')} not read`;cls='warn'}
     if(visible&&source&&source.readyState!==1){text+=' · reconnecting';cls='warn'}
@@ -259,7 +261,7 @@ function renderList(rows){
   }
 
   if(!rows.length){
-    const title=query.trim()?'No mailbox matches':filterMode==='idle'?'No idle agents holding unread mail':filterMode==='unread'?'No unread held mail':'No active mailboxes';
+    const title=query.trim()?'No mailbox matches':data.nodes.some(n=>n.unchecked)?'No matches in checked mailboxes':filterMode==='idle'?'No idle agents holding unread mail':filterMode==='unread'?'No unread held mail':'No active mailboxes';
     const sub=filterMode!=='all'&&data.mailboxes.length>0?`${data.mailboxes.length} active mailbox${data.mailboxes.length===1?'':'es'} in All`:'';
     const empty=el('div',{class:'empty'},icon(filterMode==='all'||query.trim()?'mail':'check'),el('strong',{text:title}),sub?el('span',{class:'mono',text:sub}):null);
     if(filterMode!=='all'&&data.mailboxes.length>0){

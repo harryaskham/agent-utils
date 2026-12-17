@@ -194,7 +194,7 @@ Routes: `GET /api/mail` (`?fresh=1`), `GET /api/mail/events` (SSE event `mail`, 
 
 ## Fleet loops (`ag loops`)
 
-`ag loops` lists the automation running inside each node's pi-daemon sessions: every live `/loop`, `/after`, `/cron` and `/goal` (agent-utils' `loop.mjs` keeps them in each session's `agent-utils.loops` Durable document). It reads each daemon over `/chord` (the same address and token as its `/ahp`): `sessions.list`, then `session.document` for every listed session, so even monthly schedules and long-paused goals remain visible. `window_ms: 0` in JSON means there is no activity cutoff. Read-only, concurrent per node; unreachable nodes are listed quietly as offline.
+`ag loops` lists the automation running inside each node's pi-daemon sessions: every live `/loop`, `/after`, `/cron` and `/goal` (agent-utils' `loop.mjs` keeps them in each session's `agent-utils.loops` Durable document). It reads each daemon over `/chord` (the same address and token as its `/ahp`): `sessions.list`, then `session.document` for unarchived or working sessions, so even monthly schedules and long-paused goals remain visible. `window_ms: 0` in JSON means there is no activity cutoff. Read-only, concurrent per node; unreachable nodes are listed quietly as offline.
 
 ```text
 ⟳ ms-mac  4 live · 41 sessions read
@@ -209,6 +209,12 @@ Routes: `GET /api/mail` (`?fresh=1`), `GET /api/mail/events` (SSE event `mail`, 
 `--json` and the `ag_loops_list` MCP tool return each node's sessions with their loops (`kind`, `prompt`, `interval_secs`, `cron`/`time_zone`, `next_at_ms`, a goal's `nudges`/`max_nudges`, and `paused` with the reason when a goal waits to be resumed).
 
 `ag loops stop HOST/SESSION N` stops one, and `ag loops resume HOST/SESSION N` nudges a paused goal again (`HOST/SESSION` and `N` as the list gives them). Each is the session's own command (`/loop stop N`, `/after cancel N`, `/cron stop N`, `/goal stop N`, `/goal resume N`), chosen by the loop's kind after reading it, and sent only where the session lists the command. A loop that is not there, a goal that is not paused or a node without the command is refused and nothing is sent. The dash's Loops view has the same as a **Stop** button on each row (pressed twice) and **Resume** on a paused goal. MCP: `ag_loops_send` (`{agent, number, action}`, `confirmed=true`).
+
+### Large catalogues
+
+The dash always lists the catalogue, but limits worker reads on nodes above 128 sessions. Each refresh checks up to 32 sessions’ settings, 16 Switchboard agents, 96 mailboxes or 96 loop documents for the corresponding view. Changed rows, pending mail, live calls, known schedules and active work get priority. Remaining capacity rotates through the 256 most recently active sessions per node. A bounded batch alone would eventually open every session and start all its MCP servers. Older rows stay listed without automatic inspection unless signalled (for example by pending mail). Picking a single session row prioritizes it on the next normal refresh. Quiet results on nodes above 16 sessions are reused for five minutes. No extra polling runs to fill the caches.
+
+`settings_pending` on a session or Switchboard agent means the settings are not yet known; `unchecked` on a Mail or Loops node counts documents not yet checked, separately from failed reads. While those counts are nonzero the totals are partial. The one-shot `ag loops`, `ag mail` and `ag switchboard` still do complete reads. Restrict these to the node you need.
 
 ## Sessions (`ag sessions`)
 
@@ -226,7 +232,7 @@ vega  4 sessions
 What is read, over each node's pi-daemon `/chord` (as `ag loops`; reading sends no command):
 
 - **Model and thinking level**: the catalogue (`sessions.list`), and once per profile the models it can run with their thinking levels and windows (`session.models`).
-- **Context**: `session.usage`: the tokens it holds now, the model's window and where it compacts; the session's own `/context` limit from the `context-limit` module state. The dash loads token counts in batches of up to 96 sessions per node per refresh. An ellipsis (`context_pending: true`) marks outstanding counts. Newly edited and working sessions get priority, with capacity reserved for idle agents. The one-shot CLI and MCP list requests measure all sessions; changes do not wait for token counts.
+- **Context**: `session.usage`: the tokens it holds now, the model's window and where it compacts; the session's own `/context` limit from the `context-limit` module state. The dash and default list measure at most four counts per read on nodes over 32 sessions, otherwise up to 16. An ellipsis (`context_pending: true`) marks outstanding counts. Use `ag --host vega sessions --full` (MCP: `full: true`) for an expensive, exhaustive snapshot. Actions such as archive resolve against the plain catalogue without measuring or opening other workers.
 - **Visual thoughts**: the `visual-thoughts` module state: on, off or auto, and the session's own style. Other per-session overrides are listed by name (`own`), not changed here.
 - **Cacophony**: the `cacophony` module state: the visiting agent the session registered as (its id and project), the managed agent it is, or that the operator deregistered it. An older pi-daemon says nothing of a managed agent; its checkout directory does.
 

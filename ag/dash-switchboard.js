@@ -199,7 +199,7 @@ function jack(agent,ch){
 function agentRow(agent){
   const row=el('div','sba'+(agent.gone?' gone':'')+(agent.fresh?' fresh':'')+(agent.working?' working':''));
   row.dataset.key=agent.key;row.setAttribute('role','option');row.setAttribute('aria-selected',String(selected.has(agent.key)));
-  const name=el('span','nm');name.append(el('b','',agent.title),el('small','',agent.host+(agent.gone?' · gone':'')));
+  const name=el('span','nm');name.append(el('b','',agent.title),el('small','',agent.host+(agent.gone?' · gone':agent.settings_pending?' · unchecked':'')));
   name.title=[agent.key,agent.cwd,agent.profile].filter(Boolean).join('\n');
   const phase=el('span','ph');
   if(agent.call){
