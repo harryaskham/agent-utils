@@ -4,8 +4,11 @@
 // global WebSocket (Node 22+).
 //
 // - Sessions: every host in Pi's settings.json `client.hosts` (and this machine), over its
-//   pi-daemon's `/chord` (`sessions.list` with `withModel`, root conversations) and its bridge's
-//   `/chord` (the node's TUI Pis), with the daemon's bearer token.
+//   pi-daemon's `/chord` and its bridge's `/chord` (the node's TUI Pis), with the daemon's bearer
+//   token. A daemon's catalog is listed first (no session is opened for that); then only the
+//   sessions kept (in the window, not archived unless asked, of the profiles asked) are opened for
+//   their root conversation's model, a few at a time. Reading a model opens the session, and an
+//   open session starts its MCP servers, so archived and old sessions are never opened.
 // - Switching: `conversation.configure` over the same `/chord`. A Cacophony agent's session goes
 //   through `caco agent set-model` first, so Cacophony's record of its model follows.
 // - Config defaults: this machine's Pi settings.json, each host's pi-daemon profiles
@@ -42,8 +45,13 @@ Options:
   --json                    the result as JSON`;
 
 const DEFAULT_SINCE_MS = 30 * 24 * 3600 * 1000;
-/** Sessions listed per sessions.list page when asking for models (pi-daemon's limit). */
-const MODEL_PAGE = 100;
+/** Sessions listed per sessions.list page (pi-daemon allows 1000; no session is opened). */
+const LIST_PAGE = 500;
+/** Sessions of one daemon opened at once for their model. */
+const MODEL_READS_AT_ONCE = 4;
+/** Most sessions of one daemon opened for their model in one read; the rest are listed unread. */
+const MAX_MODEL_READS = 400;
+const MODEL_READ_TIMEOUT_MS = 20_000;
 /** A bound that protects against a looping cursor, far beyond any real catalog; reported when hit. */
 const MAX_PAGES = 2_000;
 const CONNECT_TIMEOUT_MS = 8_000;
@@ -321,14 +329,42 @@ function sessionRow(row, host, source) {
   };
 }
 
-/** One daemon's sessions within the window, with their root conversation's model; and its profiles. */
-async function readDaemon(client, host, { sinceMs, now }) {
+/**
+ * The model of a session's root conversation, from the first value of a one-entry view watch
+ * (`docs["pi.agent"]`). It opens the session, as any per-session read does.
+ */
+async function readSessionModel(client, sessionId) {
+  if (typeof client.first !== "function") throw new Error("this client cannot read a session's model");
+  const view = await client.first("conversation.watch", { sessionId, tail: { entries: 1, bytes: 1 } }, { timeoutMs: MODEL_READ_TIMEOUT_MS });
+  const agent = view?.docs?.["pi.agent"];
+  return {
+    ...(agent?.model?.modelId ? { model: { provider: agent.model.provider, modelId: agent.model.modelId } } : {}),
+    ...(typeof agent?.thinkingLevel === "string" ? { thinkingLevel: agent.thinkingLevel } : {}),
+  };
+}
+
+/** Run `work` over `items`, at most `limit` at once. */
+async function eachBounded(items, limit, work) {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await work(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+}
+
+/**
+ * One daemon's sessions within the window, with their root conversation's model; and its profiles.
+ * The catalog is listed without models (that opens nothing); a session is opened for its model
+ * only once kept: in the window, not archived unless `archived`, of a profile `profileOk` takes,
+ * and named by `only` when given (a set of `host/id`).
+ */
+async function readDaemon(client, host, { sinceMs, now, archived = false, profileOk = () => true, only }) {
   const sessions = [];
   let after;
   let pages = 0;
   let truncated = false;
   for (;;) {
-    const page = await client.call("sessions.list", { limit: MODEL_PAGE, withModel: true, ...(after === undefined ? {} : { after }) });
+    const page = await client.call("sessions.list", { limit: LIST_PAGE, ...(after === undefined ? {} : { after }) });
     const items = Array.isArray(page?.items) ? page.items : [];
     let pastWindow = false;
     for (const item of items) {
@@ -338,6 +374,9 @@ async function readDaemon(client, host, { sinceMs, now }) {
         pastWindow = true;
         continue;
       }
+      if (row.archived && !archived) continue;
+      if (!profileOk(row.profile)) continue;
+      if (only && !only.has(`${host.name}/${row.id}`)) continue;
       sessions.push(row);
     }
     pages += 1;
@@ -348,6 +387,17 @@ async function readDaemon(client, host, { sinceMs, now }) {
       break;
     }
   }
+  // Models: the newest first, a few at a time, at most MAX_MODEL_READS.
+  const toRead = sessions.filter((row) => !row.model).slice(0, MAX_MODEL_READS);
+  const skipped = sessions.filter((row) => !row.model).length - toRead.length;
+  let unreadable = 0;
+  await eachBounded(toRead, MODEL_READS_AT_ONCE, async (row) => {
+    try {
+      Object.assign(row, await readSessionModel(client, row.id));
+    } catch {
+      unreadable += 1;
+    }
+  });
   let profiles = [];
   try {
     const listed = await client.call("profiles.list", {});
@@ -355,7 +405,7 @@ async function readDaemon(client, host, { sinceMs, now }) {
   } catch {
     // An older host, or one that creates no sessions.
   }
-  return { sessions, profiles, ...(truncated ? { truncated: true } : {}) };
+  return { sessions, profiles, ...(truncated ? { truncated: true } : {}), ...(skipped ? { modelsSkipped: skipped } : {}), ...(unreadable ? { modelsUnreadable: unreadable } : {}) };
 }
 
 async function readBridge(client, host, { sinceMs, now }) {
@@ -376,7 +426,8 @@ function offlineReason(error) {
  * Read every selected host's daemon and bridge, concurrently. Each source's failure is its state
  * (`offline` quietly, `error` otherwise), never an exception.
  */
-export async function readFleet({ hosts, sinceMs = DEFAULT_SINCE_MS, now = Date.now(), connect } = {}) {
+export async function readFleet({ hosts, sinceMs = DEFAULT_SINCE_MS, now = Date.now(), archived = false, profiles = [], only, connect } = {}) {
+  const profileOk = globTest(profiles);
   const read = async (host, which) => {
     if (which === "bridge" && !host.bridge) return { state: "none", sessions: [] };
     let client;
@@ -386,7 +437,7 @@ export async function readFleet({ hosts, sinceMs = DEFAULT_SINCE_MS, now = Date.
       return { state: offlineReason(error), error: String(error?.message ?? error), sessions: [] };
     }
     try {
-      const result = which === "bridge" ? await readBridge(client, host, { sinceMs, now }) : await readDaemon(client, host, { sinceMs, now });
+      const result = which === "bridge" ? await readBridge(client, host, { sinceMs, now }) : await readDaemon(client, host, { sinceMs, now, archived, profileOk, only });
       return { state: "ok", ...result };
     } catch (error) {
       return { state: offlineReason(error), error: String(error?.message ?? error), sessions: [] };
@@ -750,6 +801,8 @@ function unreachedText(fleet) {
     if (node.daemon.state !== "ok") lines.push(`${node.name}: ${node.daemon.state}${node.daemon.error ? ` (${node.daemon.error})` : ""}`);
     if (node.bridge.state === "error") lines.push(`${node.name}-tui: error (${node.bridge.error})`);
     if (node.daemon.truncated) lines.push(`${node.name}: stopped after ${MAX_PAGES} pages of sessions; narrow --since`);
+    if (node.daemon.modelsSkipped) lines.push(`${node.name}: ${node.daemon.modelsSkipped} older session${node.daemon.modelsSkipped === 1 ? "" : "s"} not opened for a model (at most ${MAX_MODEL_READS} per host); narrow --since or --profile`);
+    if (node.daemon.modelsUnreadable) lines.push(`${node.name}: ${node.daemon.modelsUnreadable} session${node.daemon.modelsUnreadable === 1 ? "" : "s"}' model${node.daemon.modelsUnreadable === 1 ? "" : "s"} could not be read`);
   }
   return lines;
 }
@@ -859,7 +912,7 @@ export async function runFleet(args, deps = {}) {
   progress(`Reading ${hosts.length} host${hosts.length === 1 ? "" : "s"}…`);
   const wantsDefaults = options.config && options.patterns.length > 0;
   const [fleet, cacoDefaults] = await Promise.all([
-    readFleet({ hosts, sinceMs: options.sinceMs, now: now(), ...(connect ? { connect } : {}) }),
+    readFleet({ hosts, sinceMs: options.sinceMs, now: now(), archived: options.archived, profiles: options.profiles, ...(connect ? { connect } : {}) }),
     wantsDefaults ? cacophonyDefaults(matcher, { env, exec }) : undefined,
   ]);
   // A host glob may name the TUI side only (ms-mac-tui).
@@ -879,9 +932,10 @@ export async function runFleet(args, deps = {}) {
     result.switched = { target, thinking: options.thinking, dryRun: options.dryRun, outcomes };
     failed = outcomes.some((outcome) => outcome.outcome === "failed");
     if (!options.dryRun && outcomes.some((outcome) => outcome.outcome === "switched")) {
-      // Read the hosts again: what is still on the old model is the proof.
+      // Read the switched sessions again: what is still on the old model is the proof.
       const touched = new Set(sessions.map((row) => row.host));
-      const again = await readFleet({ hosts: hosts.filter((host) => touched.has(host.name)), sinceMs: options.sinceMs, now: now(), ...(connect ? { connect } : {}) });
+      const only = new Set(sessions.filter((row) => row.source === "daemon").map((row) => `${row.host}/${row.id}`));
+      const again = await readFleet({ hosts: hosts.filter((host) => touched.has(host.name)), sinceMs: options.sinceMs, now: now(), archived: options.archived, profiles: options.profiles, only, ...(connect ? { connect } : {}) });
       result.switched.remaining = selectSessions(again, { matcher, profiles: options.profiles, archived: options.archived }).filter(sourceOk);
     }
   } else if (options.switchTo !== undefined) {

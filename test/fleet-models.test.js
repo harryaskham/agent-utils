@@ -49,6 +49,8 @@ function session(id, model, extra = {}) {
 
 function fakeFleet(endpoints) {
   const calls = [];
+  const opened = [];
+  const flight = { now: 0, max: 0 };
   const connect = async ({ url, token }) => {
     const endpoint = endpoints[url];
     if (!endpoint || endpoint.offline) throw new Error(`timed out connecting to ${url}`);
@@ -81,10 +83,26 @@ function fakeFleet(endpoints) {
             throw new Error(`method_not_found: ${method}`);
         }
       },
+      // A one-entry view watch opens the session; its first value carries docs["pi.agent"].
+      async first(method, params = {}) {
+        calls.push({ url, method, params });
+        assert.equal(method, "conversation.watch");
+        assert.deepEqual(params.tail, { entries: 1, bytes: 1 });
+        const row = endpoint.sessions.find((candidate) => candidate.id === params.sessionId);
+        if (!row) throw new Error("not_found: session not found");
+        opened.push(`${url}/${row.id}`);
+        flight.now += 1;
+        flight.max = Math.max(flight.max, flight.now);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        flight.now -= 1;
+        if (row.unreadable) throw new Error("worker_call_failed: boom");
+        const [provider, ...rest] = String(row.model ?? "").split("/");
+        return { conversation: { id: 1 }, entries: [], docs: { "pi.agent": row.model ? { model: { provider, modelId: rest.join("/") }, thinkingLevel: row.thinkingLevel } : {} } };
+      },
       close() {},
     };
   };
-  return { connect, calls };
+  return { connect, calls, opened, flight };
 }
 
 function setup() {
@@ -282,10 +300,15 @@ test("readFleet reads every daemon and bridge, keeps the window, and reports a d
     assert.deepEqual(alpha.bridge.sessions.map((row) => [row.id, row.hostLabel, row.source]), [["pi-tui-1", "alpha-tui", "tui"], ["pi-tui-2", "alpha-tui", "tui"]]);
     assert.equal(alpha.bridge.sessions[1].caco, undefined, "TUI Pis are never switched through caco");
     assert.deepEqual(alpha.daemon.profiles.map((profile) => [profile.name, profile.model.modelId]), [["personal", "claude-opus-5.5"], ["cacophony", "gpt-6-astra"]]);
-    assert.equal(beta.daemon.sessions.length, 3);
+    assert.deepEqual(beta.daemon.sessions.map((row) => row.id), ["chord-b1", "chord-b3"], "an archived session is neither listed nor opened");
+    assert.ok(!calls.some((call) => call.params?.sessionId === "chord-b2"));
     assert.equal(gamma.daemon.state, "offline");
     assert.equal(gamma.bridge.state, "none");
-    assert.ok(calls.filter((call) => call.method === "sessions.list" && !call.url.endsWith("7464")).every((call) => call.params.withModel === true && call.params.limit === 100));
+    const daemonLists = calls.filter((call) => call.method === "sessions.list" && !call.url.endsWith("7464"));
+    assert.ok(daemonLists.length > 0 && daemonLists.every((call) => call.params.withModel === undefined && call.params.limit === 500), "a daemon's catalog is listed without opening sessions");
+    assert.ok(!calls.some((call) => call.params?.sessionId === "chord-old"), "a session outside the window is never opened");
+    assert.equal(alpha.daemon.sessions[0].model.modelId, "gpt-6-astra");
+    assert.equal(alpha.daemon.sessions[0].thinkingLevel, "xhigh");
   } finally {
     cleanup();
   }
@@ -294,11 +317,53 @@ test("readFleet reads every daemon and bridge, keeps the window, and reports a d
 test("readFleet pages through a large catalog", async () => {
   const { env, cleanup } = setup();
   try {
-    const many = Array.from({ length: 250 }, (_, index) => session(`s${index}`, "github-copilot/claude-opus-5.5", { activeAt: NOW - index * 1000 }));
-    const { connect, calls } = fakeFleet({ "ws://alpha-local:7463": { sessions: many } });
+    const many = Array.from({ length: 1250 }, (_, index) => session(`s${index}`, "github-copilot/claude-opus-5.5", { activeAt: NOW - index * 1000, isArchived: index >= 300 }));
+    const { connect, calls, opened, flight } = fakeFleet({ "ws://alpha-local:7463": { sessions: many } });
     const fleet = await readFleet({ hosts: fleetHosts({ env, settings: { hosts: [] } }).map((host) => ({ ...host, bridge: undefined })), now: NOW, connect });
-    assert.equal(fleet.nodes[0].daemon.sessions.length, 250);
     assert.equal(calls.filter((call) => call.method === "sessions.list").length, 3);
+    assert.equal(fleet.nodes[0].daemon.sessions.length, 300, "archived sessions are left out");
+    assert.equal(opened.length, 300, "only the sessions kept are opened");
+    assert.ok(flight.max <= 4, `at most 4 sessions are opened at once, not ${flight.max}`);
+    assert.ok(fleet.nodes[0].daemon.sessions.every((row) => row.model?.modelId === "claude-opus-5.5"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("readFleet never opens archived, old or other-profile sessions, and caps the sessions it opens", async () => {
+  const { env, cleanup } = setup();
+  try {
+    const hosts = fleetHosts({ env, settings: { hosts: [] } }).map((host) => ({ ...host, bridge: undefined }));
+    const rows = [
+      session("live", "github-copilot/gpt-6-astra", { liveWork: true }),
+      session("idle", "github-copilot/claude-opus-5.5", { activeAt: NOW - 20 * DAY }),
+      session("flow-9", "github-copilot/gpt-6-astra", { profile: "cacophony", cwd: "/home/h/.cacophony/agents/p/flow-9/checkout" }),
+      session("broken", "github-copilot/gpt-6-astra", { unreadable: true }),
+      session("archived", "github-copilot/gpt-6-astra", { isArchived: true }),
+      session("old", "github-copilot/gpt-6-astra", { activeAt: NOW - 40 * DAY }),
+    ];
+    let fake = fakeFleet({ "ws://alpha-local:7463": { sessions: rows } });
+    let fleet = await readFleet({ hosts, now: NOW, connect: fake.connect });
+    assert.deepEqual(fake.opened.map((key) => key.split("/").at(-1)).sort(), ["broken", "flow-9", "idle", "live"]);
+    assert.deepEqual(fleet.nodes[0].daemon.sessions.map((row) => row.id), ["live", "idle", "flow-9", "broken"], "idle rows stay listed");
+    assert.equal(fleet.nodes[0].daemon.sessions[3].model, undefined);
+    assert.equal(fleet.nodes[0].daemon.modelsUnreadable, 1);
+
+    fake = fakeFleet({ "ws://alpha-local:7463": { sessions: rows } });
+    fleet = await readFleet({ hosts, now: NOW, profiles: ["cacophony"], connect: fake.connect });
+    assert.deepEqual(fake.opened.map((key) => key.split("/").at(-1)), ["flow-9"], "--profile narrows the sessions opened");
+
+    fake = fakeFleet({ "ws://alpha-local:7463": { sessions: rows } });
+    fleet = await readFleet({ hosts, now: NOW, sinceMs: null, archived: true, connect: fake.connect });
+    assert.equal(fake.opened.length, 6, "--archived --since all opens them all, on request");
+
+    const lots = Array.from({ length: 450 }, (_, index) => session(`n${index}`, "github-copilot/claude-opus-5.5", { activeAt: NOW - index * 1000 }));
+    fake = fakeFleet({ "ws://alpha-local:7463": { sessions: lots } });
+    fleet = await readFleet({ hosts, now: NOW, connect: fake.connect });
+    assert.equal(fake.opened.length, 400);
+    assert.equal(fleet.nodes[0].daemon.sessions.length, 450, "the rest are listed, without a model");
+    assert.equal(fleet.nodes[0].daemon.modelsSkipped, 50);
+    assert.equal(fleet.nodes[0].daemon.sessions[449].model, undefined);
   } finally {
     cleanup();
   }
