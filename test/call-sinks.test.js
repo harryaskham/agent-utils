@@ -6,17 +6,19 @@ import { EventEmitter } from "node:events";
 import { createPulseSinks } from "../extensions/lib/pulse-sinks.js";
 import { createCallMixer } from "../extensions/lib/call-sinks.js";
 import { callSettings } from "../extensions/lib/call-settings.js";
-import { callOutput, setCallOutput } from "../extensions/lib/call-audio.js";
+import { callOutput, isCallConversation, setCallOutput } from "../extensions/lib/call-audio.js";
 
 test("late teardown does not remove a replacement's speech route or a client's override", () => {
   const session = "two-tasks";
   setCallOutput(session, { sink: "old" }, "call", "1");
-  setCallOutput(session, { sink: "new" }, "call", "2");
+  setCallOutput(session, { sink: "new" }, "call", "2", 42);
   setCallOutput(session, { sink: "client" }, "client");
   setCallOutput(session, null, "call", "1");
   assert.equal(callOutput(session).sink, "new");
+  assert.equal(isCallConversation(session, 42), true);
   setCallOutput(session, null, "call", "2");
   assert.equal(callOutput(session).sink, "client");
+  assert.equal(isCallConversation(session, 42), false);
   setCallOutput(session, null, "client");
 });
 

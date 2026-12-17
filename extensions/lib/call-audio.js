@@ -70,20 +70,29 @@ export function splitCallValues(values = {}) {
 /**
  * Set (or with null, clear) a session's speech output from `source`: "call" (a live /call, /stt
  * or /ptt run by the daemon, or TUI Pi's local /stt and /ptt) or "client" (pi-client's local
- * /stt and /ptt, through /tts overlay).
+ * /stt and /ptt, through /tts overlay). Only a real /call supplies its conversation ID;
+ * the voice task owns that scope even without a sink, pan or TTS override.
  */
-export function setCallOutput(sessionId, output, source = "call", owner) {
+export function setCallOutput(sessionId, output, source = "call", owner, callConversationId) {
   const outputs = map(OUTPUTS);
   const key = String(sessionId ?? "");
   if (!key) return;
   const previous = outputs.get(key);
   // A task can finish draining after its successor has published new routing.
-  if (!output && owner !== undefined && previous?.owner !== undefined && previous.owner !== owner) return;
+  if (!output && callConversationId == null && owner !== undefined && previous?.owner !== undefined && previous.owner !== owner) return;
   const entry = { ...(previous?.sources ?? {}) };
   if (output && typeof output === "object") entry[source] = { ...output };
   else delete entry[source];
-  if (Object.keys(entry).length) remember(outputs, key, { sources: entry, owner: source === "call" ? owner : previous?.owner });
-  else outputs.delete(key);
+  const conversationId = source === "call" ? callConversationId : previous?.conversationId;
+  if (Object.keys(entry).length || conversationId != null) {
+    remember(outputs, key, { sources: entry, owner: source === "call" ? owner : previous?.owner, conversationId });
+  } else outputs.delete(key);
+}
+
+/** Neither dictation nor a client output overlay makes a conversation a live call. */
+export function isCallConversation(sessionId, conversationId) {
+  const live = map(OUTPUTS).get(String(sessionId ?? ""))?.conversationId;
+  return live != null && String(live) === String(conversationId);
 }
 
 /** A session's speech output: its call's, else its client's; or undefined. */

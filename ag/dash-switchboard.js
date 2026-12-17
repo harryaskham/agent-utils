@@ -352,9 +352,9 @@ function speechOpen(){
       speechSeg('tts','choices','Questions',[['Spoken',true],['Silent',false]]),
       speechSeg('tts','priority','Priority threshold',[
         ['P0','p0','Urgent alerts and direct requests only'],
-        ['P1','p1','Also news, results and ordinary questions'],
-        ['P2','p2','Also routine progress updates'],
-        ['P3 · All','p3','All messages, including no change'],
+        ['P1','p1','Also final answers, decisions and useful changes'],
+        ['P2','p2','Also intermediate results, findings and plan changes'],
+        ['P3 · All','p3','All messages, including routine checks and status updates'],
         ['Default','default','Follow settings'],
       ]),
       // Each line through a profile's pipe before it is spoken (/tts and /narrate): Pi's settings name them.

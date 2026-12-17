@@ -12,6 +12,28 @@ function harness(classify, settings = {}) {
   return { gate, submit, feed, spoken };
 }
 
+test("priority: the shared P1 cutoff distinguishes outcomes from routine work without session overrides", async () => {
+  const settings = { threshold: "p1" };
+  const classify = (_, { state, questions: { priority } }) => {
+    assert.match(priority.instructions, /benefit to the listener/);
+    assert.match(priority.criteria.p1, /final answer/);
+    assert.match(priority.criteria.p2, /intermediate result/);
+    assert.match(priority.criteria.p3, /Checks passed and I updated the ticket/);
+    return answer(state.current_message);
+  };
+  const a = harness(classify, settings), b = harness(classify, settings);
+  for (const session of [a, b]) {
+    for (const level of levels) await session.submit(level, session === a ? "tts" : "narrate");
+    assert.deepEqual(session.spoken, ["p0", "p1"]);
+    assert.match(session.gate.describe(), /priority:p1 \(settings/);
+  }
+  a.gate.choose("p3");
+  await a.submit("p2");
+  await b.submit("p2");
+  assert.deepEqual(a.spoken, ["p0", "p1", "p2"]);
+  assert.deepEqual(b.spoken, ["p0", "p1"]);
+});
+
 test("priority: inclusive thresholds, session overrides, settings examples and invalid values", async () => {
   const seen = [];
   const { gate, feed, spoken, submit } = harness((model, input) => {
@@ -30,6 +52,24 @@ test("priority: inclusive thresholds, session overrides, settings examples and i
   assert.throws(() => gate.choose("p4"), /Usage/);
   assert.equal(gate.choose("default"), undefined);
   assert.match(gate.describe(), /priority:p2 \(settings/);
+});
+
+test("priority: call answers never wait for a pending narration decision or rewrite the session cutoff", async () => {
+  const requests = [];
+  const { gate, spoken, feed } = harness(() => new Promise(resolve => requests.push(resolve)), { threshold: "p1" });
+  gate.choose("p0");
+  const submit = (kind, text, callReply) => gate.submit(kind, text, row => feed.push(row), () => spoken.push(text), { callReply });
+  const before = submit("narrate", "Checking.", false);
+  const reply = submit("tts", "Yes.", true);
+  const after = submit("tts", "Ready.", false);
+  assert.deepEqual(spoken, ["Yes."]);
+  requests[1](answer("p3"));
+  requests[0](answer("p2"));
+  requests[2](answer("p1"));
+  await Promise.all([before, reply, after]);
+  assert.deepEqual(spoken, ["Yes."]);
+  assert.deepEqual(feed.map(r => [r.threshold, r.filtered]), [["p0", true], ["p3", false], ["p0", true]]);
+  assert.match(gate.describe(), /priority:p0 \(session/);
 });
 
 test("priority: P3 never waits for its classification; stricter thresholds gate playback and preserve order", async () => {

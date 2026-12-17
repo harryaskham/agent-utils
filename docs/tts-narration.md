@@ -226,7 +226,7 @@ read from settings.
 
 ### Priority filtering
 
-`/tts priority p1` lets urgent and newsworthy lines through, without turning
+`/tts priority p1` lets urgent lines and important outcomes through, without turning
 speech on or off. `/tts priority` lists the criteria and examples, `/tts priority default`
 clears the session override, and `/tts status` shows the threshold and last decision.
 The same setting is in **Switchboard → Speech → Priority threshold** and
@@ -236,9 +236,21 @@ The same setting is in **Switchboard → Speech → Priority threshold** and
 | Speak through | Also includes | Example |
 |---|---|---|
 | P0 | Urgent or time-sensitive alerts and direct requests to act | Please sign in so I can continue. |
-| P1 | New information, releases, results and ordinary questions | The fix shipped and all tests passed. |
-| P2 | Routine work in progress | I’m checking the logs. |
-| P3 (default) | Everything, including no change | Still nothing to report. |
+| P1 | Final answers, decisions for the listener and changes they can use | The fix shipped and all tests passed. |
+| P2 | Useful intermediate results, findings and changes of plan | I found the source of the delay. |
+| P3 (default) | Everything, including routine checks and coordination | Checks passed and I updated the ticket. |
+
+Judge what changed for the listener. A successful check can still be routine.
+To set a shared cutoff, change `agentUtils.tts.priority.threshold` to `"p1"`
+in the shared settings. Once reloaded, all sessions without an override use
+it for both `/tts` and `/narrate`. Per-session commands are only needed for
+exceptions. Look for `priority:p1 (settings` in `/tts status`.
+
+During a live `/call`, the call conversation’s `/tts` replies pass at P3 without
+waiting for classification, including short answers. Their feed rows show the
+effective P3 threshold. This does not enable speech by itself or bypass mute.
+`/narrate`, dictation (`/stt` or `/ptt`), and other conversations keep the usual
+cutoff. Hang-up leaves the saved settings and session overrides unchanged.
 
 To label updates even when all are allowed, set `agentUtils.tts.priority` in
 `settings.json`. Example arrays replace the examples of just those tiers.
@@ -254,8 +266,8 @@ example `github-copilot/microsoft-decision-1` or `typesafe/jev-latest`.
   "examples": {
     "p0": ["Please approve the deployment now.", "Your meeting starts in five minutes."],
     "p1": ["The fix shipped and all tests passed.", "Which colour do you prefer?"],
-    "p2": ["I’m running the tests now.", "The build is halfway through."],
-    "p3": ["No action needed.", "Still nothing to report."]
+    "p2": ["The import works now; the export still needs work.", "I found the source of the delay."],
+    "p3": ["Checks passed and I updated the ticket.", "I’ll check the logs next."]
   }
 }
 ```
