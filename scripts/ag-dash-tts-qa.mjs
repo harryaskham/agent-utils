@@ -15,7 +15,7 @@ let server,browser,exit;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function until(fn,ms=8000){const end=Date.now()+ms;while(!await fn()){assert.ok(Date.now()<end,'condition timed out');await sleep(50)}}
 const record=(text,host,i=0)=>JSON.stringify({timestamp:`2026-10-07T08:${String(10+Math.floor(i/60)).padStart(2,'0')}:${String(i%60).padStart(2,'0')}Z`,kind:['tts','narrate','read','choices'][i%4],agent:i%2?'render-agent':'codec-agent',session:'fixture-session',cwd:'/work/agent-utils',text,
-  ...(i%4<2?{priority:i%4?'p2':'p1',threshold:'p1',filtered:i%4===1}:{})})+'\n';
+  ...(i===32?{priority:'unknown',threshold:'p0',filtered:false}:i%4<2?{priority:i%4?'p2':'p1',threshold:'p1',filtered:i%4===1}:{})})+'\n';
 try{
   const names=['vega','lyra'];
   const hosts=[];
@@ -43,27 +43,48 @@ try{
   await page.locator('.speech').nth(35).waitFor();
   assert.equal(await page.locator('.speech[data-filtered=true] .speech-priority').first().textContent(),'P2 · filtered at P1');
   assert.equal(await page.locator('.speech[data-filtered=false] .speech-priority').first().textContent(),'P1 · passed at P1');
+  const stats=page.locator('#tts-priority');
+  async function checkRate(rate,filtered,total){
+    assert.ok(await stats.isVisible());
+    assert.equal(await page.locator('#tts-rate').textContent(),`${rate}% filtered`);
+    assert.equal(await page.locator('#tts-ratio').textContent(),`${filtered} of ${total}`);
+    assert.equal(await page.locator('#tts-passed').textContent(),`${total-filtered} passed`);
+    assert.deepEqual(await page.locator('#tts-meter').evaluate(e=>[e.value,e.max]),[filtered,total]);
+  }
+  await checkRate(50,10,20);
+  assert.equal(await page.locator('#tts-untracked').textContent(),'16 without a priority decision');
+  await stats.locator('summary').focus();await page.keyboard.press('Enter');
+  assert.deepEqual(await page.locator('#tts-tiers tr').evaluateAll(rows=>rows.map(r=>Array.from(r.cells,c=>c.textContent))),[
+    ['P0','0','0%','0','0'],['P1','10','50%','0','10'],['P2','10','50%','10','0'],['P3','0','0%','0','0']]);
+  await page.screenshot({path:path.join(out,'tts-priority-dark.png')});
+  await stats.locator('summary').click();
   await page.locator('#tts-search').fill('filtered');
   await until(async()=>await page.locator('.speech').count()===10);
+  await checkRate(100,10,10);assert.equal(await page.locator('#tts-untracked').textContent(),'');
   await page.locator('#tts-search').fill('');
   await page.locator('.speech').nth(35).waitFor();
   await until(async()=> (await snapshot()).subscribers===1);
   // Render without timestamps from the operator, account data or real agents.
   await page.screenshot({path:path.join(out,'tts-dark-1440x900.png')});
   await page.locator('#tts-host').selectOption('lyra');assert.equal(await page.locator('.speech').count(),18);
+  await checkRate(50,5,10);
+  await page.locator('#tts-kind').selectOption('tts');await checkRate(0,0,5);
   await page.locator('#tts-kind').selectOption('choices');assert.equal(await page.locator('.speech').count(),4);
+  assert.ok(await stats.isHidden(),'no decisions is not a zero filtering rate');
   await page.locator('#tts-search').fill('no fixture matches');assert.equal(await page.locator('.speech').count(),0);
   await page.locator('#tts-search').fill('');await page.locator('#tts-kind').selectOption('');await page.locator('#tts-host').selectOption('');
   await page.locator('#tts-log').evaluate(e=>{e.scrollTop=0});
   await until(async()=>await page.locator('#tts-follow').getAttribute('aria-pressed')==='false');
   const before=await page.locator('#tts-log').textContent();
-  await appendFile(path.join(root,'vega.jsonl'),record('Arrived while reading older entries.','vega',30));
+  await appendFile(path.join(root,'vega.jsonl'),record('Arrived while reading older entries.','vega',28));
   await until(async()=> (await page.locator('#tts-follow').textContent()).includes('new'));
   assert.equal(await page.locator('#tts-log').textContent(),before,'paused content moved');
+  await checkRate(50,10,20);
   await page.setViewportSize({width:1440,height:600});
   await page.screenshot({path:path.join(out,'tts-paused-dark-1440x600.png')});
   await page.setViewportSize({width:1440,height:900});
   await page.locator('#tts-follow').click();await page.getByText('Arrived while reading older entries.',{exact:true}).waitFor();
+  await checkRate(47.6,10,21);
   // Never parse speech as HTML, markdown or executable controls.
   const hostile='<img src=x onerror="window.pwned=1"> <script>window.pwned=1</script>';
   await appendFile(path.join(root,'vega.jsonl'),record(hostile,'vega',31));await page.getByText(hostile,{exact:true}).waitFor();
@@ -72,6 +93,8 @@ try{
   await page.getByRole('tab',{name:/^Health/}).click();await until(async()=> (await snapshot()).subscribers===0);
   await appendFile(path.join(root,'lyra.jsonl'),record('Collected with no TTS view open.','lyra',32));await until(async()=> (await snapshot()).received_speech===39);
   await page.getByRole('tab',{name:/^TTS/}).click();await page.getByText('Collected with no TTS view open.',{exact:true}).waitFor();assert.equal(await page.getByText('Collected with no TTS view open.',{exact:true}).count(),1);
+  await checkRate(45.5,10,22);
+  assert.deepEqual(await page.locator('#tts-tiers tr').last().locator('th,td').allTextContents(),['Unknown','1','4.5%','0','1']);
   await context.setOffline(true);await until(async()=> (await page.locator('#tts-connection').textContent()).includes('Reconnecting'));
   await appendFile(path.join(root,'vega.jsonl'),record('Reconnected without a second collector.','vega',33));
   await context.setOffline(false);await page.getByText('Reconnected without a second collector.',{exact:true}).waitFor({timeout:15000});
@@ -84,8 +107,13 @@ try{
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'horizontal overflow');
   await page.setViewportSize({width:320,height:480});await page.locator('#tts-search').fill('');
   await page.screenshot({path:path.join(out,'tts-light-320x480.png')});
+  await stats.locator('summary').click();
+  await page.screenshot({path:path.join(out,'tts-priority-light-320x480.png')});
   const overflow=await page.evaluate(()=>[...document.querySelectorAll('body *')].filter(e=>e.getBoundingClientRect().right>innerWidth+1).map(e=>({id:e.id,tag:e.tagName,right:e.getBoundingClientRect().right})).slice(0,12));
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'compact horizontal overflow: '+JSON.stringify(overflow));
+  assert.ok(await stats.evaluate(e=>e.scrollWidth<=e.clientWidth),'priority breakdown overflows the feed');
+  assert.ok(await page.locator('#tts-log').evaluate(e=>e.clientHeight>0),'breakdown leaves no room for speech');
+  await stats.locator('summary').click();
   await page.setViewportSize({width:1440,height:420});
   await page.locator('#tab-tts').focus();await page.keyboard.press('ArrowRight');assert.equal(await page.locator('#tab-images').getAttribute('aria-selected'),'true');
   await page.keyboard.press('ArrowLeft');assert.equal(await page.locator('#tab-tts').getAttribute('aria-selected'),'true');
@@ -97,7 +125,7 @@ try{
   server.kill('SIGTERM');let shutdownTimer;
   try{await Promise.race([exit,new Promise((_,reject)=>{shutdownTimer=setTimeout(()=>reject(new Error('dash shutdown timed out')),5000)})])}finally{clearTimeout(shutdownTimer)}
   await assert.rejects(fetch(origin+'/api/tts'));
-  await writeFile(path.join(out,'receipt.json'),JSON.stringify({ok:true,source:'isolated ag + Chromium',timing_ms:{samples:timings.length,p50:timings[5],p95:timings.at(-1)},pageErrors,cleanExit:server.exitCode===0,states:['dark','light','390x844','320x480','1440x420','filtered','paused','offline-reconnect','tab-reconnect','keyboard','hostile-text','auth-expired']},null,2));
+  await writeFile(path.join(out,'receipt.json'),JSON.stringify({ok:true,source:'isolated ag + Chromium',timing_ms:{samples:timings.length,p50:timings[5],p95:timings.at(-1)},pageErrors,cleanExit:server.exitCode===0,states:['dark','light','390x844','320x480','1440x420','filtered','priority-stats','paused','offline-reconnect','tab-reconnect','keyboard','hostile-text','auth-expired']},null,2));
   console.log(JSON.stringify({ok:true,evidence:out,p95_ms:timings.at(-1)}));
 }finally{
   await browser?.close();if(server&&server.exitCode===null){server.kill('SIGKILL');await exit.catch(()=>{})}
