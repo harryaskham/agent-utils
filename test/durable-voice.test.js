@@ -18,6 +18,8 @@ import {
   voiceSettings,
 } from "../extensions/lib/durable-voice.js";
 import { sttEnvUpdates } from "../extensions/lib/stt-session-values.js";
+import { setCallOutput, isCallConversation } from "../extensions/lib/call-audio.js";
+import { createDurableAgentAudio } from "../extensions/lib/durable-agent-audio.js";
 
 const clone = (value) => JSON.parse(JSON.stringify(value ?? null));
 
@@ -188,6 +190,56 @@ function setup({ env = {}, persisted = {}, speaking = () => false, listSources, 
     },
   };
 }
+
+test("only live /call replies pass immediately at P3; hang-up restores shared P1", { timeout: 8000 }, async t => {
+  const id = "call-priority", store = durable(id);
+  const { ctx, notices } = commandContext(store, id);
+  const voice = setup({ options: { setCallOutput } });
+  const played = [], feed = [];
+  let release;
+  const result = { stopReason: "stop", answers: { priority: { choice: "p3" } } };
+  ctx.modelRegistry = {
+    getModelOfType: () => ({}),
+    classify: (_, { state }) => state.current_message === "Yes."
+      ? new Promise(resolve => { release = () => resolve(result); }) : result,
+  };
+  const audio = createDurableAgentAudio({
+    env: {}, persistedSettings: { tts: { enabled: true, priority: { threshold: "p1", timeoutMs: 10000 } } },
+    appendFeed: row => feed.push([row.text, row.threshold, row.filtered]),
+    createSpeech: ({ config }) => ({
+      getConfig: () => config, speak: async text => { played.push(text); }, dispose() {},
+    }),
+    which: () => "/bin/true",
+  });
+  t.after(async () => { release?.(); await audio.dispose(); });
+  const say = (text, context = ctx) => audio.observe({ type: "message_end", entry: {
+    id: text, kind: "pi.assistant", model: [{ role: "assistant", content: [{ type: "text", text }] }],
+  } }, context);
+  await voice.commands.call.run("vad", ctx); // No explicit speech overlay.
+  const ended = voice.run(store);
+  await until(() => voice.mics.opened.length, "call open");
+  assert.ok(isCallConversation(id, ctx.conversationId));
+  await say("Yes.");
+  await until(() => played.length && release, "play before the classifier answers");
+  release();
+  await audio.idle();
+  await audio.commands.tts.run("status", ctx);
+  assert.match(notices.at(-1), /priority:p1 .*call replies:all/);
+  await say("Another conversation", { ...ctx, conversationId: "other" });
+  await voice.commands.call.run("hangup", ctx);
+  await ended;
+  await say("After hangup");
+  await voice.commands.stt.run("sink=vsink_agent_call", ctx);
+  const dictating = voice.run(store);
+  await until(() => voice.mics.opened.length === 2, "dictation open");
+  await say("Dictation");
+  await voice.commands.stt.run("off", ctx);
+  await dictating;
+  await audio.idle();
+  assert.deepEqual(played, ["Yes."]);
+  assert.deepEqual(feed, [["Yes.", "p3", false], ["Another conversation", "p1", true],
+    ["After hangup", "p1", true], ["Dictation", "p1", true]]);
+});
 
 const callBridge = (t) => {
   const key = Symbol.for("pi-daemon.call");

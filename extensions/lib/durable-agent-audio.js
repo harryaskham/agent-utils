@@ -51,7 +51,7 @@ import { createSpeechPriority } from "./tts-priority.js";
 import { appendTtsFeed } from "./tts-feed.js";
 import { ttsFeedEnabled } from "./privacy.js";
 import { artifactIdentity } from "./artifact-state.js";
-import { callOutput, callOutputFrom, callSpeechOverrides, describeCallOutput, noteSpeechActivity, setCallOutput } from "./call-audio.js";
+import { callOutput, callOutputFrom, callSpeechOverrides, describeCallOutput, isCallConversation, noteSpeechActivity, setCallOutput } from "./call-audio.js";
 import { sessionLabel, speechStreamName } from "./stream-names.js";
 
 export const DURABLE_AUDIO_SETTINGS_KEY = "settings";
@@ -581,7 +581,7 @@ export function createDurableAgentAudio({
   };
 
   /** A line of `kind`, its prefix and suffix said around it once it is rewritten (tts-rewrite.js). */
-  const speak = (session, kind, text, overrides = {}) => {
+  const speak = (session, kind, text, overrides = {}, conversationId) => {
     const body = String(text ?? "");
     if (disposed || !body.trim()) return;
     const own = kind === "tts" ? session.tts : session.narrate;
@@ -594,7 +594,8 @@ export function createDurableAgentAudio({
         .then((result) => { for (const warning of result?.warnings || []) report(session, `${kind} daemon`, new Error(warning)); })
         .catch((error) => report(session, kind, error)));
     };
-    const decision = session.priority.submit(kind, body, record, play);
+    const callReply = kind === "tts" && isCallConversation(session.sessionId, conversationId);
+    const decision = session.priority.submit(kind, body, record, play, { callReply });
     if (decision) track(decision.catch(error => report(session, "priority", error)));
   };
 
@@ -684,7 +685,7 @@ export function createDurableAgentAudio({
     if (narrateBefore) for (const call of narratedCalls) session.ledger.add(`start:${call.id}`);
     if (stale(message)) { await claim(session, `message:${key}`, ctx); return; }
     if (!await claim(session, `message:${key}`, ctx)) return;
-    if (speakTts) speak(session, "tts", text);
+    if (speakTts) speak(session, "tts", text, {}, ctx.conversationId ?? event.entry?.conversationId);
     if (narrateBefore) {
       // The main model's own words first (reasoning summary, preamble); else a side completion
       // describes the batch; the deterministic sentence only when that is unavailable.
@@ -771,7 +772,7 @@ export function createDurableAgentAudio({
   const lastErrorNote = (session) => session.lastError ? ` · last-error:${session.lastError.kind}: ${session.lastError.message}` : "";
   const scopeNote = (session) => `scope:session${session.durable ? "" : " (in-memory: host has no durable state)"}`;
 
-  const ttsStatus = (session, { check = false } = {}) => {
+  const ttsStatus = (session, { check = false, conversationId } = {}) => {
     const config = session.speech.getConfig();
     let credentials = "";
     try { credentials = speechCredentialStatus(config, session.env, { includeInterrupt: !session.speech.playbackStatus }); } catch {}
@@ -782,6 +783,7 @@ export function createDurableAgentAudio({
       `speed:${optional(config.speed)}`,
       `rewrite:${session.rewriter.describe()}`,
       session.priority.describe(),
+      isCallConversation(session.sessionId, conversationId) ? "call replies:all" : "",
       ...(isAutoStyle(config.style) ? [`style:${session.styleAuto?.describe() ?? "auto"}`] : config.style ? [`style:${config.style}`] : []),
       `pan:${optional(config.pan == null ? null : Number(config.pan).toFixed(2))}`,
       credentials,
@@ -862,7 +864,7 @@ export function createDurableAgentAudio({
         await saveSettings(session, ctx);
         return reply(ctx, speechRoutingStatus(state));
       }
-      if (simple === "status") return reply(ctx, ttsStatus(session, { check: true }));
+      if (simple === "status") return reply(ctx, ttsStatus(session, { check: true, conversationId: ctx.conversationId }));
       if (simple === "styles") return reply(ctx, formatStyleHistory(session.styleAuto?.history() ?? []));
       if (/^preview(?:\s|$)/i.test(raw)) {
         // What the session's rewrite profile makes of a line, without speaking it.
@@ -938,7 +940,7 @@ export function createDurableAgentAudio({
       const output = (shorthand !== undefined || /(?:^|\s)(?:sink|device)=/.test(raw)) && call?.sink !== undefined
         ? `\nThis session is on a call: its speech stays on ${call.sink} until hang-up. /call sink=NAME moves it for the call; this /tts setting applies after.`
         : "";
-      return reply(ctx, ttsStatus(session, { check: true }) + output);
+      return reply(ctx, ttsStatus(session, { check: true, conversationId: ctx.conversationId }) + output);
     } catch (error) {
       return reply(ctx, `/tts: ${String(error?.message || error).replace(/^\/tts:\s*/, "")}`);
     }

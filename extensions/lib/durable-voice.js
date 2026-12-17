@@ -337,10 +337,11 @@ class VoiceCall {
   }
 
   publishOutput(output) {
-    const key = JSON.stringify(output);
+    const callConversationId = this.seen.kind === "call" ? this.conversationId : undefined;
+    const key = JSON.stringify([output, this.seen.kind]);
     if (key === this.outputKey) return;
     this.outputKey = key;
-    this.deps.setCallOutput(this.sessionId, output, "call", this.taskId);
+    this.deps.setCallOutput(this.sessionId, output, "call", this.taskId, callConversationId);
   }
 
   idlePhase() {
@@ -557,7 +558,7 @@ class VoiceCall {
     if (this.timer) this.deps.clearInterval(this.timer);
     this.timer = null;
     // The call's speech output goes with it: speech is as the session's /tts says again.
-    if (this.outputKey !== undefined && this.outputKey !== "null") this.deps.setCallOutput(this.sessionId, null, "call", this.taskId);
+    if (this.outputKey !== undefined) this.deps.setCallOutput(this.sessionId, null, "call", this.taskId);
     this.outputKey = undefined;
     const restore = this.sinkChanges?.then(() => this.sinkLease?.release());
     try {

@@ -446,7 +446,7 @@ enum SwitchboardCommand {
         /// spoken (off, tts-friendly, or one Pi's settings name; default: settings').
         #[arg(long)]
         rewrite: Option<String>,
-        /// Speak through this priority (p0 urgent, p1 news, p2 progress, p3 all). Not a sink.
+        /// Speak through this priority (p0 urgent, p1 outcomes, p2 intermediate results, p3 all). Not a sink.
         #[arg(long)]
         priority: Option<String>,
         /// /narrate: before each tool batch, after it, or both.

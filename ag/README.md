@@ -348,7 +348,7 @@ ag switchboard set -a harbour --narrate-phases both --narrate-speed 2 --reasonin
 | `--voice NAME` | The voice (`none`: the provider's own). | `/tts voice=NAME` |
 | `--speed N`, `--style NAME` | Speed (0.25 to 4) and speaking style: a style's name, `auto` (a classifier picks each line's) or `none`. | `/tts speed=N style=NAME` |
 | `--prefix TEXT`, `--suffix TEXT` | What is said before and after each message (`""` for none). | `/tts prefix='TEXT'` |
-| `--priority p0…p3` | Speak through this tier: P0 urgent/direct requests, P1 also news/questions, P2 also progress, P3 all. `default` follows settings; independent of sink. | `/tts priority=p1` |
+| `--priority p0…p3` | Speak through this tier: P0 urgent/direct requests, P1 also final answers and decisions, P2 also intermediate findings, P3 all including routine checks. `default` follows settings; independent of sink. | `/tts priority=p1` |
 | `--rewrite NAME` | The rewrite profile each `/tts` and `/narrate` line goes through before it is spoken: `off`, `tts-friendly` or one Pi's `agentUtils.tts.rewrite.profiles` names (`default`: settings'). | `/tts rewrite=NAME` |
 | `--choices on\|off` | Whether the agent's questions are spoken. | `/tts choices=on` |
 | `--narrate-phases before\|after\|both` | When narration speaks of a tool batch. | `/narrate phases=both` |
