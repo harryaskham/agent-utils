@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 
 // Copilot Responses, gpt-6.3-astra: 1,398.10 s accepted (including stereo),
 // 1,398.11 s refused even at 319 KB. Match playback time, NOT compressed bytes.
-// Count and encoded bytes are separate local memory guards, tested with short clips.
+// Bound encoded bytes, not clip count: short utterances shouldn't evict a cached prefix.
 // One Opus clip: 1,199.99 s accepted; 1,200 s refused as "too long".
-export const ASTRA_AUDIO_LIMITS = { maxDurationMs: 1_398_100, maxClipMs: 1_199_990, maxClips: 128, maxBytes: 10 * 1024 * 1024 };
+export const ASTRA_AUDIO_LIMITS = { maxDurationMs: 1_398_100, maxClipMs: 1_199_990, maxBytes: 10 * 1024 * 1024 };
 
 // Voice and streaming generate single-stream Ogg. The EOS granule includes Opus
 // pre-skip, not encoder padding. Chained/multiplexed streams need a decoder.
