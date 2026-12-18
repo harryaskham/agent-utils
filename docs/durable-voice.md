@@ -91,8 +91,9 @@ and a separate cue only the agent hears:
   streams. Standalone Pi stops on shutdown. Requires Pulse (`pactl`, `pacat`)
   and ffmpeg with libopus; the TUI uses audio-providers and realtime-agent
   together. The daemon uses voice.mjs.
-* **Delivery.** Each stream has one rolling PCM buffer. `chunk=10s` is a
-  minimum, not a timer. At idle the stream sends as soon as it has enough.
+* **Delivery.** Each stream has one rolling PCM buffer. `chunk=30s` is the
+  default minimum, not a timer. Short turns do not flush a partial buffer.
+  A shorter explicit backlog lowers the default to match. At idle the stream sends as soon as it has enough.
   While busy, `send=steer` (default) sends the entire pending buffer after
   tools or at the final answer; `send=queue` waits for the final answer.
   For example, ten tool rounds within 30s produce no clips with `chunk=30s`
@@ -115,8 +116,8 @@ and a separate cue only the agent hears:
   uses the original PCM. History holds references, not base64. Reads, streams
   and voice share one request budget across the active history, including
   cached turns. Copilot Astra accepts 1,398.1 seconds (23:18.1) in total;
-  each clip must be under 20 minutes. Local safety limits are 128 clips / 10 MiB on Astra and 16 clips / 8 MiB
-  otherwise. Ogg and PCM voice clips are timed directly. Other formats may
+  each clip must be under 20 minutes. There is no default clip-count cap.
+  Encoded files are limited to 10 MiB per request on Astra and 8 MiB otherwise. Ogg and PCM voice clips are timed directly. Other formats may
   need ffmpeg; an unknown duration uses the whole time budget. Older clips
   revert to references in batches, and a clip too long on its own stays a
   reference. If the provider still rejects the combined audio, send a text

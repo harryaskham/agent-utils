@@ -4,7 +4,7 @@ import { parseEnvStyleArgs } from "./env-args.js";
 import { audioPath, audioType } from "./audio-file.js";
 import { pulseServer, validateSinkName } from "./pulse-sinks.js";
 
-export const AUDIO_USAGE = "/audio stream [id=NAME] [source=NAME] [sink=LISTEN] [server=HOST] [chunk=10s backlog=120s send=steer|queue overflow=latest|interrupt|steering notice=on|off] | /audio loop FILE [rate=24000 channels=1 format=s16le] | /audio stream list | /audio stream set ID chunk=30s | /audio stream stop|resume [ID] | /audio off [ID|all]";
+export const AUDIO_USAGE = "/audio stream [id=NAME] [source=NAME] [sink=LISTEN] [server=HOST] [chunk=30s backlog=120s send=steer|queue overflow=latest|interrupt|steering notice=on|off] | /audio loop FILE [rate=24000 channels=1 format=s16le] | /audio stream list | /audio stream set ID chunk=30s | /audio stream stop|resume [ID] | /audio off [ID|all]";
 const MAX_STREAMS = 4;
 
 function durationMs(key, value) {
@@ -68,7 +68,10 @@ export function audioCommand(args, { cwd, agent, env = process.env } = {}) {
   const source = name ? `${name}.monitor` : validateSinkName(values.source);
   const sink = values.sink ? validateSinkName(values.sink) : null;
   if (sink && source === `${sink}.monitor`) throw new Error("Cannot play a monitor back into its own sink");
-  return { action: mode, id, path, raw, format, rate, channels, ...checked({ ms: 10000, backlog: 120000, send: "steer", overflow: "latest", notice: true, ...delivery(values) }), name, source, sink, server: pulseServer(values.server, env), startedAt: Date.now(), owner };
+  const options = delivery(values);
+  // A short explicit backlog used to work without a chunk override.
+  const ms = Math.min(30000, options.backlog ?? 120000);
+  return { action: mode, id, path, raw, format, rate, channels, ...checked({ ms, backlog: 120000, send: "steer", overflow: "latest", notice: true, ...options }), name, source, sink, server: pulseServer(values.server, env), startedAt: Date.now(), owner };
 }
 
 function elapsed(start) {

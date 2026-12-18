@@ -29,7 +29,9 @@ test("manual stream owns a unique monitor, never defaults to the microphone", ()
   assert.match(config.name, /^vsink_agent_stream_wave_maker_[a-f0-9]{8}$/);
   assert.notEqual(audioCommand("stream", quiet).name, config.name);
   assert.equal(config.source, `${config.name}.monitor`);
-  assert.equal(config.ms, 10000);
+  assert.equal(config.ms, 30000);
+  assert.equal(audioCommand("stream backlog=15s", quiet).ms, 15000);
+  assert.equal(audioCommand("stream chunk=10s", quiet).ms, 10000);
   assert.equal(config.sink, null);
   assert.equal(audioCommand("stream source=vsink_music.monitor", quiet).name, null);
   const loop = audioCommand('loop "drum beat.pcm" rate=44100 channels=2 chunk=1.5s sink=music', quiet);
@@ -52,7 +54,7 @@ test("cue and main are independently addressable; stopping loop monitoring keeps
   assert.equal(entries[0].stop, false);
   assert.match(apply("stream resume main"), /monitoring/);
   assert.match(apply("stream set main chunk=40s"), /chunk=40s/);
-  assert.equal(cue.ms, 10000);
+  assert.equal(cue.ms, 30000);
   assert.match(apply("stream stop cue"), /playback only/);
   apply("off cue");
   assert.equal(entries[0].stop, false);
@@ -87,6 +89,17 @@ function backlog(options = {}) {
   });
   return { ...buffer, settings, sent };
 }
+
+test("the default buffer spans short tools, answers and idle boundaries", async () => {
+  const b = backlog(audioCommand("stream", quiet));
+  const ten = Buffer.alloc(10 * 48000 * 4, 1);
+  for (const boundary of ["tools", "answer", "idle"]) {
+    b.push(ten);
+    await b.flush(boundary);
+    assert.equal(b.sent.length, boundary === "idle" ? 1 : 0);
+  }
+  assert.equal(b.sent[0].pcm.length, 3 * ten.length);
+});
 
 test("minimum is a threshold, tools flush everything once and queue waits for the final answer", async () => {
   for (const send of ["steer", "queue"]) {
@@ -202,10 +215,10 @@ test("standalone read keeps Pi's ordinary read and persists snapshots, not paths
   assert.equal(await rewriteLocalTuiAudioPayload(compacted, () => assert.fail()), compacted);
 });
 
-test("count and byte pressure change the mixed read/steering prefix only at 17, 32 and 47", async () => {
+test("mixed read/steering prefixes stay stable unless an explicit count or byte budget steps", async () => {
   const store = new LocalVoiceAudioStore();
   const clip = await store.put(Buffer.from("OggS"), "audio/ogg");
-  for (const limits of [{}, { maxClips: 99, maxBytes: 64 }]) {
+  for (const limits of [{}, { maxClips: 16 }, { maxBytes: 64 }]) {
     const input = [], steps = [];
     let previous = [];
     for (let i = 1; i <= 50; i++) {
@@ -218,7 +231,7 @@ test("count and byte pressure change the mixed read/steering prefix only at 17, 
       previous = next;
       input.push({ role: "assistant", content: [] });
     }
-    assert.deepEqual(steps, [17, 32, 47]);
+    assert.deepEqual(steps, limits.maxClips || limits.maxBytes ? [17, 32, 47] : []);
   }
 });
 

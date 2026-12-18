@@ -489,8 +489,15 @@ test("Astra applies one duration budget to voice, read and text follow-ups", asy
   assert.equal(inline(await run()).length, 2); // both limits at once
   assert.equal(inline(input).length, 0);
   input.length = 0;
-  for (let i = 0; i < 20; i++) { add(1000); input.push(reply); }
-  assert.equal(inline(await run()).length, 20); // 16 was not Astra's limit
+  // Neither the old 16-clip guard nor the interim 128-clip guard should
+  // evict short clips that still fit the time and byte budgets.
+  for (let i = 0; i < 128; i++) { add(1000); input.push(reply); }
+  const prefix = await run();
+  assert.equal(inline(prefix).length, 128);
+  add(1000, true);
+  const extended = await run();
+  assert.deepEqual(extended.slice(0, prefix.length), prefix);
+  assert.equal(inline(extended).length, 129);
 });
 
 test("realtime-agent before_provider_request rewrites local voice markers only on audio-capable models", async () => {

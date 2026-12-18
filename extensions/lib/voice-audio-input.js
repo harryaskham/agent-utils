@@ -32,7 +32,7 @@ const RESPONSES_APIS = new Set(["openai-responses", "azure-openai-responses", "o
 /** Max bytes per clip matching pi-daemon's `MAX_MEDIA_ITEM_BYTES` (2 MiB). */
 export const MAX_VOICE_AUDIO_BYTES = 2 * 1024 * 1024;
 /** Max inline clips / total bytes in one TUI Pi request (matching pi-daemon's audio-input limits). */
-export const DEFAULT_MAX_TUI_AUDIO_CLIPS = 16;
+export const DEFAULT_MAX_TUI_AUDIO_CLIPS = Infinity;
 export const DEFAULT_MAX_TUI_AUDIO_BYTES = 8 * 1024 * 1024;
 
 /** Local marker used only in standalone TUI Pi (no pi-daemon media store). */
