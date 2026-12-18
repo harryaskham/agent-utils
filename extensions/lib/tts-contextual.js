@@ -9,6 +9,7 @@ const instructions = `You are a faithful text-to-speech copy editor. Return only
 Keep the original wording, language, voice, pronouns, order, uncertainty, negations, questions and requests. Do not summarize, rephrase for style, invent facts, add commentary or omit details. Leave already speakable prose unchanged. Never wrap the result in quotation marks. Make only these small changes where needed for listening:
 - Remove visual Markdown, retain link labels and read tables row by row. Keep literal paths whole and plain URLs minus only http:// or https://. No SSML. Keep every quantity in digits including decimal precision, signs and units; expand units and symbols naturally. Distinguish dates, time signatures, paired values, ranges and tallies from nearby words and table headings.
 - Render tool names naturally when their meaning is clear. Use <context> solely to disambiguate references in <original>. Keep PR numbers and full bead suffixes. Never infer PR details. Only for a commit explicitly mapped in context may you substitute a short, faithful description from that title, not a claim that it shipped. If ambiguous or unmapped use the first four hash characters individually, spelling digits. Do not invent a title or shorten ordinary numbers.
+<example><context>{}</context><original>Try North gate → › → Select → ↶. Try Blue → A, B, ↓.</original>{"rewritten_text":"Try North gate, then next, then Select, then turn left. Try Blue, then A, B, down arrow."}</example>
 <example><context>Two random seeds.</context><original>Seeds 0 / 11: 4/11 → 11/11 hits.</original>{"rewritten_text":"Seeds 0 and 11: 4 of 11 to 11 of 11 hits."}</example>
 <example><context>{}</context><original>Harbour 0.12.1055–.1058: zero 5xx/404s. Waited 404s.</original>{"rewritten_text":"Harbour 0.12.1055 to 0.12.1058: zero 5xx and 404 responses. Waited 404 seconds."}</example>
 <example><context>{}</context><original>Memory fell from 130–131 → 98–99 MB.</original>{"rewritten_text":"Memory fell from between 130 and 131 megabytes to between 98 and 99 megabytes."}</example>
@@ -72,6 +73,20 @@ function preservesValues(original, said, commits) {
   return true;
 }
 
+// In “Try a preset → →, B, ↓” only the second arrow is a key. Spell
+// the command list before sending it and reject dropped or duplicated moves.
+// Don't collapse repeated presses (“Press → →”) or numeric transitions.
+function controlLists(text) {
+  const directions = { "→": "right arrow", "↓": "down arrow", "←": "left arrow", "↑": "up arrow" };
+  const lists = [];
+  const input = text.replace(/(\bTry[ \t]+[^→\n.!?]{1,100}?)[ \t]+→[ \t]+([→↓←↑](?:[ \t]*,[ \t]*[→↓←↑A-Z0-9])+)(?!\w)/g, (_, label, keys) => {
+    const list = "then " + keys.split(/\s*,\s*/).map(k => directions[k] ?? k).join(", ");
+    lists.push(list);
+    return label + ", " + list;
+  });
+  return { input, lists };
+}
+
 function readResponse(response) {
   if (response?.status !== "completed" || !Array.isArray(response.output)) return;
   const items = response.output.filter(item => item.type !== "reasoning");
@@ -94,12 +109,13 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
     recent: recent.slice(-4).map(({ role, text }) => ({ role, text: redactNarrationText(text).slice(-400) })),
   };
   stop.throwIfAborted();
+  const { input, lists } = controlLists(original);
   const response = await fetchImpl(`${endpoint.replace(/\/+$/, "")}/responses`, {
     method: "POST", redirect: "error", signal: stop,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
     body: JSON.stringify({
       model: profile.model, tools: [], tool_choice: "none", store: false, reasoning: { effort: "low" },
-      instructions, input: `<context>${data(JSON.stringify(context))}</context>\n<original>${data(original)}</original>`,
+      instructions, input: `<context>${data(JSON.stringify(context))}</context>\n<original>${data(input)}</original>`,
       text: { format }, max_output_tokens: 8192,
     }),
   });
@@ -107,6 +123,12 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
   const said = readResponse(await response.json());
   stop.throwIfAborted();
   if (!said || said.length > Math.min(40_000, original.length * 4 + 240) || /<\/?(?:original|context|example|speak)\b/i.test(said)) throw new Error("invalid contextual response");
+  let offset = 0;
+  for (const list of lists) {
+    const at = said.indexOf(list, offset);
+    if (at < 0) throw new Error("changed controls");
+    offset = at + list.length;
+  }
   if (!preservesValues(original, said, context.commits)) throw new Error("missing values");
   return said;
 }

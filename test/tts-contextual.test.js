@@ -62,6 +62,24 @@ test("priority map: only admitted non-urgent lines get one tool-free structured 
   assert.equal(w.plan({ priority: "p1" }).name, "contextual");
 });
 
+test("the separator before an arrow key is not another keypress", async () => {
+  const original = "Try Starry glass → →, B, ↓ to bring the tile to the centre.";
+  const correct = "Try Starry glass, then right arrow, B, down arrow to bring the tile to the centre.";
+  for (const said of [correct, correct.replace("then ", "then right arrow, "), correct.replace("B, ", "")]) {
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+      assert.ok(JSON.parse(options.body).input.endsWith("<original>" + correct + "</original>"));
+      return reply({ rewritten_text: said });
+    } });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), said === correct ? correct : "fallback " + original);
+  }
+  const plain = "Press → →, B, ↓. Try 3 → 4.";
+  const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+    assert.ok(JSON.parse(options.body).input.endsWith("<original>" + plain + "</original>"));
+    return reply({ rewritten_text: plain });
+  } });
+  assert.equal(await w.rewrite(plain, { priority: "p1" }), plain);
+});
+
 test("abbreviated releases require the correct full endpoint, not just a matching suffix", async () => {
   const input = "Harbour 0.12.1055–.1058";
   const run = said => createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) }).rewrite(input, { priority: "p1" });
