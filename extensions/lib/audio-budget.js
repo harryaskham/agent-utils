@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 // Copilot Responses, gpt-6.3-astra: 1,398.10 s accepted (including stereo),
 // 1,398.11 s refused even at 319 KB. Match playback time, NOT compressed bytes.
 // Count and encoded bytes are separate local memory guards, tested with short clips.
-export const ASTRA_AUDIO_LIMITS = { maxDurationMs: 1_398_100, maxClips: 128, maxBytes: 10 * 1024 * 1024 };
+// One Opus clip: 1,199.99 s accepted; 1,200 s refused as "too long".
+export const ASTRA_AUDIO_LIMITS = { maxDurationMs: 1_398_100, maxClipMs: 1_199_990, maxClips: 128, maxBytes: 10 * 1024 * 1024 };
 
 // Voice and streaming generate single-stream Ogg. The EOS granule includes Opus
 // pre-skip, not encoder padding. Chained/multiplexed streams need a decoder.
@@ -86,7 +87,7 @@ export function audioLoader(readMedia, maxBytes) {
  * windows. A sliding window would break the cache on every voice turn. */
 export async function audioWindow(clips, requests, limits,
   read, durations, recovery) {
-  const { maxClips, maxBytes, maxDurationMs = Infinity } = limits;
+  const { maxClips, maxBytes, maxDurationMs = Infinity, maxClipMs = maxDurationMs } = limits;
   const deadline = Date.now() + 5000;
   const keep = [];
   const times = [];
@@ -101,11 +102,15 @@ export async function audioWindow(clips, requests, limits,
         const buffer = await read(clip.mediaId);
         if (!buffer || buffer.length !== clip.size) continue;
         // Unmeasurable formats can go alone; don't call them zero-duration.
-        time = await audioDurationMs(buffer, deadline - Date.now()) ?? maxDurationMs;
+        time = await audioDurationMs(buffer, deadline - Date.now()) ?? -1;
         if (durations.size >= 4096) durations.delete(durations.keys().next().value);
         durations.set(clip.mediaId, time);
       }
-      if ((time ?? 0) > maxDurationMs) continue;
+      if (time !== undefined && time > Math.min(maxClipMs, maxDurationMs)) {
+        if (recovery && index >= (requests.at(-2) ?? 0)) recovery.tooLong = true;
+        continue;
+      }
+      if (time === -1) time = Number.isFinite(maxDurationMs) ? maxDurationMs : 0;
       keep.push(clip);
       times.push(time ?? 0);
       ms += time ?? 0;
@@ -126,8 +131,10 @@ export async function audioWindow(clips, requests, limits,
 /** A provider with a tighter limit must not wedge subsequent text turns. Only
  * suppress a rejected prefix while its boundary is still in this conversation. */
 export class AudioRecovery {
+  tooLong = false;
 
   start(clips) {
+    this.tooLong = false;
     this.pending = undefined;
     if (!this.floor || clips[this.floor.index]?.mediaId !== this.floor.id) {
       delete this.floor;
@@ -147,7 +154,11 @@ export class AudioRecovery {
   finish(message) {
     const pending = this.pending;
     this.pending = undefined;
-    if (!pending || message.stopReason !== "error" || !/\bThe combined audio input is too large\b/i.test(message.errorMessage ?? "")) return;
+    const tooLong = this.tooLong;
+    this.tooLong = false;
+    if (!pending || message.stopReason !== "error" || !/\bThe (?:combined audio input is too large|audio input is too long)\b/i.test(message.errorMessage ?? "")) {
+      return tooLong ? "Audio exceeds the model's single-clip limit. Only the reference was sent; use a shorter excerpt." : undefined;
+    }
     this.floor = pending;
     return pending.single
       ? "Provider rejected the last audio clip. It stays as a text reference; resend a shorter excerpt or type your request."

@@ -276,7 +276,7 @@ export class LocalVoiceAudioStore {
 export async function rewriteLocalTuiAudioPayload(
   payload,
   readClip,
-  { maxClips = DEFAULT_MAX_TUI_AUDIO_CLIPS, maxBytes = DEFAULT_MAX_TUI_AUDIO_BYTES, maxDurationMs = Infinity } = {},
+  { maxClips = DEFAULT_MAX_TUI_AUDIO_CLIPS, maxBytes = DEFAULT_MAX_TUI_AUDIO_BYTES, maxDurationMs = Infinity, maxClipMs } = {},
   durations = new Map(),
   recovery,
 ) {
@@ -306,7 +306,7 @@ export async function rewriteLocalTuiAudioPayload(
   }
   requests.push(candidates.length);
   const load = audioLoader(readClip, maxBytes);
-  const selected = await audioWindow(candidates, requests, { maxClips, maxBytes, maxDurationMs },
+  const selected = await audioWindow(candidates, requests, { maxClips, maxBytes, maxDurationMs, maxClipMs },
     async (id) => (await load(id))?.bytes, durations, recovery);
   const byItem = new Map();
   const sent = [];

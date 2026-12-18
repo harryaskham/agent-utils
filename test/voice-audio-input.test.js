@@ -3,6 +3,7 @@
 // fallback), audio-capable model detection (gpt-6.3-astra default), display-only transcript notices,
 // and standalone TUI Pi before_provider_request rewriting.
 import test from "node:test";
+import { ASTRA_AUDIO_LIMITS } from "../extensions/lib/audio-budget.js";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -435,8 +436,6 @@ test("buildVoiceTurnContent and formatTranscriptNotice handle all modes cleanly"
   assert.equal(formatTranscriptNotice("   "), "");
 });
 
-import { ASTRA_AUDIO_LIMITS } from "../extensions/lib/audio-budget.js";
-
 // Two Ogg pages with just enough header fields to test duration without ffmpeg.
 function opus(ms, channels = 1) {
   const bytes = Buffer.alloc(75);
@@ -481,8 +480,13 @@ test("Astra applies one duration budget to voice, read and text follow-ups", asy
   input.push(follow);
   assert.deepEqual(await run(), [...stepped, follow]);
   input.push(reply);
-  add(1_398_101);
-  assert.deepEqual(inline(await run()), inline(stepped)); // no room even alone
+  add(1_200_000);
+  assert.deepEqual(inline(await run()), inline(stepped)); // too long even alone
+  input.length = 0;
+  add(1_199_990);
+  input.push(reply);
+  add(198_110);
+  assert.equal(inline(await run()).length, 2); // both limits at once
   assert.equal(inline(input).length, 0);
   input.length = 0;
   for (let i = 0; i < 20; i++) { add(1000); input.push(reply); }
@@ -551,6 +555,11 @@ test("realtime-agent before_provider_request rewrites local voice markers only o
     assert.match(notices[1], /shorter excerpt/);
     input.push(voice);
     assert.equal(await count(), 1);
+    const long = await store.put(opus(1_200_000), "audio/ogg");
+    input.push({ role: "assistant", content: [] }, { role: "user", content: [{ type: "input_text", text: localAudioMarkerText({ ...long, label: "long" }) }] });
+    assert.equal(await count(), 1);
+    hooks.get("message_end")({ message: { role: "assistant", stopReason: "stop" } }, ctx);
+    assert.match(notices[2], /single-clip limit/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
