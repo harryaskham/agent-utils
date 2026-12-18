@@ -1,6 +1,6 @@
 // One conversation-owned task per stream. The session document is the shared control
-// surface. The process only holds the running players' read-only Pulse clock probes.
-import { audioCommand, AUDIO_USAGE, controlStreams, streamStatus } from "./audio-stream-control.js";
+// surface. Raw PCM and player clocks live only for the capture's lifetime.
+import { audioCommand, AUDIO_USAGE, controlStreams, streamReceipt, streamStatus } from "./audio-stream-control.js";
 import { runAudioStream } from "./audio-stream.js";
 import { DAEMON_SESSION_MEDIA_SYMBOL, DAEMON_SESSION_NOTICE_SYMBOL, modelSupportsAudioInput } from "./voice-audio-input.js";
 import { watchedValue } from "./durable-watch.js";
@@ -11,10 +11,30 @@ const STREAM = { definition: {
   initial: () => ({ streams: {}, last: null }), checkpointWhen: () => false,
 } };
 
+const INBOX = { definition: {
+  kind: "pi.inbox", version: 1, scope: "conversation", history: "latest", fork: "initial",
+  initial: () => ({ items: [] }), checkpointWhen: (value) => value.items.length === 0,
+} };
+
 export function durableAudioStream({ executables, audioModels, run = runAudioStream,
   media = () => globalThis[DAEMON_SESSION_MEDIA_SYMBOL], notice = () => globalThis[DAEMON_SESSION_NOTICE_SYMBOL],
 } = {}) {
-  const clocks = new Map();
+  const running = new Map();
+  // These hooks run off the mutation line, before Durable drains the corresponding
+  // inbox. Await the live background task's flush, not the resulting model turn.
+  // Match by owner from this session's document: task ids repeat across sessions.
+  async function boundary(kind, api, context) {
+    if (!running.size) return;
+    const doc = await api.snapshot(STREAM, context);
+    await Promise.all(Object.values(doc.streams).map((entry) => {
+      const live = running.get(entry.config.owner);
+      if (!entry.stop && entry.monitor && live?.cid === api.conversationId) return live.buffer.flush(kind);
+    }));
+  }
+  const hook = { task: "pi.generation", handlers: {
+    afterTools: (_assistant, _results, api, context) => boundary("tools", api, context),
+    onYield: (_answer, api, context) => boundary("answer", api, context),
+  } };
   function check(model) {
     const bridge = media();
     if (!bridge?.put) throw new Error("Native audio requires pi-daemon session media");
@@ -37,12 +57,13 @@ export function durableAudioStream({ executables, audioModels, run = runAudioStr
     const id = String(runtime.taskId), cid = runtime.conversationId;
     const stop = new AbortController();
     const abort = () => stop.abort();
-    const warn = (text) => { void notice()?.emit(sessionId, cid, { type: "notice", texts: [`/audio ${task.input.label}: ${text}`] }).catch(() => {}); };
+    const info = (text) => { void notice()?.emit(sessionId, cid, { type: "notice", texts: [text] }).catch(() => {}); };
+    const warn = (text) => info(`/audio ${task.input.label}: ${text}`);
     const liveMedia = async () => {
       const model = (await runtime.snapshot(AGENT_DOC_READ, cid, context))?.model;
       return check(model && runtime.models.getModel(model.provider, model.modelId));
     };
-    let watch, queued, config, current, reason = "stopped";
+    let watch, config, current, reason = "stopped";
     try {
       runtime.signal.throwIfAborted();
       runtime.signal.addEventListener("abort", abort, { once: true });
@@ -51,8 +72,8 @@ export function durableAudioStream({ executables, audioModels, run = runAudioStr
       watch.start((event) => {
         const next = watchedValue(event)?.streams[id];
         if (!next || next.stop) abort();
-        if (current?.monitor && !next?.monitor) void queued?.abort(context).catch(() => {});
         current = next;
+        if (config && next && !next.stop) running.get(config.owner)?.buffer.changed();
       });
       if (current && !current.stop) {
         config = current.config;
@@ -61,24 +82,30 @@ export function durableAudioStream({ executables, audioModels, run = runAudioStr
         let sent = current.sent;
         if (!stop.signal.aborted) await run(config, {
           executables, warn, signal: stop.signal,
-          ready: (head) => clocks.set(config.owner, head),
-          settings: () => ({ monitor: !!current?.monitor, ms: current?.config.ms ?? config.ms }),
-          async deliver(bytes, signal, label) {
+          ready: (buffer) => running.set(config.owner, { cid, buffer }),
+          settings: () => ({ ...current?.config, monitor: !!current?.monitor }),
+          waitForIdle: () => conversation.waitForIdle(context),
+          async interrupt() {
+            // Conversation.abort withdraws ordinary queued input. Don't sacrifice a
+            // human message or another stream's steer to make room for this one.
+            const inbox = await runtime.snapshot(INBOX, cid, context);
+            if (inbox.items.length) return;
+            if (!stop.signal.aborted && current?.monitor) await conversation.abort(context);
+          },
+          async deliver(bytes, signal, label, mode, valid, receipt) {
             const bridge = await liveMedia();
             if (signal.aborted || !current?.monitor) return;
             const stored = await bridge.put(sessionId, bytes, "audio/ogg");
             const text = bridge.attachmentText({ ...stored, label: `stream-${config.id}-${sent + 1}.ogg` });
-            // Submission.abort only withdraws this task's unplaced steer. It never interrupts
-            // the agent, or touches a human's steering or another stream.
-            await queued?.abort(context);
-            if (signal.aborted || !current?.monitor) return;
-            queued = await conversation.submit({ type: "input", whenBusy: "steer", requestId: `audio-${config.owner}-${++sent}`,
+            if (signal.aborted || !valid()) return;
+            await conversation.submit({ type: "input", whenBusy: mode === "queue" ? "followUp" : "steer", requestId: `audio-${config.owner}-${++sent}`,
               content: [{ type: "text", text: label }, { type: "text", text }],
             }, context);
             await runtime.commit(async (tx) => {
               const doc = await tx.doc(STREAM);
               if (doc.streams[id]) doc.streams[id].sent = sent;
             }, context);
+            if (receipt && current?.config.notice) info(streamReceipt(config.id, sent, receipt));
           },
         });
       }
@@ -87,10 +114,9 @@ export function durableAudioStream({ executables, audioModels, run = runAudioStr
       reason = `stopped: ${String(error.message || error).slice(0, 300)}`;
       warn(reason);
     } finally {
-      if (config) clocks.delete(config.owner);
+      if (config) running.delete(config.owner);
       runtime.signal.removeEventListener("abort", abort);
       await watch?.stop().catch(() => {});
-      await queued?.abort(context).catch(() => {});
     }
     if (!runtime.signal.aborted) await finish(runtime, context, reason);
   }
@@ -111,7 +137,7 @@ export function durableAudioStream({ executables, audioModels, run = runAudioStr
         }
         const result = await harness.commit(async (tx) => {
           const doc = await tx.doc(STREAM);
-          const status = controlStreams(config, Object.values(doc.streams), (entry) => clocks.get(entry.config.owner)?.());
+          const status = controlStreams(config, Object.values(doc.streams), (entry) => running.get(entry.config.owner)?.buffer.head());
           if (status !== null) return status === "Audio off" && doc.last ? `${status} · ${doc.last}` : status;
           const id = await tx.createTask(task, { sessionId, label: config.id }, { ownership: { kind: "conversation" }, conversationId, background: true });
           doc.streams[String(id)] = { config, sent: 0, monitor: true, stop: false };
@@ -121,5 +147,5 @@ export function durableAudioStream({ executables, audioModels, run = runAudioStr
       } catch (error) { ctx.notify(`/audio: ${error.message}`); }
     },
   };
-  return { task, command };
+  return { task, hook, command };
 }

@@ -7,7 +7,8 @@ import { PassThrough } from "node:stream";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { audioCommand, controlStreams } from "../extensions/lib/audio-stream-control.js";
-import { runAudioStream, sliceMusic } from "../extensions/lib/audio-stream.js";
+import { audioBacklog } from "../extensions/lib/audio-backlog.js";
+import { runAudioStream } from "../extensions/lib/audio-stream.js";
 import { loopClock, readLoopBlock, watchLoop } from "../extensions/lib/audio-loop.js";
 import { installAudioRead, convertMusic } from "../extensions/lib/audio-file.js";
 import { localAudioStream } from "../extensions/lib/local-audio-stream.js";
@@ -36,7 +37,7 @@ test("manual stream owns a unique monitor, never defaults to the microphone", ()
   assert.equal(loop.ms, 1500);
   assert.equal(loop.channels, 2);
   for (const args of ["stream off", "off", "loop off"]) assert.equal(audioCommand(args, quiet).action, "off");
-  for (const args of ["stream chunk=0", "stream chunk=61s", "stream source=x.monitor sink=x", "loop", "loop a.wav rate=1000", "loop x source=y", "stream bad=1"]) assert.throws(() => audioCommand(args, quiet));
+  for (const args of ["stream chunk=0", "stream chunk=301s", "stream chunk=2s backlog=1s", "stream send=slow", "stream overflow=skip", "stream source=x.monitor sink=x", "loop", "loop a.wav rate=1000", "loop x source=y", "stream bad=1"]) assert.throws(() => audioCommand(args, quiet));
 });
 
 test("cue and main are independently addressable; stopping loop monitoring keeps playback running", () => {
@@ -76,26 +77,73 @@ test("raw loops read ahead in blocks and pick up in-place edits, wrap and replac
   assert.match(clock.describe(), /loop 1, frame ~12000\/48000 .*latency 81ms/);
 });
 
-test("monitor frame ranges include dropped silence and playback-only gaps", () => {
-  const ranges = [];
-  const push = sliceMusic(1, (_data, range) => ranges.push(range));
-  push(Buffer.alloc(192));
-  push(Buffer.alloc(192, 1));
-  push(Buffer.alloc(192, 3), 1, false);
-  push(Buffer.alloc(384, 4), 2, true);
-  assert.match(ranges[0], /Z \+1ms, frames \[48,96\)/);
-  assert.match(ranges[1], /Z \+2ms, frames \[144,240\)/);
+function backlog(options = {}) {
+  const settings = { ms: 2, backlog: 5, monitor: true, send: "steer", overflow: "latest", ...options };
+  const sent = [];
+  const buffer = audioBacklog({
+    settings: () => settings, signal: new AbortController().signal,
+    waitForIdle: () => false, fail: assert.fail, interrupt: async () => { sent.push("interrupt"); },
+    send: async (pcm, label, mode) => { sent.push({ pcm, label, mode }); },
+  });
+  return { ...buffer, settings, sent };
+}
+
+test("minimum is a threshold, tools flush everything once and queue waits for the final answer", async () => {
+  for (const send of ["steer", "queue"]) {
+    const b = backlog({ send });
+    for (let i = 0; i < 10; i++) {
+      b.push(Buffer.alloc(19, 1));
+      await b.flush("tools");
+    }
+    assert.equal(b.sent.length, 0);
+    b.push(Buffer.alloc(579, 2));
+    await b.flush("tools");
+    assert.equal(b.sent.length, send === "steer" ? 1 : 0);
+    await b.flush("answer");
+    assert.equal(b.sent.length, 1);
+    assert.equal(b.sent[0].mode, send);
+    assert.deepEqual(b.sent[0].pcm, Buffer.concat([Buffer.alloc(190, 1), Buffer.alloc(578, 2)]));
+    assert.match(b.sent[0].label, /Z \+4ms, frames \[0,192\)/);
+    b.push(Buffer.alloc(383, 3));
+    await b.flush("answer");
+    assert.deepEqual(b.sent[1].pcm, Buffer.concat([Buffer.alloc(1, 2), Buffer.alloc(383, 3)]));
+  }
 });
 
-test("the monitor cuts on PCM frames across packets, not on recorder events; skips only digital silence", () => {
-  const clips = [];
-  const push = sliceMusic(1, (pcm) => clips.push(pcm));
-  push(Buffer.alloc(71, 3));
-  push(Buffer.concat([Buffer.alloc(121, 4), Buffer.alloc(192), Buffer.alloc(195, 5)]));
-  assert.deepEqual(clips, [Buffer.concat([Buffer.alloc(71, 3), Buffer.alloc(121, 4)]), Buffer.alloc(192, 5)]);
+test("latest slides, resizing retains the tail, pause and silence never create messages", async () => {
+  const b = backlog();
+  b.push(Buffer.alloc(384));
+  await b.flush("answer");
+  b.push(Buffer.alloc(768, 3));
+  b.settings.monitor = false;
+  b.changed();
+  b.push(Buffer.alloc(192, 2));
+  b.settings.monitor = true;
+  b.push(Buffer.alloc(768, 4));
+  b.push(Buffer.alloc(384, 5));
+  assert.equal(b.pendingMs(), 5);
+  b.settings.backlog = 3;
+  b.changed();
+  await b.flush("tools");
+  assert.equal(b.sent.length, 1);
+  assert.match(b.sent[0].label, /frames \[480,624\).*dropped 144 earlier frames/);
+  assert.deepEqual(b.sent[0].pcm, Buffer.concat([Buffer.alloc(192, 4), Buffer.alloc(384, 5)]));
 });
 
-test("stream keeps the latest pending clip and kills its recorder before releasing only its own sink", async () => {
+test("overflow steering queues full buffers, interrupt first breaks the turn; no second send at the same boundary", async () => {
+  for (const overflow of ["steering", "interrupt"]) {
+    const b = backlog({ overflow, send: "queue" });
+    for (let i = 0; i < 2; i++) {
+      b.push(Buffer.alloc(960, 7));
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await b.flush("answer");
+    const modes = b.sent.map((clip) => clip.mode ?? clip);
+    assert.deepEqual(modes, overflow === "steering" ? ["steer", "steer"] : ["interrupt", "queue", "interrupt", "queue"]);
+  }
+});
+
+test("stream encodes one window at the next boundary and kills the recorder before releasing its sink", async () => {
   const config = audioCommand("stream chunk=1s", quiet);
   const ctrl = new AbortController();
   const ready = Promise.withResolvers(), release = Promise.withResolvers();
@@ -108,14 +156,15 @@ test("stream keeps the latest pending clip and kills its recorder before releasi
       cleanup: async (alloc) => { assert.equal(alloc.owner, config.owner); assert.equal(alloc.moduleId, 7); history.push("cleanup"); return { state: "removed" }; },
     },
     spawnImpl(_cmd, args) { assert.ok(args.includes(`--device=${config.source}`)); return child; },
-    encode: async (pcm) => { await release.promise; return pcm[0]; },
+    waitForIdle: () => release.promise,
+    encode: async (pcm) => pcm.length / 192000,
     deliver: async (byte) => { history.push(byte); if (byte === 3) ctrl.abort(); },
   });
   await ready.promise;
   for (let i = 1; i <= 3; i++) child.stdout.write(Buffer.alloc(192000, i));
   release.resolve();
   await done;
-  assert.deepEqual(history, [1, 3, "kill", "cleanup"]);
+  assert.deepEqual(history, [3, "kill", "cleanup"]);
 });
 
 test("no ownership, no capture; an external source never loads or unloads a module", async () => {
@@ -173,29 +222,31 @@ test("count and byte pressure change the mixed read/steering prefix only at 17, 
   }
 });
 
-test("the TUI steers only while active, respects pending messages and routes pi-client commands to the worker", async () => {
+test("the TUI distinguishes queue and steer and routes pi-client commands to the worker", async () => {
   let running;
   const sent = [];
   const command = localAudioStream({ sendUserMessage(...args) { sent.push(args); } }, undefined,
     () => new LocalVoiceAudioStore(), async (_, opts) => { running = opts; await once(opts.signal, "abort"); });
   const ctx = { ui: { notify() {} }, model };
   await command.handler("stream", ctx);
-  await running.deliver(Buffer.from("ogg"), running.signal);
-  ctx.hasPendingMessages = () => true;
-  await running.deliver(Buffer.from("skip"), running.signal);
+  await running.deliver(Buffer.from("ogg"), running.signal, "capture", "steer", () => true);
+  await running.deliver(Buffer.from("skip"), running.signal, "capture", "queue", () => false);
+  await running.deliver(Buffer.from("ogg"), running.signal, "capture", "queue", () => true);
   await command.stop();
   assert.ok(running.signal.aborted);
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1][1].deliverAs, "followUp");
   assert.equal(sent[0][1].deliverAs, "steer");
   assert.match(sent[0][0][1].text, /voice-audio:/);
   await command.handler("status", { ...ctx, chord: { call: (...args) => sent.push(args) } });
-  assert.equal(sent[1][1].content, "/audio status");
+  assert.equal(sent[2][1].content, "/audio status");
 });
 
-test("durable stream replaces only its own queued steer, rejects duplicates, stops on command", async () => {
+test("durable hooks only flush their conversation, retain overflow steers and stop on command", async () => {
   let doc, input, listener, active, selected = model;
-  const messages = [], submits = [], withdrawn = [];
-  const { task, command } = durableAudioStream({
+  const messages = [], submits = [], withdrawn = [], notices = [];
+  const { task, command, hook } = durableAudioStream({
+    notice: () => ({ emit: async (sid, cid, event) => notices.push({ sid, cid, event }) }),
     media: () => ({ put: async (sid) => ({ uri: `media:${sid}` }), attachmentText: (ref) => ref.uri }),
     run: async (_, opts) => { active(opts); await once(opts.signal, "abort"); },
   });
@@ -216,18 +267,34 @@ test("durable stream replaces only its own queued steer, rejects duplicates, sto
   assert.match(messages.at(-1), /already exists/);
   const started = new Promise((resolve) => { active = resolve; });
   const done = task.definition.phases.live({ input }, runtime, {});
-  const { deliver, signal, settings } = await started;
-  await cmd("stream set music chunk=30s");
-  assert.deepEqual(settings(), { ms: 30000, monitor: true });
-  for (let n = 0; n < 2; n++) await deliver(Buffer.from("OggS"), signal);
+  const { deliver, signal, settings, ready } = await started;
+  const flushed = [];
+  ready({ head: () => "", changed() {}, flush: (boundary) => flushed.push(boundary) });
+  await cmd("stream set music chunk=30s backlog=90s overflow=steering send=queue");
+  assert.equal(settings().ms, 30000);
+  assert.equal(settings().backlog, 90000);
+  assert.equal(settings().overflow, "steering");
+  assert.equal(settings().send, "queue");
+  const api = { conversationId: 2, snapshot: async () => doc };
+  await hook.handlers.afterTools(null, [], { ...api, conversationId: 3 });
+  await hook.handlers.afterTools(null, [], api);
+  await hook.handlers.onYield(null, api);
+  assert.deepEqual(flushed, ["tools", "answer"]);
+  const receipt = { duration: 30340, lost: 500, boundary: "answer" };
+  await deliver(Buffer.from("OggS"), signal, "capture", "queue", () => true, receipt);
+  await cmd("stream set music notice=off");
+  await deliver(Buffer.from("OggS"), signal, "capture", "steer", () => true, receipt);
+  assert.deepEqual(notices, [{ sid: "test", cid: 2, event: { type: "notice", texts: ["audio:music · sent #1 · 30.34s · dropped 0.5s"] } }]);
+  assert.equal(submits[0].content[0].text, "capture");
+  assert.equal(submits[0].whenBusy, "followUp");
   assert.equal(submits[1].whenBusy, "steer");
   assert.notEqual(submits[0].requestId, submits[1].requestId);
   assert.equal(submits[0].content[1].text, "media:test");
-  assert.deepEqual(withdrawn, [submits[0].requestId]);
+  assert.deepEqual(withdrawn, []);
   await cmd("off");
   await done;
   assert.deepEqual(doc.streams, {});
-  assert.equal(withdrawn.length, 2);
+  assert.equal(withdrawn.length, 0);
   selected = { id: "plain" };
   await cmd("stream");
   assert.match(messages.at(-1), /native audio model/);

@@ -52,7 +52,7 @@ and a separate cue only the agent hears:
 /audio loop "renders/latest mix.ogg" id=main sink=vsink_music chunk=30s
 /audio stream id=cue chunk=10s
 /audio stream list
-/audio stream set cue chunk=20s
+/audio stream set cue chunk=20s backlog=90s send=queue overflow=latest
 /audio stream stop main
 /audio stream resume main
 /audio off all
@@ -91,15 +91,34 @@ and a separate cue only the agent hears:
   streams. Standalone Pi stops on shutdown. Requires Pulse (`pactl`, `pacat`)
   and ffmpeg with libopus; the TUI uses audio-providers and realtime-agent
   together. The daemon uses voice.mjs.
-* **Cost and history.** Chunks (1–60s, default 10) are stereo Ogg/Opus
-  steering messages. Digital silence is skipped. Non-silent chunks can start
-  turns **even when idle**. The daemon replaces each stream's unplaced steer
-  with its newest; standalone Pi skips sending while messages are waiting.
-  Neither interrupts a running tool. History holds references, not base64.
-  Reads, streams and voice share a 16-clip / 8 MiB request budget. Older
-  clips revert to references in batches; compaction removes them with their
-  entries. Media remains stored (about 21 MiB/hour per active stream;
-  daemon limit 256 MiB or 4096 items per session).
+* **Delivery.** Each stream has one rolling PCM buffer. `chunk=10s` is a
+  minimum, not a timer. At idle the stream sends as soon as it has enough.
+  While busy, `send=steer` (default) sends the entire pending buffer after
+  tools or at the final answer; `send=queue` waits for the final answer.
+  For example, ten tool rounds within 30s produce no clips with `chunk=30s`
+  until at least 30s has accumulated. If the next boundary is at 36s, you
+  get one 36s clip. Digital silence is skipped. Non-silent audio can start
+  turns **even when idle**. `/audio stream list` shows the buffered duration,
+  elapsed time and count; `notice=off` silences display-only send receipts.
+* **Overflow.** `backlog=120s` caps the buffer. Both durations support 1–300s,
+  with backlog at least chunk. Change these options live with `stream set`.
+  * `overflow=latest` (default) slides the window and reports lost frames.
+  * `overflow=steering` submits each full buffer as a steer even with
+    `send=queue`. These may accumulate in the inbox. Already submitted clips
+    remain there after stopping.
+  * `overflow=interrupt` aborts the active turn at capacity **including
+    running tools**. If other input is already queued the stream submits
+    normally instead of aborting. Neither overflow mode guarantees lossless
+    recording: a stalled encoder, an abort that takes longer than the next
+    buffer, or a worker restart can still lose audio. Use a recorder for archives.
+* **Cost and history.** The agent gets stereo Ogg/Opus (48 kbps); the player
+  uses the original PCM. History holds references, not base64. Reads, streams
+  and voice share a 16-clip / 8 MiB request budget across the active history,
+  including cached turns. Older clips revert to references in batches. A
+  compaction model sees text only; note important listening observations in
+  the conversation before the clips leave the recent-token window. Media
+  remains stored (about 21 MiB/hour per active stream; daemon limit 256 MiB
+  or 4096 items per session).
 
 ## Settings
 

@@ -4,14 +4,39 @@ import { parseEnvStyleArgs } from "./env-args.js";
 import { audioPath, audioType } from "./audio-file.js";
 import { pulseServer, validateSinkName } from "./pulse-sinks.js";
 
-export const AUDIO_USAGE = "/audio stream [id=NAME] [source=NAME] [sink=LISTEN] [server=HOST] [chunk=10s] | /audio loop FILE [rate=24000 channels=1 format=s16le] | /audio stream list | /audio stream set ID chunk=30s | /audio stream stop|resume [ID] | /audio off [ID|all]";
+export const AUDIO_USAGE = "/audio stream [id=NAME] [source=NAME] [sink=LISTEN] [server=HOST] [chunk=10s backlog=120s send=steer|queue overflow=latest|interrupt|steering notice=on|off] | /audio loop FILE [rate=24000 channels=1 format=s16le] | /audio stream list | /audio stream set ID chunk=30s | /audio stream stop|resume [ID] | /audio off [ID|all]";
 const MAX_STREAMS = 4;
 
-function chunkMs(value) {
+function durationMs(key, value) {
   const chunk = /^(\d+(?:\.\d+)?)(ms|s)?$/.exec(value);
   const ms = chunk && Number(chunk[1]) * (chunk[2] === "ms" ? 1 : 1000);
-  if (!Number.isInteger(ms) || ms < 1000 || ms > 60000) throw new Error("chunk must be 1s…60s");
+  if (!Number.isInteger(ms) || ms < 1000 || ms > 300000) throw new Error(`${key} must be 1s…300s`);
   return ms;
+}
+
+const deliveryKeys = ["chunk", "backlog", "send", "overflow", "notice"];
+function delivery(values) {
+  const result = {};
+  if (values.chunk != null) result.ms = durationMs("chunk", values.chunk);
+  if (values.backlog != null) result.backlog = durationMs("backlog", values.backlog);
+  if (values.send != null) {
+    if (!["queue", "steer"].includes(values.send)) throw new Error("send must be steer or queue");
+    result.send = values.send;
+  }
+  if (values.overflow != null) {
+    if (!["latest", "interrupt", "steering"].includes(values.overflow)) throw new Error("overflow must be latest, interrupt or steering");
+    result.overflow = values.overflow;
+  }
+  if (values.notice != null) {
+    if (!["on", "off"].includes(values.notice)) throw new Error("notice must be on or off");
+    result.notice = values.notice === "on";
+  }
+  return result;
+}
+
+function checked(config) {
+  if (config.ms > config.backlog) throw new Error("backlog must be at least chunk");
+  return config;
 }
 
 export function audioCommand(args, { cwd, agent, env = process.env } = {}) {
@@ -26,10 +51,10 @@ export function audioCommand(args, { cwd, agent, env = process.env } = {}) {
     const action = verb === "list" ? "status" : verb === "stop" && mode !== "stream" ? "off" : verb;
     return { action, target, loopsOnly: mode === "loop" };
   }
-  if (mode === "stream" && verb === "set" && keys.length === 1 && keys[0] === "chunk") {
-    return { action: "set", target, ms: chunkMs(values.chunk) };
+  if (mode === "stream" && verb === "set" && keys.length && keys.every((key) => deliveryKeys.includes(key))) {
+    return { action: "set", target, patch: delivery(values) };
   }
-  if (extra || keys.some((key) => !["id", "source", "sink", "server", "chunk", "rate", "channels", "format"].includes(key))) throw new Error(AUDIO_USAGE);
+  if (extra || keys.some((key) => !["id", "source", "sink", "server", ...deliveryKeys, "rate", "channels", "format"].includes(key))) throw new Error(AUDIO_USAGE);
   if (!(mode === "stream" && (!file || file === "start") || mode === "loop" && file && !values.source)) throw new Error(AUDIO_USAGE);
   const path = mode === "loop" ? audioPath(file, cwd) : null;
   const raw = !!path && (audioType(path) === "audio/pcm" || /\.raw$/i.test(path));
@@ -43,11 +68,32 @@ export function audioCommand(args, { cwd, agent, env = process.env } = {}) {
   const source = name ? `${name}.monitor` : validateSinkName(values.source);
   const sink = values.sink ? validateSinkName(values.sink) : null;
   if (sink && source === `${sink}.monitor`) throw new Error("Cannot play a monitor back into its own sink");
-  return { action: mode, id, path, raw, format, rate, channels, ms: chunkMs(values.chunk ?? "10s"), name, source, sink, server: pulseServer(values.server, env), owner };
+  return { action: mode, id, path, raw, format, rate, channels, ...checked({ ms: 10000, backlog: 120000, send: "steer", overflow: "latest", notice: true, ...delivery(values) }), name, source, sink, server: pulseServer(values.server, env), startedAt: Date.now(), owner };
+}
+
+function elapsed(start) {
+  const seconds = Math.floor((Date.now() - start) / 1000);
+  return seconds < 60 ? `${seconds}s` : seconds < 3600 ? `${Math.floor(seconds / 60)}m` : `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`;
 }
 
 export function streamStatus(config, sent = 0, head = "") {
-  return `${config.id} · ${config.action}${config.path ? ` ${config.path}` : ""} · ${config.name ? `route to ${config.name} · ` : ""}source=${config.source}${config.sink ? ` · listen=${config.sink}` : ""} · chunk=${config.ms / 1000}s · ${sent} sent${head ? ` · ${head}` : ""}`;
+  return [
+    `${config.id} · ${config.action}${config.path ? ` ${config.path}` : ""}`,
+    config.name && `route to ${config.name}`, `source=${config.source}`,
+    config.sink && `listen=${config.sink}`, config.server && `server=${config.server}`,
+    `chunk=${config.ms / 1000}s backlog=${config.backlog / 1000}s send=${config.send} overflow=${config.overflow} notice=${config.notice ? "on" : "off"}`,
+    `${sent} sent`, elapsed(config.startedAt), head,
+  ].filter(Boolean).join(" · ");
+}
+
+// Display only: never put acknowledgements into the model's transcript.
+export function streamReceipt(id, count, { duration, lost, boundary }) {
+  const seconds = (ms) => `${Number((ms / 1000).toFixed(2))}s`;
+  return [
+    `audio:${id}`, `sent #${count}`, seconds(duration),
+    boundary === "steering" ? "overflow steer" : boundary === "interrupt" ? "overflow" : "",
+    lost && `dropped ${seconds(lost)}`,
+  ].filter(Boolean).join(" · ");
 }
 
 // A stream stop detaches monitoring from a player; off ends the whole task. Never
@@ -64,8 +110,9 @@ export function controlStreams(command, entries, head = () => "") {
   const list = () => selected.map((e) => `${streamStatus(e.config, e.sent, head(e))} · ${e.stop ? "stopping" : e.monitor ? "monitoring" : "playback only"}`).join("\n");
   if (action === "status") return list();
   if (!target && selected.length > 1) return `Specify a stream id or all:\n${list()}`;
+  if (action === "set") for (const entry of selected) checked({ ...entry.config, ...command.patch });
   for (const entry of selected) {
-    if (action === "set") entry.config.ms = command.ms;
+    if (action === "set") Object.assign(entry.config, command.patch);
     else if (action === "resume") entry.monitor = true;
     else if (action === "stop" && (entry.config.path || entry.config.sink)) entry.monitor = false;
     else entry.stop = true;

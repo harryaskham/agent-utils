@@ -58,7 +58,7 @@ const task = createVoiceTask({
 });
 
 // The call task, and the agent's end_call.
-export const extension = { name: "agent-utils-voice", tasks: [task, stream.task], tools: createVoiceTools({ task }) };
+export const extension = { name: "agent-utils-voice", tasks: [task, stream.task], hooks: [stream.hook], tools: createVoiceTools({ task }) };
 
 // /call, /stt and /ptt.
 export const commands = { ...createVoiceCommands({ task }), audio: stream.command };
