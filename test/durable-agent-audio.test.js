@@ -170,6 +170,37 @@ test("A2A receipt doesn't stop speech; its answer queues only behind this sessio
   assert.match(controllers.get("a").playbackStatus(), /replaced:1 stopped:1/);
 });
 
+test("durable adaptive routes use admitted priority, bounded conversation context, and immediate live call speech", async t => {
+  const { setCallOutput } = await import("../extensions/lib/call-audio.js");
+  const h = fakeHost({
+    persistedSettings: { tts: { enabled: true, priority: { threshold: "p1" }, rewrite: {
+      profile: "adaptive", profiles: {
+        adaptive: { routes: { p0: "tts-friendly", call: "tts-friendly", "*": "contextual" } },
+        contextual: { model: "test" },
+      },
+    } } },
+    modelRegistry: {
+      findOfType: () => ({}),
+      classify: (_, { state }) => ({ stopReason: "stop", answers: { priority: { choice: state.current_message } } }),
+    },
+  });
+  const id = "adaptive-call";
+  const say = line => h.emit(id, assistantEnd([text(line)]));
+  await h.emit(id, { type: "message_end", message: { role: "user", content: "Any news?" } });
+  await say("p3");
+  await say("p1");
+  await say("p0");
+  const owner = {};
+  setCallOutput(id, { tts: true }, "call", owner, id + "-c1");
+  t.after(() => setCallOutput(id, undefined, "call", owner));
+  await say("p3");
+  assert.deepEqual(h.spoken.map(x => x.text), ["p1", "p0", "p3"]);
+  const plans = h.spoken.map(x => x.overrides.rewriteInfo);
+  assert.deepEqual(plans.map(x => x.name), ["contextual", "tts-friendly", "tts-friendly"]);
+  assert.deepEqual(plans[0].recent.map(x => x.text), ["Any news?", "p3"]);
+  assert.ok(plans[2].urgent);
+});
+
 test("priority: durable per-session gate runs before speech, retains filtered feed rows and leaves sinks alone", async () => {
   const store = durableStore(), env = baseEnv(), states = [];
   const make = () => fakeHost({

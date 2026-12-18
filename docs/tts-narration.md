@@ -69,7 +69,7 @@ executed. `PI_TTS_PREFIX` and `PI_TTS_SUFFIX` override durable values. Editor-on
 owned by `/read` and are rejected by `/tts`.
 
 The local Pulse client/stream is named `/tts`. There are two separate decisions:
-- **Within one session**, `/tts interrupt=false` lets each local line finish before the next starts (including rewrite, synthesis and playback). This covers both `/tts` and `/narrate`. `interrupt=true` replaces pending and playing speech on the next line. The session setting overrides `PI_TTS_INTERRUPT`, then `agentUtils.tts.interrupt`, then for local playback `TTS_SELF_INTERRUPT` (default true). A remote playback daemon queues by default and retains its own ordering. Off, mute and shutdown still cancel the corresponding work; older remote daemons may not support cancellation.
+- **Within one session**, `/tts interrupt=false` lets each local line finish before the next plays. Contextual rewrites can prepare concurrently; synthesis and local playback remain serial. This covers both `/tts` and `/narrate`. `interrupt=true` replaces pending and playing speech on the next line. The session setting overrides `PI_TTS_INTERRUPT`, then `agentUtils.tts.interrupt`, then for local playback `TTS_SELF_INTERRUPT` (default true). A remote playback daemon queues by default and retains its own ordering. Off, mute and shutdown still cancel the corresponding work; older remote daemons may not support cancellation.
 - **Across sessions**, the optional TUI machine queue schedules local audio if loaded. The pi-daemon audio extension normally plays directly through the backend (such as `pacat`); it is not itself a TTS playback daemon. Neither path blocks agent turns.
 
 `/tts status` shows the path (`direct`, `machine-queue`, or `daemon`), replacement policy, pending count, and session-local outcome counts. `last:tts/playback/failed` distinguishes a player failure from `replaced`, `stopped` or `muted`. For PCM, compare `audio` (synthesized duration) with `elapsed` (time awaiting playback, including any machine queue wait). `lastPlayerError` retains the most recent direct child exit failure, with `afterWrite` from the parent’s final pipe write to child exit when available. A drain timeout means the completion acknowledgement didn’t arrive in time; even the full line might have played. A successful return does not guarantee audible output. These counters retain no text and reset when the controller is recreated.
@@ -278,7 +278,7 @@ or speech candidates, capped at 400 characters each. This context stays in
 memory, not the feed or session settings. Tool results and attachments are not
 included. Spoken choice prompts retain their independent Questions switch.
 
-At P3 the classifier runs alongside playback. Stricter thresholds check first:
+At P3 the classifier runs alongside playback unless a rewrite profile needs the tier. Stricter thresholds check first:
 a filtered line never starts a rewrite, style lookup or synthesis. If the
 classifier is missing, times out or returns an invalid choice, the line passes
 as unclassified. Both the CLI and the TTS tab show the original line and
@@ -288,8 +288,7 @@ and `filtered`. Existing feed privacy controls still apply.
 
 ### Rewriting lines before they are spoken: rewrite profiles
 
-A rewrite profile is a shell pipe that each line goes through before it is
-spoken. Agents write URLs, commit hashes, IDs, units and timestamps,
+A rewrite profile selects a pipe, a contextual model or a priority map for each admitted line. Agents write URLs, commit hashes, IDs, units and timestamps,
 which a voice reads out character by character or gets wrong. A profile can
 turn them into words (tools' `speech`), have a model summarise the line, or
 say it some other way. Profiles are named in settings, and each session picks
@@ -300,8 +299,17 @@ one:
   "agentUtils": {
     "tts": {
       "rewrite": {
-        "profile": "tts-friendly",
+        "profile": "adaptive",
         "profiles": {
+          "adaptive": {
+            "routes": { "p0": "tts-friendly", "call": "tts-friendly", "*": "tts-friendly-contextual" },
+            "command": "speech"
+          },
+          "tts-friendly-contextual": {
+            "model": "gpt-6.1-terra",
+            "timeoutMs": 20000,
+            "command": "speech"
+          },
           "summary": {
             "command": "pi -p --no-session -nt -ne -np -ns -nc --model github-copilot/claude-haiku-5.5:off --system-prompt 'Turn this coding agent message into one or two short spoken sentences.' 'Message:' | speech",
             "timeoutMs": 15000,
@@ -319,12 +327,44 @@ one:
 |---|---|---|
 | `off` | built in | the line as written |
 | `tts-friendly` | built in: tools' `speech` | merged github.com/a/b/pull/1 as five E E F |
+| `adaptive` | priority map in settings | P0 and live call replies use rules; otherwise contextual |
+| `tts-friendly-contextual` | model in settings | uses the matching local commit title when available |
 | `summary`, `poetry`, `prefix`, … | `profiles` in settings | whatever the pipe prints |
 
 With `speech` 0.4, paths and slash-separated lists keep all their parts.
 Plain URLs lose only the HTTP(S) scheme, so the voice provider gets the query
 and fragment too. Use Markdown links to speak just the label. Commits are
 spelled out to four characters, including leading zeroes.
+
+**Priority maps.** A `routes` object selects a named profile by the classified
+tier (`p0`…`p3`), not the threshold or sink. Live call replies use the optional
+`call` key immediately, without waiting for classification. The required `*`
+handles everything else, including unclassified lines and `/tts preview`.
+Targets must be direct profiles, not other maps. Invalid maps use their
+`command` (also the compatibility path for older clients). With the example
+above, select `/tts rewrite tts-friendly` for rules only, or `/tts rewrite haiku`
+for a configured poem on every line. Neither goes through the map.
+`/tts rewrite default` restores automatic selection.
+
+**Contextual rewrites.** A `model` profile sends one non-streaming request to
+`OPENAI_BASE_URL/responses` using the session's `OPENAI_API_KEY`. It requests
+only `{"rewritten_text":"…"}` under a strict schema, with tools disabled and
+`store: false`. No agent turn, browsing, PR queries or history fetch. The
+stable instructions include examples for reading tallies versus paired values.
+The input separates the original line from up to four recent text snippets
+(the same bounded context as priority), without tool results or attachments.
+
+For a possible hash, a local read of the last 64 commits at HEAD is cached
+per session and working directory for three minutes. Only matching subjects
+go to the model. Git must recognise a unique prefix of at least five characters.
+For example, `I reverted commit abcde` can become “I reverted the commit that
+adds the new tab button.” Unmatched hashes use the short spelling instead.
+Model output is spoken directly, **not** passed through another rewrite. On
+an unavailable endpoint, timeout (default 20 seconds), malformed response or
+missing numeric values, the original goes through the profile's fallback
+`command` (default `speech`, with the normal pipe timeout). Check `/tts status`
+for the last route and any fallback. No prompt or model response is added to
+the original-text feed.
 
 - **Choosing:** `/tts rewrite` lists the profiles and marks the current one.
   `/tts rewrite NAME` sets this session's profile and leaves `/tts` on or off
@@ -347,8 +387,9 @@ spelled out to four characters, including leading zeroes.
   the line's style is chosen (`style=auto`, `ssml --tag`), so styles are chosen
   for the words that are said. It applies to `/tts` and `/narrate` in TUI Pi and
   in pi-daemon. `prefix` and `suffix` are added after it, so a summary never
-  rewrites them. Lines go on in the order they came, even when a slow profile
-  holds one up. The session’s interrupt policy still applies.
+  rewrites them. Ordinary lines keep their order. P0 and live call rules can
+  pass an unfinished model edit, not interrupt a playing line in queue mode.
+  The session’s interrupt policy still applies.
 - **Failures:** if the command is not on PATH, fails, prints nothing or takes
   longer than its timeout, the line is spoken as it came. A missing command
   gives no warning, since it is expected until it is installed. Any other

@@ -153,7 +153,7 @@ pub struct TtsSpeech {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub choices: Option<bool>,
     /// The rewrite profile each line goes through before it is spoken (a
-    /// shell pipe named in Pi's `agentUtils.tts.rewrite.profiles`: `off`,
+    /// pipe, model or priority map named in Pi's `agentUtils.tts.rewrite.profiles`: `off`,
     /// `tts-friendly`, `summary`, …); `default` returns to settings'.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rewrite: Option<String>,
@@ -457,7 +457,10 @@ fn rewrite_profiles(rewrite: Option<&Value>) -> Vec<RewriteProfile> {
         .and_then(Value::as_object);
     for (name, spec) in given.into_iter().flatten().take(32) {
         if !rewrite_named(name)
-            || !(spec.is_string() || spec.get("command").is_some_and(Value::is_string))
+            || !(spec.is_string()
+                || spec.get("command").is_some_and(Value::is_string)
+                || spec.get("model").is_some_and(Value::is_string)
+                || spec.get("routes").is_some_and(Value::is_object))
         {
             continue;
         }
@@ -3013,7 +3016,9 @@ mod tests {
                 "tts-friendly": {"command": "speech --skip numbers", "description": "speech, numbers kept"},
                 "bad name": "x",
                 "default": "x",
-                "broken": {"timeoutMs": 3}
+                "broken": {"timeoutMs": 3},
+                "adaptive": {"routes": {"p0": "tts-friendly", "*": "tts-friendly-contextual"}},
+                "tts-friendly-contextual": {"model": "gpt-6.1-terra"}
             }
         }}}}));
         let names: Vec<&str> = defaults
@@ -3022,13 +3027,23 @@ mod tests {
             .map(|p| p.name.as_str())
             .collect();
         // agent-utils' own first, then settings' by name.
-        assert_eq!(names, ["off", "tts-friendly", "prefix", "summary"]);
+        assert_eq!(
+            names,
+            [
+                "off",
+                "tts-friendly",
+                "adaptive",
+                "prefix",
+                "summary",
+                "tts-friendly-contextual"
+            ]
+        );
         assert_eq!(
             defaults.rewrite_profiles[1].description,
             "speech, numbers kept"
         );
         assert_eq!(
-            defaults.rewrite_profiles[3].description,
+            defaults.rewrite_profiles[4].description,
             "a model's summary"
         );
         assert_eq!(defaults.speech.tts.rewrite.as_deref(), Some("tts-friendly"));

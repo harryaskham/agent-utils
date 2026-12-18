@@ -32,7 +32,7 @@ export function priorityQuestion(examples) {
   };
 }
 
-export function createSpeechPriority({ settings, initial, getRegistry }) {
+export function createSpeechPriority({ settings, initial, getRegistry, keepContext = false }) {
   const model = settings?.model ?? "github-copilot/microsoft-decision-1";
   const timeout = Number(settings?.timeoutMs);
   const timeoutMs = Number.isFinite(timeout) ? Math.min(10000, Math.max(100, timeout)) : 1500;
@@ -46,10 +46,10 @@ export function createSpeechPriority({ settings, initial, getRegistry }) {
   let recent = [], last, tail, conversationId;
 
   function remember(role, text) {
-    if (enabled() && text?.trim()) recent = [...recent.slice(-3), { role, text: text.trim().slice(-400) }];
+    if ((enabled() || keepContext) && text?.trim()) recent = [...recent.slice(-3), { role, text: text.trim().slice(-400) }];
   }
   function observeUser(message) {
-    if (!enabled() || message?.role !== "user") return;
+    if ((!enabled() && !keepContext) || message?.role !== "user") return;
     const parts = message.content;
     const text = Array.isArray(parts) ? parts.filter(p => p?.type === "text").map(p => p.text).join(" ") : parts;
     if (typeof text === "string") remember("user", text);
@@ -70,14 +70,15 @@ export function createSpeechPriority({ settings, initial, getRegistry }) {
     finally { clearTimeout(timer); }
   }
 
-  // Start decisions concurrently; publish the original lines in request order. Only
-  // wait to start playback when this or an earlier line could actually be filtered.
-  function submit(kind, text, record, play, { callReply = false } = {}) {
-    if (!enabled() && !tail) { record({}); play(); return; }
+  // Start decisions concurrently; publish the original lines in request order.
+  // Wait only for admission or when a rewrite map needs the tier.
+  function submit(kind, text, record, play, { callReply = false, matchPriority = false } = {}) {
+    const context = { recent, callReply };
+    if (!enabled() && !tail) { remember("assistant", text); record({}); play(context); return; }
     // Never delay a conversational reply behind a background classification.
     // Still label it for the feed, without changing the session's saved cutoff.
     const limit = callReply ? "p3" : threshold();
-    const immediate = callReply || (limit === "p3" && ![...pending].some(p => p.waiting));
+    const immediate = callReply || (!matchPriority && limit === "p3" && ![...pending].some(p => p.waiting));
     const job = { kind, controller: new AbortController(), waiting: !immediate };
     pending.add(job);
     const state = { recent, current_message: text.length <= 4000 ? text : `${text.slice(0, 2000)}…${text.slice(-2000)}` };
@@ -88,7 +89,7 @@ export function createSpeechPriority({ settings, initial, getRegistry }) {
       const filtered = levels.indexOf(priority) > levels.indexOf(limit);
       last = priority ? `${priority} ${filtered ? "filtered" : "passed"}` : "unclassified, passed";
       record({ priority: priority ?? "unknown", threshold: limit, filtered });
-      if (!immediate && !filtered) play();
+      if (!immediate && !filtered) play({ ...context, priority });
     }).finally(() => {
       pending.delete(job);
       if (tail === ordered) tail = undefined;
@@ -96,7 +97,7 @@ export function createSpeechPriority({ settings, initial, getRegistry }) {
     // A callback failure is reported by the caller, not inherited by the next job.
     const ordered = done.catch(() => {});
     tail = ordered;
-    if (immediate) play();
+    if (immediate) play(context);
     return done;
   }
   function cancel(kind) {
@@ -110,6 +111,7 @@ export function createSpeechPriority({ settings, initial, getRegistry }) {
   }
   return {
     submit, cancel, describe, observeUser,
+    context: () => ({ recent }),
     conversation(id) {
       if (conversationId !== id) recent = [];
       conversationId = id;
