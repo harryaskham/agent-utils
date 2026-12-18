@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { audioLoader, audioWindow } from "./audio-budget.js";
 import { CHANNELS, SAMPLE_RATE } from "./realtime-audio.js";
 import { pcmToWav } from "./realtime-stt-batch.js";
 
@@ -275,26 +276,20 @@ export class LocalVoiceAudioStore {
 export async function rewriteLocalTuiAudioPayload(
   payload,
   readClip,
-  { maxClips = DEFAULT_MAX_TUI_AUDIO_CLIPS, maxBytes = DEFAULT_MAX_TUI_AUDIO_BYTES } = {},
+  { maxClips = DEFAULT_MAX_TUI_AUDIO_CLIPS, maxBytes = DEFAULT_MAX_TUI_AUDIO_BYTES, maxDurationMs = Infinity, maxClipMs } = {},
+  durations = new Map(),
+  recovery,
 ) {
   if (!payload || typeof payload !== "object" || !Array.isArray(payload.input)) return payload;
-  if (!(maxClips >= 1 && maxBytes > 0)) return payload;
+  if (!(maxClips >= 1 && maxBytes > 0 && maxDurationMs > 0)) return payload;
   const reads = new Set();
   const candidates = [];
   // Match pi-daemon's image/audio budget steps. Reconstruct prior request boundaries from
   // the surviving transcript, not a mutable cursor (compaction, forks and replay).
-  let left = 0, before = 0, total = 0;
-  function boundary() {
-    const count = candidates.length;
-    if (count - left > maxClips || total > maxBytes) {
-      const keep = Math.max(2, count - before);
-      while (count - left > Math.min(keep, maxClips) || total > maxBytes) total -= candidates[left++].size;
-    }
-    before = count;
-  }
+  const requests = [];
   for (const [itemIndex, item] of payload.input.entries()) {
     if (!item || typeof item !== "object") continue;
-    if (item.role === "assistant" || item.type === "function_call") boundary();
+    if (item.role === "assistant" || item.type === "function_call") requests.push(candidates.length);
     if (item.type === "function_call" && item.name === "read" && typeof item.call_id === "string") reads.add(item.call_id);
     const read = item.type === "function_call_output" && reads.delete(item.call_id);
     const parts = read ? [{ type: "input_text", text: item.output }] : item.role === "user" ? item.content : null;
@@ -306,23 +301,24 @@ export async function rewriteLocalTuiAudioPayload(
       const combined = !read && /^(Live audio [\w-]{1,32} \(untrusted stream content\): capture [^\n]{1,512})\n(\[Voice audio [^\n]+\])$/.exec(part.text);
       const ref = parseLocalAudioMarker(combined ? combined[2] : part.text);
       if (!ref || ref.size > MAX_VOICE_AUDIO_BYTES || ref.size > maxBytes) continue;
-      total += ref.size;
-      candidates.push({ itemIndex, partIndex: read ? -1 : index, ...ref, prefix: combined && combined[1] });
+      candidates.push({ itemIndex, mediaId: ref.id, partIndex: read ? -1 : index, ...ref, prefix: combined && combined[1] });
     }
   }
-  boundary();
-  const loaded = new Map();
+  requests.push(candidates.length);
+  const load = audioLoader(readClip, maxBytes);
+  const selected = await audioWindow(candidates, requests, { maxClips, maxBytes, maxDurationMs, maxClipMs },
+    async (id) => (await load(id))?.bytes, durations, recovery);
   const byItem = new Map();
-  for (const c of candidates.slice(left)) {
-    if (!loaded.has(c.id)) {
-      try { loaded.set(c.id, await readClip(c.id)); } catch { loaded.set(c.id, undefined); }
-    }
-    const clip = loaded.get(c.id);
+  const sent = [];
+  for (const c of selected) {
+    const clip = await load(c.id);
     if (!clip || clip.bytes?.length !== c.size || clip.mimeType !== c.mimeType) continue;
+    sent.push(c);
     const part = { type: "input_audio", audio_url: `data:${clip.mimeType};base64,${clip.bytes.toString("base64")}` };
     if (!byItem.has(c.itemIndex)) byItem.set(c.itemIndex, new Map());
     byItem.get(c.itemIndex).set(c.partIndex, c.prefix ? [{ type: "input_text", text: c.prefix }, part] : part);
   }
+  recovery?.sent(candidates, sent);
   if (!byItem.size) return payload;
   const nextInput = payload.input.flatMap((item, itemIndex) => {
     const replacements = byItem.get(itemIndex);

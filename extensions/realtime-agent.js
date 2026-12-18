@@ -101,6 +101,7 @@ import {
   resolveVoiceInsertMode,
   rewriteLocalTuiAudioPayload,
 } from "./lib/voice-audio-input.js";
+import { ASTRA_AUDIO_LIMITS, AudioRecovery } from "./lib/audio-budget.js";
 import { defaultListSources, sourcesText } from "./lib/durable-voice.js";
 import { agentSettingsPath, readAgentSettings } from "./pi-graphics/agent-io.js";
 import { sessionLabel, speechStreamName } from "./lib/stream-names.js";
@@ -2993,6 +2994,8 @@ export default function realtimeAgentExtension(pi) {
   const localInsertSetting = () => (localVoice.overlay?.insert ? localVoice.overlay.insert : localVoice.insert) || defaultLocalInsert;
   const localTranscriptNotice = () => localVoice.overlay?.transcriptNotice ?? localVoice.transcriptNotice ?? defaultLocalTranscriptNotice;
   const localMic = () => effectiveLocalMic(localVoice.mic, localVoice.overlay?.mic);
+  const audioDurations = new Map();
+  let audioRecovery = new AudioRecovery();
   let localAudioStore = null;
   let localAudioStoreDir = null;
   let localVoiceTurnSeq = 0;
@@ -3003,6 +3006,7 @@ export default function realtimeAgentExtension(pi) {
       if (typeof sessionDir === "string" && sessionDir.trim() !== "") dir = join(sessionDir, "voice-audio");
     } catch {}
     if (!localAudioStore || localAudioStoreDir !== dir) {
+      audioRecovery = new AudioRecovery();
       localAudioStore = new LocalVoiceAudioStore(dir);
       localAudioStoreDir = dir;
     }
@@ -3134,7 +3138,8 @@ export default function realtimeAgentExtension(pi) {
   pi.on("before_provider_request", async (event, ctx) => {
     if (!modelSupportsAudioInput(ctx?.model, localAudioModels)) return undefined;
     const store = getLocalAudioStore(ctx);
-    const replaced = await rewriteLocalTuiAudioPayload(event.payload, (id) => store.read(id));
+    const replaced = await rewriteLocalTuiAudioPayload(event.payload, (id) => store.read(id),
+      ctx.model.id?.toLowerCase() === "gpt-6.3-astra" ? ASTRA_AUDIO_LIMITS : undefined, audioDurations, audioRecovery);
     if (audioReadInstalled && Array.isArray(replaced?.tools) && replaced.tools.some((t) => t.name === "read" && t.type === "function")) {
       return { ...replaced, tools: replaced.tools.map((t) => t.name === "read" && t.type === "function"
         ? { ...t, description: t.description + " Also reads audio files (WAV, MP3, Ogg/Opus, FLAC, M4A, WebA, .pcm s16le mono 24 kHz) as native audio." }
@@ -3143,7 +3148,14 @@ export default function realtimeAgentExtension(pi) {
     return replaced === event.payload ? undefined : replaced;
   });
 
+  pi.on("message_end", ({ message }, ctx) => {
+    if (message?.role !== "assistant") return;
+    const notice = audioRecovery.finish(message);
+    if (notice) ctx.ui?.notify?.(notice, "warning");
+  });
+
   pi.on("session_start", (_event, ctx) => {
+    audioRecovery = new AudioRecovery();
     session.lastCtx = ctx;
     const readReady = installAudioRead(pi, ctx, localAudioModels, getLocalAudioStore)
       .then((installed) => { if (installed) audioReadInstalled = true; })
