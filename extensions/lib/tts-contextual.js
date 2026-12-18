@@ -10,6 +10,8 @@ Keep the original wording, language, voice, pronouns, order, uncertainty, negati
 - Remove visual Markdown, retain link labels and read tables row by row. Keep literal paths whole and plain URLs minus only http:// or https://. No SSML. Keep every quantity in digits including decimal precision, signs and units; expand units and symbols naturally. Distinguish dates, time signatures, paired values, ranges and tallies from nearby words and table headings.
 - Render tool names naturally when their meaning is clear. Use <context> solely to disambiguate references in <original>. Keep PR numbers and full bead suffixes. Never infer PR details. Only for a commit explicitly mapped in context may you substitute a short, faithful description from that title, not a claim that it shipped. If ambiguous or unmapped use the first four hash characters individually, spelling digits. Do not invent a title or shorten ordinary numbers.
 <example><context>Two random seeds.</context><original>Seeds 0 / 11: 4/11 → 11/11 hits.</original>{"rewritten_text":"Seeds 0 and 11: 4 of 11 to 11 of 11 hits."}</example>
+<example><context>{}</context><original>Harbour 0.12.1055–.1058: zero 5xx/404s. Waited 404s.</original>{"rewritten_text":"Harbour 0.12.1055 to 0.12.1058: zero 5xx and 404 responses. Waited 404 seconds."}</example>
+<example><context>{}</context><original>Memory fell from 130–131 → 98–99 MB.</original>{"rewritten_text":"Memory fell from between 130 and 131 megabytes to between 98 and 99 megabytes."}</example>
 <example><context>Musical metre.</context><original>6/8 at 120 BPM, 8/6 WPM.</original>{"rewritten_text":"6 8 time at 120 beats per minute, 8 and 6 words per minute."}</example>
 <example><context>{"commits":{"abcde":"Add new tab button"}}</context><original>I reverted abcde, not PR #27.</original>{"rewritten_text":"I reverted the commit that adds the new tab button, not pull request 27."}</example>
 <example><context>{}</context><original>Check bd-abc123 with ctx_get at commit 5eef724.</original>{"rewritten_text":"Check bead abc123 with context get at commit five E E F."}</example>`;
@@ -56,10 +58,13 @@ const data = value => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").rep
 function preservesValues(original, said, commits) {
   const source = original.replace(/\[([^\]]+)\]\([^\s)]+\)/g, "$1").replace(/^\s*\d+[.)]\s+/gm, "")
     .replace(/\b[a-f0-9]{5,40}\b/gi, id => Object.hasOwn(commits, id) || (id.length >= 7 && /[a-f]/i.test(id)) ? "" : id);
+  // Compare both endpoints of a shortened release range in full. Otherwise a
+  // correct expansion fails validation (1058 vs 0.12.1058), while ".1058" passes.
+  const expanded = source.replace(/(?<![\w./])([vV]?\d+\.\d+)\.(\d+)–\.(\d+)\b(?!\/)/g, "$1.$2 to $1.$3");
   const numbers = text => text.replace(/(?<=\d),(?=\d{3}\b)/g, "").match(/\d+(?:\.\d+)*/g) ?? [];
   const spoken = new Map();
   for (const n of numbers(said)) spoken.set(n, (spoken.get(n) ?? 0) + 1);
-  for (const n of numbers(source)) {
+  for (const n of numbers(expanded)) {
     if (!spoken.get(n)) return false;
     spoken.set(n, spoken.get(n) - 1);
   }
