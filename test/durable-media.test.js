@@ -185,6 +185,8 @@ test("audio_share wraps raw PCM as WAV for clients and the archive", async () =>
   const receipts = result.details.sharedAudio;
   assert.equal(receipts.count, 1);
   assert.deepEqual(readFileSync(receipts.stored[0].path), wav);
+  assert.equal(item[Symbol.for("pi-daemon.archivedAudio")], receipts.stored[0].sha256);
+  assert.equal(JSON.stringify(item).includes(receipts.stored[0].sha256), false);
   const meta = sidecar(receipts.stored[0]);
   assert.equal(meta.mimeType, "audio/wav");
   assert.equal(meta.durationMs, 1000);
@@ -203,6 +205,11 @@ test("audio_share shares a file by path and plays on the host only when asked", 
   assert.deepEqual(quiet.details.media, [{ path: join(cwd, "song.mp3"), mimeType: "audio/mpeg", title: "Demo" }]);
   assert.equal(plays.length, 0);
   assert.equal(quiet.details.sharedAudio.count, 1);
+  const optIn = Symbol.for("pi-daemon.archivedAudio");
+  assert.equal(quiet.details.media[0][optIn], quiet.details.sharedAudio.stored[0].sha256);
+  const disabled = createDurableMedia({ env: { ...env, PI_SHARED_AUDIO_ENABLED: "0" } });
+  const local = await tool(disabled, "audio_share").execute({ path: "song.mp3" }, api(cwd));
+  assert.equal(local.details.media[0][optIn], undefined);
   assert.equal(sidecar(quiet.details.sharedAudio.stored[0]).source.label, "Demo");
 
   const loud = await share.execute({ path: "song.mp3", play: true, output: { sink: "desk" } }, api(cwd));
