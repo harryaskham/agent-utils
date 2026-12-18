@@ -85,7 +85,7 @@ export function createPulseSinks({ env = process.env, execFileImpl = execFile, s
     }
     return sinks.find(s => s.name === name || (/^\d+$/.test(name) && String(s.index) === name));
   };
-  const ensure = async ({ server, name, description, owner, uncertain = false }) => {
+  const ensure = async ({ server, name, description, owner, uncertain = false, music = false }) => {
     const existing = await find(server, name);
     if (existing) {
       const owned = !!owner && existing.properties?.[SOLO_OWNER_PROPERTY] === owner;
@@ -98,7 +98,7 @@ export function createPulseSinks({ env = process.env, execFileImpl = execFile, s
     const properties = { "device.description": description, [CREATION_PROPERTY]: creation, ...(owner ? { [SOLO_OWNER_PROPERTY]: owner } : { "agent.utils.focus": "1" }) };
     let index, loadError;
     try {
-      index = moduleId((await invoke(server, ["load-module", "module-null-sink", `sink_name=${name}`, "rate=24000", "channels=2", pulsePropertiesArgument(properties)])).trim());
+      index = moduleId((await invoke(server, ["load-module", "module-null-sink", `sink_name=${name}`, music ? "rate=48000" : "rate=24000", "channels=2", pulsePropertiesArgument(properties)])).trim());
     } catch (error) { loadError = error; }
     // Reconcile a lost reply or a concurrent creator. Never blindly load twice.
     try {

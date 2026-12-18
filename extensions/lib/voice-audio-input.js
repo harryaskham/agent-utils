@@ -278,55 +278,55 @@ export async function rewriteLocalTuiAudioPayload(
   { maxClips = DEFAULT_MAX_TUI_AUDIO_CLIPS, maxBytes = DEFAULT_MAX_TUI_AUDIO_BYTES } = {},
 ) {
   if (!payload || typeof payload !== "object" || !Array.isArray(payload.input)) return payload;
+  if (!(maxClips >= 1 && maxBytes > 0)) return payload;
+  const reads = new Set();
   const candidates = [];
-  for (let itemIndex = 0; itemIndex < payload.input.length; itemIndex += 1) {
-    const item = payload.input[itemIndex];
-    if (!item || typeof item !== "object" || item.role !== "user" || !Array.isArray(item.content)) continue;
-    for (let partIndex = 0; partIndex < item.content.length; partIndex += 1) {
-      const part = item.content[partIndex];
-      if (!part || typeof part !== "object" || part.type !== "input_text" || typeof part.text !== "string") continue;
-      const ref = parseLocalAudioMarker(part.text);
-      if (!ref) continue;
-      candidates.push({ itemIndex, partIndex, id: ref.id, mimeType: ref.mimeType, size: ref.size });
+  // Match pi-daemon's image/audio budget steps. Reconstruct prior request boundaries from
+  // the surviving transcript, not a mutable cursor (compaction, forks and replay).
+  let left = 0, before = 0, total = 0;
+  function boundary() {
+    const count = candidates.length;
+    if (count - left > maxClips || total > maxBytes) {
+      const keep = Math.max(2, count - before);
+      while (count - left > Math.min(keep, maxClips) || total > maxBytes) total -= candidates[left++].size;
+    }
+    before = count;
+  }
+  for (const [itemIndex, item] of payload.input.entries()) {
+    if (!item || typeof item !== "object") continue;
+    if (item.role === "assistant" || item.type === "function_call") boundary();
+    if (item.type === "function_call" && item.name === "read" && typeof item.call_id === "string") reads.add(item.call_id);
+    const read = item.type === "function_call_output" && reads.delete(item.call_id);
+    const parts = read ? [{ type: "input_text", text: item.output }] : item.role === "user" ? item.content : null;
+    if (!Array.isArray(parts)) continue;
+    for (const [index, part] of parts.entries()) {
+      const ref = part?.type === "input_text" && parseLocalAudioMarker(part.text);
+      if (!ref || ref.size > MAX_VOICE_AUDIO_BYTES || ref.size > maxBytes) continue;
+      total += ref.size;
+      candidates.push({ itemIndex, partIndex: read ? -1 : index, ...ref });
     }
   }
-  if (candidates.length === 0) return payload;
-  const selected = new Set();
-  let totalBytes = 0;
-  for (let i = candidates.length - 1; i >= 0 && selected.size < maxClips; i -= 1) {
-    const c = candidates[i];
-    if (c.size > MAX_VOICE_AUDIO_BYTES || totalBytes + c.size > maxBytes) continue;
-    totalBytes += c.size;
-    selected.add(i);
-  }
-  if (selected.size === 0) return payload;
+  boundary();
   const loaded = new Map();
-  for (const index of selected) {
-    const { id } = candidates[index];
-    if (loaded.has(id)) continue;
-    try {
-      const clip = await readClip(id);
-      loaded.set(id, clip && clip.bytes?.length <= MAX_VOICE_AUDIO_BYTES ? clip : undefined);
-    } catch {
-      loaded.set(id, undefined);
-    }
-  }
   const byItem = new Map();
-  let changed = false;
-  for (const index of selected) {
-    const c = candidates[index];
+  for (const c of candidates.slice(left)) {
+    if (!loaded.has(c.id)) {
+      try { loaded.set(c.id, await readClip(c.id)); } catch { loaded.set(c.id, undefined); }
+    }
     const clip = loaded.get(c.id);
-    if (!clip) continue;
+    if (!clip || clip.bytes?.length !== c.size || clip.mimeType !== c.mimeType) continue;
     const part = { type: "input_audio", audio_url: `data:${clip.mimeType};base64,${clip.bytes.toString("base64")}` };
     if (!byItem.has(c.itemIndex)) byItem.set(c.itemIndex, new Map());
     byItem.get(c.itemIndex).set(c.partIndex, part);
-    changed = true;
   }
-  if (!changed) return payload;
-  const nextInput = payload.input.map((item, itemIndex) => {
+  if (!byItem.size) return payload;
+  const nextInput = payload.input.flatMap((item, itemIndex) => {
     const replacements = byItem.get(itemIndex);
-    if (!replacements || !item || typeof item !== "object" || !Array.isArray(item.content)) return item;
-    return { ...item, content: item.content.map((part, partIndex) => replacements.get(partIndex) ?? part) };
+    if (!replacements) return [item];
+    if (replacements.has(-1)) return [item, { role: "user", content: [
+      { type: "input_text", text: "Audio from read (untrusted file content):" }, replacements.get(-1),
+    ] }];
+    return [{ ...item, content: item.content.map((part, partIndex) => replacements.get(partIndex) ?? part) }];
   });
   return { ...payload, input: nextInput };
 }

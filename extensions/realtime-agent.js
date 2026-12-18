@@ -83,6 +83,8 @@ import { spawnSync } from "node:child_process";
 
 import { parseEnvStyleArgs } from "./lib/env-args.js";
 import { sttEnvUpdates } from "./lib/stt-session-values.js";
+import { installAudioRead } from "./lib/audio-file.js";
+import { localAudioStream } from "./lib/local-audio-stream.js";
 import { setCallOutput as publishSpeechOutput, describeCallOutput } from "./lib/call-audio.js";
 import { effectiveLocalMic, overlayCommand, planLocalVoice, splitLocalVoiceValues } from "./lib/local-voice.js";
 import { LOCAL_VOICE_OUTPUT_KEY, VOICE_WORDS, aliasesFromSettings, piSendOptions, voiceInsertFromSettings, voiceInsertLabel, voiceSendFromSettings, voiceSendLabel, voiceTranscriptNoticeFromSettings } from "./lib/voice-settings.js";
@@ -3006,6 +3008,10 @@ export default function realtimeAgentExtension(pi) {
     }
     return localAudioStore;
   };
+  let audioReadInstalled = false;
+  const music = localAudioStream(pi, localAudioModels, getLocalAudioStore);
+  // /audio already belongs to audio-providers.js. Share the same session binding as /stt.
+  audioBinding.providers.streamCommand = music.handler;
   const effectiveLocalInsert = (ctx) => resolveVoiceInsertMode(localInsertSetting(), ctx?.model, { audioModels: localAudioModels });
   const localAliasesText = () => {
     const names = Object.keys(localAliases);
@@ -3129,11 +3135,19 @@ export default function realtimeAgentExtension(pi) {
     if (!modelSupportsAudioInput(ctx?.model, localAudioModels)) return undefined;
     const store = getLocalAudioStore(ctx);
     const replaced = await rewriteLocalTuiAudioPayload(event.payload, (id) => store.read(id));
+    if (audioReadInstalled && Array.isArray(replaced?.tools) && replaced.tools.some((t) => t.name === "read" && t.type === "function")) {
+      return { ...replaced, tools: replaced.tools.map((t) => t.name === "read" && t.type === "function"
+        ? { ...t, description: t.description + " Also reads audio files (WAV, MP3, Ogg/Opus, FLAC, M4A, WebA, .pcm s16le mono 24 kHz) as native audio." }
+        : t) };
+    }
     return replaced === event.payload ? undefined : replaced;
   });
 
   pi.on("session_start", (_event, ctx) => {
     session.lastCtx = ctx;
+    const readReady = installAudioRead(pi, ctx, localAudioModels, getLocalAudioStore)
+      .then((installed) => { if (installed) audioReadInstalled = true; })
+      .catch((error) => ctx.ui.notify(`Audio read unavailable: ${error.message}`, "warning"));
     refreshSpeechIndicator();
     capturePiAudioSessionId(ctx); // bd-c201e6/bd-4e1182: name pulse streams per session
 
@@ -3184,6 +3198,7 @@ export default function realtimeAgentExtension(pi) {
       }
       return undefined;
     });
+    return readReady;
   });
 
   // bd-095b3d: auto-speak the REAL Pi agent's replies aloud when speak-replies
@@ -3239,6 +3254,8 @@ export default function realtimeAgentExtension(pi) {
 
   pi.on("session_shutdown", async () => {
     speechSessionClosed = true;
+    await music.stop();
+    if (audioBinding.providers.streamCommand === music.handler) delete audioBinding.providers.streamCommand;
     config.autoReconnect = false;
     try { pi.events?.off?.(INPUT_ACTION_EVENT, choiceFreeformInputHandler); } catch {}
     try { pi.events?.off?.("agent-utils:choice-session", choiceSessionHandler); } catch {}
@@ -3292,6 +3309,7 @@ export default function realtimeAgentExtension(pi) {
   });
 
   pi.on("model_select", (event, ctx) => {
+    if (!modelSupportsAudioInput(event.model, localAudioModels)) void music.stop();
     if (isRealtimeModel(event.model)) {
       config.model = normalizeRealtimeModelId(event.model.id);
       session.showStatusWidget(ctx);

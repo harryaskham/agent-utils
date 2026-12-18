@@ -34,6 +34,73 @@ List it in a pi-daemon profile's `extensions:` beside `tts.mjs`. A session's spe
 The agent gets one tool, `end_call`. It hangs up the session's voice input when the conversation
 is over, or when what it hears is not meant for it.
 
+## Native music input
+
+On an audio-capable Responses model (including `gpt-6.3-astra`), use **read**
+on a WAV, MP3, Ogg/Opus, FLAC, M4A, WebA or raw `.pcm` file. The model
+hears a snapshot immediately after the tool result, without a new turn, a
+microphone or playback. Standalone Pi uses the realtime-agent extension;
+pi-daemon needs its audio-aware read. Audio reads take the whole file, not
+lines. Use a shorter excerpt if the original exceeds 64 MiB or it won't fit
+in 2 MiB as Opus. Raw reads assume signed 16-bit little-endian mono at 24 kHz.
+
+For live input, start up to four independent streams per session. The daemon
+runs one Durable background task per stream. Here is a main mix you can hear
+and a separate cue only the agent hears:
+
+```text
+/audio loop "renders/latest mix.ogg" id=main sink=vsink_music chunk=30s
+/audio stream id=cue chunk=10s
+/audio stream list
+/audio stream set cue chunk=20s
+/audio stream stop main
+/audio stream resume main
+/audio off all
+```
+
+* **Routes.** Route music to the printed temporary Pulse sink
+  `vsink_agent_stream_<agent>_<id>`. Pi listens to its monitor. Nothing
+  goes to your speakers unless you route it there or specify `sink=`.
+  Multiple players on one sink mix before capture. To hear a cue separately
+  **and** in the main mix, use the main stream's printed sink as the cue's
+  `sink=`. Avoid feedback. To use an existing source directly instead:
+  `/audio stream source=vsink_music.monitor chunk=30s`. Use `server=`
+  to override the Pulse server. Only send sources you intend the model to hear.
+* **Loops.** `/audio loop drum.pcm rate=48000 channels=2 format=f32le`
+  reads raw samples just ahead of playback, with no whole-file cache. Edit
+  in place or atomically replace a render. Raw `.pcm` and `.raw` default
+  to `rate=24000 channels=1 format=s16le`. A temporary raw read failure
+  repeats the last block. For WAV, Ogg and other encoded files Pi watches
+  for changes and swaps decoded buffers without restarting playback. Failed
+  decodes leave the previous loop playing. Decoded buffers must fit 64 MiB
+  (about 5m49s at 48 kHz stereo); raw loops have no such limit.
+* **Timing.** Each steer identifies the stream, approximate UTC start time
+  and exact half-open frame range on the 48 kHz stereo capture clock, including
+  gaps for silence and pauses. Loops add an estimated playhead at capture end,
+  completed laps, the frame position through which samples are already written
+  and Pulse's reported latency. For raw audio these are source frames (one
+  sample per channel); edit beyond the write position. The clock is not a
+  measurement of downstream speaker latency. Capture counters restart with
+  the recorder.
+* **Control.** `/audio stream stop ID` stops sending chunks. A loop or
+  listening route keeps playing; use `/audio stream resume ID` to listen
+  again. A capture-only stream ends. `/audio off ID` closes a stream and
+  its player (`/audio loop stop ID` for a loop). Omit the ID for a single
+  stream, or use `all` explicitly. Disconnect external writers first: Pi won't
+  remove a busy or replaced sink. Closing pi-client does not stop daemon
+  streams. Standalone Pi stops on shutdown. Requires Pulse (`pactl`, `pacat`)
+  and ffmpeg with libopus; the TUI uses audio-providers and realtime-agent
+  together. The daemon uses voice.mjs.
+* **Cost and history.** Chunks (1–60s, default 10) are stereo Ogg/Opus
+  steering messages. Digital silence is skipped. Non-silent chunks can start
+  turns **even when idle**. The daemon replaces each stream's unplaced steer
+  with its newest; standalone Pi skips sending while messages are waiting.
+  Neither interrupts a running tool. History holds references, not base64.
+  Reads, streams and voice share a 16-clip / 8 MiB request budget. Older
+  clips revert to references in batches; compaction removes them with their
+  entries. Media remains stored (about 21 MiB/hour per active stream;
+  daemon limit 256 MiB or 4096 items per session).
+
 ## Settings
 
 Settings belong to each session. They are saved in the session's document and come back after a

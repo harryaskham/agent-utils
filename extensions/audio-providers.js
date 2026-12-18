@@ -1,5 +1,6 @@
 // Provider edits are session-only. Never edit settings.json, capture audio,
 // acquire credentials or test providers as a side effect of opening settings.
+import { AUDIO_USAGE } from "./lib/audio-stream-control.js";
 import { parseEnvStyleArgs } from "./lib/env-args.js";
 import { createSessionRuntimeSettings } from "./lib/session-runtime-settings.js";
 import {
@@ -7,7 +8,7 @@ import {
   resetRuntimeAudioProviders, restoreRuntimeAudioProviders, setRuntimeAudioProvider,
   snapshotRuntimeAudioProviders, inspectAudioConnection,
 } from "./lib/audio-providers.js";
-const USAGE = "Usage: /audio [status] · /audio settings [name] · /audio <name> type=azure|openai|daemon|command endpoint=... auth=entra az=az-token · /audio [name] reset. OpenAI keys: api_key_env=OPENAI_API_KEY. tts.<field> / stt.<field> scopes a connection field. none removes an override. Select with /tts|/read|/narrate|/stt provider=<name>.";
+const USAGE = "Usage: /audio [status] · /audio settings [name] · /audio <name> type=azure|openai|daemon|command endpoint=... auth=entra az=az-token · /audio [name] reset. OpenAI keys: api_key_env=OPENAI_API_KEY. tts.<field> / stt.<field> scopes a connection field. none removes an override. Select with /tts|/read|/narrate|/stt provider=<name>. " + AUDIO_USAGE;
 const FIELDS = {
   azure: ["endpoint", "auth", "az", "api_key_env", "resource", "tenant", "subscription", "tts.resource_id", "stt.deployment", "tts.endpoint", "stt.endpoint"],
   openai: ["endpoint", "api_key_env", "tts.endpoint", "stt.endpoint"],
@@ -60,9 +61,17 @@ export default function audioProvidersExtension(pi) {
         const [first, second] = positionals.map(v => String(v).toLowerCase());
         const hasValues = Object.keys(values).length > 0;
         if (!current()) return;
+        if (["stream", "loop", "off", "stop"].includes(first) && second !== "reset" && !values.type) {
+          if (!binding.providers.streamCommand) throw new Error("Native audio needs the realtime-agent extension");
+          return binding.providers.streamCommand(args, ctx);
+        }
         if (positionals.length > 2) throw new Error(USAGE);
         if (first === "settings" && !hasValues) { await interactive(ctx, second, current); return; }
-        if ((!first || first === "status") && !second && !hasValues) { ctx.ui.notify(status(), "info"); return; }
+        if ((!first || first === "status") && !second && !hasValues) {
+          ctx.ui.notify(status(), "info");
+          if (first) await binding.providers.streamCommand?.("status", ctx);
+          return;
+        }
         if (first === "help" && !second && !hasValues) { ctx.ui.notify(USAGE, "info"); return; }
         if ((first === "reset" && !second || first && second === "reset") && !hasValues) {
           resetRuntimeAudioProviders(second ? first : undefined, options); persist(); ctx.ui.notify(status(), "info"); return;
