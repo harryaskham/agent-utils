@@ -113,8 +113,15 @@ and a separate cue only the agent hears:
     buffer, or a worker restart can still lose audio. Use a recorder for archives.
 * **Cost and history.** The agent gets stereo Ogg/Opus (48 kbps); the player
   uses the original PCM. History holds references, not base64. Reads, streams
-  and voice share a 16-clip / 8 MiB request budget across the active history,
-  including cached turns. Older clips revert to references in batches. A
+  and voice share one request budget across the active history, including
+  cached turns. Copilot Astra accepts 1,398.1 seconds (23:18.1) in total;
+  local safety limits are 128 clips / 10 MiB on Astra and 16 clips / 8 MiB
+  otherwise. Ogg and PCM voice clips are timed directly. Other formats may
+  need ffmpeg; an unknown duration uses the whole time budget. Older clips
+  revert to references in batches, and a clip too long on its own stays a
+  reference. If the provider still rejects the combined audio, send a text
+  follow-up after the warning. Only the newest audio is tried again, or
+  none of the rejected audio if it was a single clip. New clips still work. A
   compaction model sees text only; note important listening observations in
   the conversation before the clips leave the recent-token window. Media
   remains stored (about 21 MiB/hour per active stream; daemon limit 256 MiB

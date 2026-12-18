@@ -435,6 +435,60 @@ test("buildVoiceTurnContent and formatTranscriptNotice handle all modes cleanly"
   assert.equal(formatTranscriptNotice("   "), "");
 });
 
+import { ASTRA_AUDIO_LIMITS } from "../extensions/lib/audio-budget.js";
+
+// Two Ogg pages with just enough header fields to test duration without ffmpeg.
+function opus(ms, channels = 1) {
+  const bytes = Buffer.alloc(75);
+  bytes.write("OggS");
+  bytes[26] = 1;
+  bytes[27] = 19;
+  bytes.write("OpusHead", 28);
+  bytes[36] = 1;
+  bytes[37] = channels;
+  bytes.writeUInt16LE(312, 38);
+  bytes.write("OggS", 47);
+  bytes[52] = 4;
+  bytes.writeBigUInt64LE(BigInt(ms * 48 + 312), 53);
+  bytes[73] = 1;
+  return bytes;
+}
+
+test("Astra applies one duration budget to voice, read and text follow-ups", async () => {
+  const store = new Map();
+  const input = [];
+  const reply = { role: "assistant", content: [] };
+  const follow = { role: "user", content: [{ type: "input_text", text: "continue" }] };
+  const inline = (items) => items.flatMap((item) => item.content ?? []).filter((part) => part.type === "input_audio");
+  function add(ms, read = false) {
+    const bytes = opus(ms, read ? 2 : 1);
+    const id = String(store.size + 1).padStart(64, "0");
+    const mimeType = "audio/ogg";
+    store.set(id, { bytes, mimeType });
+    const text = localAudioMarkerText({ label: "clip", id, mimeType, size: bytes.length });
+    if (read) input.push({ type: "function_call", name: "read", call_id: id }, { type: "function_call_output", call_id: id, output: text });
+    else input.push({ role: "user", content: [{ type: "input_text", text }] });
+  }
+  const run = async () => (await rewriteLocalTuiAudioPayload({ input }, async (id) => store.get(id), ASTRA_AUDIO_LIMITS)).input;
+  for (let i = 0; i < 13; i++) { add(90_000); input.push(reply); }
+  add(228_100, true);
+  const full = await run();
+  assert.equal(inline(full).length, 14); // exact fit, including Opus pre-skip
+  input.push(reply);
+  add(10);
+  const stepped = await run();
+  assert.deepEqual(inline(stepped), inline(full).slice(-1).concat({ type: "input_audio", audio_url: "data:audio/ogg;base64," + opus(10).toString("base64") }));
+  input.push(follow);
+  assert.deepEqual(await run(), [...stepped, follow]);
+  input.push(reply);
+  add(1_398_101);
+  assert.deepEqual(inline(await run()), inline(stepped)); // no room even alone
+  assert.equal(inline(input).length, 0);
+  input.length = 0;
+  for (let i = 0; i < 20; i++) { add(1000); input.push(reply); }
+  assert.equal(inline(await run()).length, 20); // 16 was not Astra's limit
+});
+
 test("realtime-agent before_provider_request rewrites local voice markers only on audio-capable models", async () => {
   const dir = mkdtempSync(join(tmpdir(), "au-rt-bpr-"));
   try {
@@ -473,6 +527,30 @@ test("realtime-agent before_provider_request rewrites local voice markers only o
     assert.ok(onAstra);
     assert.equal(onAstra.input[0].content[0].type, "input_audio");
     assert.equal(onAstra.input[0].content[0].audio_url, `data:audio/ogg;base64,${Buffer.from("OggS-rt-test").toString("base64")}`);
+    const notices = [];
+    const ctx = {
+      model: { provider: "github-copilot", id: "gpt-6.3-astra", api: "openai-responses" },
+      sessionManager: { getSessionDir: () => dir },
+      ui: { notify: (text) => notices.push(text) },
+    };
+    const error = (errorMessage) => hooks.get("message_end")({ message: { role: "assistant", stopReason: "error", errorMessage } }, ctx);
+    const ref = await store.put(opus(1200), "audio/ogg");
+    const voice = { role: "user", content: [{ type: "input_text", text: localAudioMarkerText({ ...ref, label: "voice" }) }] };
+    const input = [voice, { role: "assistant", content: [] }, voice];
+    const count = async () => (await bpr({ payload: { input } }, ctx))?.input.filter((item) => item.content?.[0]?.type === "input_audio").length ?? 0;
+    assert.equal(await count(), 2);
+    error("400 Some other bad request");
+    assert.equal(await count(), 2);
+    error("400 The combined audio input is too large.");
+    input.push({ role: "user", content: [{ type: "input_text", text: "follow up" }] });
+    assert.equal(await count(), 1);
+    error("400 The combined audio input is too large.");
+    assert.equal(await count(), 0);
+    assert.equal(await count(), 0);
+    assert.match(notices[0], /newest clip/);
+    assert.match(notices[1], /shorter excerpt/);
+    input.push(voice);
+    assert.equal(await count(), 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
