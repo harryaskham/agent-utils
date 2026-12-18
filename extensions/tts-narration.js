@@ -123,7 +123,6 @@ export function createTtsNarrationExtension({
       if (!fallbackNames.has(cwd)) fallbackNames.set(cwd, fallbackSessionLabel(cwd));
       return fallbackNames.get(cwd);
     };
-    const priority = createSpeechPriority({ settings: persistedTts.priority, getRegistry: () => styleRegistry });
     const rewriter = createSpeechRewriter({
       settings: resolveRewriteSettings(persistedTts.rewrite, env),
       env,
@@ -131,6 +130,7 @@ export function createTtsNarrationExtension({
       cwd: () => styleCtx?.cwd,
       onIssue: (reason) => { try { styleCtx?.ui?.notify?.(reason, "warning"); } catch {} },
     });
+    const priority = createSpeechPriority({ settings: persistedTts.priority, keepContext: rewriter.usesContext, getRegistry: () => styleRegistry });
     const speechController = speech || createAgentSpeechController({ env, initialConfig: resolvedTts.config, routing: outputBinding.routing, resolveStyle: (text, config, options) => styleAuto.resolve(text, config, options), rewrite: (text, options) => rewriter.rewrite(text, options) });
     const setRoutingMode = (mode, enabled, ctx) => outputBinding.routing.setMode(mode, enabled, {
       base: { ...speechController.getConfig(), env }, focus: persistedTts.focus ?? {}, identity: artifactIdentity(pi, ctx, env),
@@ -216,7 +216,8 @@ export function createTtsNarrationExtension({
       if (typeof tts.prefix === "string") ttsPrefix = tts.prefix;
       if (typeof tts.prefixWithSessionName === "boolean") ttsPrefixWithSessionName = tts.prefixWithSessionName;
       if (typeof tts.suffix === "string") ttsSuffix = tts.suffix;
-      if (typeof tts.rewrite === "string" || tts.rewrite === null) { try { rewriter.choose(tts.rewrite); } catch {} }
+      rewriter.choose(null);
+      if (typeof tts.rewrite === "string") { try { rewriter.choose(tts.rewrite); } catch {} }
       if (typeof tts.enabled === "boolean") {
         ttsEnabled = tts.enabled;
         ttsEnabledSource = "session";
@@ -285,7 +286,8 @@ export function createTtsNarrationExtension({
           .finally(() => feedWrites.delete(pending));
         feedWrites.add(pending);
       };
-      const decision = priority.submit(speechKind, text, record, () => {
+      const decision = priority.submit(speechKind, text, record, context => {
+        const rewriteInfo = rewriter.plan(context);
         // Publish speaking state on the shared extension bus so presentation
         // extensions (Pi graphics editor glow) can react to agent speech.
         const emitSpeech = (state) => { try { pi.events?.emit?.("agent-utils:speech", { state, kind: speechKind, chars: String(text || "").length, at: Date.now() }); } catch {} };
@@ -295,11 +297,11 @@ export function createTtsNarrationExtension({
         // `/tts:mac-utils`: the session's name (or a short id) in the mixer.
         let label = "";
         try { label = sessionLabel({ name: pi.getSessionName?.(), sessionId: ctx?.sessionManager?.getSessionId?.() }); } catch {}
-        void speechController.speak(text, { ...own, ...overrides, ...callSpeechOverrides(localVoiceOutput()), affix, speechKind, streamName: speechStreamName(speechKind, label) })
+        void speechController.speak(text, { ...(rewriteInfo && { rewriteInfo }), ...own, ...overrides, ...callSpeechOverrides(localVoiceOutput()), affix, speechKind, streamName: speechStreamName(speechKind, label) })
           .then(result => { for (const warning of result?.warnings || []) warnOnce("tts daemon", new Error(warning), ctx); })
           .catch((error) => warnOnce(kind, error, ctx))
           .finally(() => emitSpeech("end"));
-      });
+      }, { matchPriority: rewriter.matchesPriority() });
       if (decision) {
         feedWrites.add(decision);
         void decision.catch(error => warnOnce("priority", error, ctx)).finally(() => feedWrites.delete(decision));
@@ -428,7 +430,7 @@ export function createTtsNarrationExtension({
     });
 
     pi.registerCommand("tts", {
-      description: "Speak assistant messages. /tts [on|off|status|styles|priority [p0…p3|default]|rewrite [NAME]|preview TEXT|key=value]; rewrite=NAME picks this session's rewrite profile (a shell pipe from settings that rewrites each line before it is spoken: tts-friendly, summary, …; default: settings'); /tts p0 … p3 plays on vsink_agent_tts_p0 … p3 (sink=); style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); /tts focus [on|off|status] toggles shared local Pulse focus routing; /tts solo [on|off|status] uses a session sink and cleans up only sinks it created. Daemon playback queues by default; focus/solo exclude daemon-owned output.",
+      description: "Speak assistant messages. /tts [on|off|status|styles|priority [p0…p3|default]|rewrite [NAME]|preview TEXT|key=value]; rewrite=NAME picks this session's rewrite profile (a pipe, model or priority map from settings: tts-friendly, summary, …; default: settings'); /tts p0 … p3 plays on vsink_agent_tts_p0 … p3 (sink=); style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); /tts focus [on|off|status] toggles shared local Pulse focus routing; /tts solo [on|off|status] uses a session sink and cleans up only sinks it created. Daemon playback queues by default; focus/solo exclude daemon-owned output.",
       handler: async (args, ctx) => {
         const raw = String(args || "").trim();
         const simple = raw.toLowerCase();
@@ -481,7 +483,7 @@ export function createTtsNarrationExtension({
           const sample = raw.replace(/^preview\s*/i, "");
           if (!sample.trim()) { ctx.ui.notify("Usage: /tts preview TEXT", "warning"); return; }
           styleCtx = ctx;
-          ctx.ui.notify(previewText(rewriter, sample, await rewriter.rewrite(sample)), "info");
+          ctx.ui.notify(previewText(rewriter, sample, await rewriter.rewrite(sample, priority.context())), "info");
           return;
         }
         if (/^priority(?:\s|$)/i.test(raw)) {

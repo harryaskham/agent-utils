@@ -23,13 +23,19 @@ export function createSpeechRequests({ interruptPlayback = () => {}, maxPending 
     return Promise.all(pending.map(request => request.done));
   };
   return {
-    start(options = {}, { replace = speechReplacesPrevious(options), serial = false } = {}) {
+    start(options = {}, { replace = speechReplacesPrevious(options), serial = false, preparing = false, urgent = false } = {}) {
       if (replace) void cancel({}, "replaced");
       if (active.size >= maxPending) throw new Error("speech: too many pending requests; stop speech or wait for earlier lines to finish");
       const controller = new AbortController();
       let resolve;
       const request = { controller, serial, cancelOwner: options.cancelOwner, kind: options.speechKind ?? String(options.streamName || "").replace(/^\//, ""), done: new Promise(done => { resolve = done; }) };
+      // A model edit can take seconds. Reserve the local player's place for an
+      // urgent line ahead of unfinished edits, never ahead of a playing line.
+      request.preparing = preparing;
+      const local = urgent && serial ? [...active] : [];
+      const at = local.findIndex(r => r.serial && r.preparing);
       active.add(request);
+      if (at >= 0) for (const r of local.slice(at)) { active.delete(r); active.add(r); }
       latest = request;
       return {
         signal: controller.signal,
@@ -38,6 +44,7 @@ export function createSpeechRequests({ interruptPlayback = () => {}, maxPending 
         // A stopped or muted line must be able to leave the middle immediately,
         // without waiting for an unrelated kind or letting its successor jump ahead.
         async waitTurn(signal) {
+          request.preparing = false;
           if (!serial || signal.aborted || firstLocal() === request) return;
           await new Promise(wake => {
             request.wake = wake;

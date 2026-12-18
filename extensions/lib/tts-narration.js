@@ -289,41 +289,49 @@ export function createAgentSpeechController({
     const counts = Array.from(outcomes, ([key, value]) => `${key}:${value}`).join(" ");
     return [`path:${path}`, `interrupt:${replaces(config) ? "replace" : "queue"}`, `pending:${requests.size}`, counts, last, lastFailure].filter(Boolean).join(" · ");
   };
-  // Rewritten lines go on in the order they came: a slow profile (a model's summary) must not let
-  // a later, quicker line be said first.
-  let rewritten = Promise.resolve();
+  // Remote playback owns its own queue. Keep submission order across parallel
+  // edits, except that urgent rules-only lines can pass unfinished model edits.
+  let rewritten = Promise.resolve(), urgentRewritten = rewritten;
 
   const speak = async (text, overrides = {}) => {
     const body = String(text ?? "");
     if (!body.trim()) return { skipped: true };
     // affix: said around the line after it is rewritten, so a profile never rewrites a prefix.
-    const { bypassRouting, affix, ...rest } = overrides;
+    const { bypassRouting, affix, rewriteInfo, ...rest } = overrides;
     const effective = { ...config, ...rest };
     if (Object.hasOwn(overrides, "pan") && !Object.hasOwn(overrides, "panSource")) effective.panSource = "explicit";
     // A /call's own sink (bypassRouting) plays there, not on /tts focus's or solo's.
     const route = bypassRouting === true ? null : routing;
     route?.assertPlayable(effective);
     const kind = speechKind(effective) || "tts";
+    const serial = !usesDaemonPlayback(effective);
+    const preparing = !!rewriteInfo?.model && typeof rewrite === "function";
+    const urgent = !!rewriteInfo?.urgent;
     const request = requests.start({ ...effective, speechKind: kind }, {
-      replace: replaces(effective), serial: !usesDaemonPlayback(effective),
+      replace: replaces(effective), serial, preparing, urgent,
     });
     let stage = "waiting", result, audioMs, playbackStart, failure;
     // Its place among rewritten lines, taken as it is asked for: lines go on in that order.
-    const before = rewritten;
+    const before = urgent ? urgentRewritten : rewritten;
     let rewriteDone;
-    if (typeof rewrite === "function") rewritten = new Promise((resolve) => { rewriteDone = resolve; });
+    if (!serial && typeof rewrite === "function") {
+      const done = new Promise((resolve) => { rewriteDone = resolve; });
+      if (urgent) urgentRewritten = Promise.all([urgentRewritten, done]).then(() => {});
+      rewritten = Promise.all([rewritten, done]).then(() => {});
+    }
     try {
       result = await withSpeechControl({ ...effective, speechKind: kind, signal: request.signal, env }, async (controlled) => {
         // Reserve in request order, but arm mute before waiting. Do not start a
         // second local player (play() itself interrupts the current player).
-        await request.waitTurn(controlled.signal);
+        if (!preparing) await request.waitTurn(controlled.signal);
         if (controlled.signal.aborted) return { interrupted: true };
         stage = "preparing";
         let spoken = body;
         if (typeof rewrite === "function") {
-          try { spoken = String((await rewrite(body, { signal: controlled.signal, kind: controlled.speechKind })) ?? body); } catch { spoken = body; }
-          await before;
-          rewriteDone();
+          try { spoken = String((await rewrite(body, { signal: controlled.signal, kind: controlled.speechKind, rewriteInfo })) ?? body); } catch { spoken = body; }
+          if (preparing) await request.waitTurn(controlled.signal);
+          if (!serial) await before;
+          rewriteDone?.();
           if (controlled.signal.aborted) return { interrupted: true };
           if (!spoken.trim()) return { skipped: true };
         }

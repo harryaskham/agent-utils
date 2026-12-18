@@ -1,10 +1,10 @@
-// Rewrite profiles: what a spoken line says, rewritten by a shell pipe before its delivery is
+// Rewrite profiles: what a spoken line says, rewritten by a pipe or model before its delivery is
 // decided (style=auto, ssml --tag) and before any provider synthesizes it. It runs after
 // narration's model has written its line, at the top of the speech controller's speak(), so TUI
 // Pi and pi-daemon, /tts and /narrate share it. Prefixes and suffixes are added after it.
 //
-// `agentUtils.tts.rewrite` names the profiles, each a command run through `sh -c` with the line
-// on stdin; its stdout is what is said:
+// `agentUtils.tts.rewrite` names the profiles. A command runs through `sh -c` with the line
+// on stdin. A model returns a structured speech edit. A routes map chooses one by priority:
 //
 //   "rewrite": {
 //     "profile": "tts-friendly",
@@ -21,6 +21,7 @@
 // or prints nothing, the line is said as it came.
 
 import { spawn as nodeSpawn } from "node:child_process";
+import { contextualRewrite, createCommitLookup } from "./tts-contextual.js";
 
 const DEFAULT_TIMEOUT_MS = 1500;
 const MIN_TIMEOUT_MS = 100;
@@ -45,7 +46,7 @@ const timeoutOf = (value, fallback) => {
 
 /**
  * `agentUtils.tts.rewrite` and PI_TTS_REWRITE: `{ profile, profiles, problems }`. `profiles` maps
- * each name to `{ command, timeoutMs, description }`: the built-ins with settings' over them.
+ * each name to a command, model or routing profile: the built-ins with settings' over them.
  * `problems` says what of the settings was left out.
  */
 export function resolveRewriteSettings(value, env = process.env) {
@@ -59,11 +60,29 @@ export function resolveRewriteSettings(value, env = process.env) {
     if (!REWRITE_PROFILE_NAME.test(name) || FOLLOW_SETTINGS.has(name.toLowerCase())) { problems.push(`profile name '${name.slice(0, 40)}' left out`); continue; }
     const spec = typeof entry === "string" ? { command: entry } : entry && typeof entry === "object" && !Array.isArray(entry) ? entry : null;
     if (!spec || (spec.command != null && typeof spec.command !== "string")) { problems.push(`profile ${name} has no command`); continue; }
+    const model = typeof spec.model === "string" ? spec.model.trim() : "";
+    if ((spec.model != null && !model) || (spec.routes != null && (model || typeof spec.routes !== "object" || Array.isArray(spec.routes)))) {
+      problems.push(`invalid model or routes for ${name}`); continue;
+    }
     profiles[name] = {
-      command: String(spec.command ?? "").trim(),
-      timeoutMs: timeoutOf(spec.timeoutMs, timeoutMs),
+      ...(spec.routes ? { routes: spec.routes } : {}),
+      ...(model ? { model } : {}),
+      command: String(spec.command ?? (model ? "speech" : "")).trim(),
+      timeoutMs: timeoutOf(spec.timeoutMs, model ? 20_000 : timeoutMs),
+      ...(model ? { fallbackTimeoutMs: timeoutMs } : {}),
       description: typeof spec.description === "string" ? spec.description.trim().slice(0, 200) : profiles[name]?.description ?? "",
     };
+  }
+  // Resolve after all profiles are known. Only direct targets: no cycles, chains or
+  // implicit selection of a model on a miss. An invalid map keeps its fallback pipe.
+  const routers = new Set(Object.keys(profiles).filter(name => profiles[name].routes));
+  for (const name of routers) {
+    const { routes } = profiles[name];
+    if (!Object.hasOwn(routes, "*") || Object.entries(routes).some(([key, target]) =>
+      !/^(?:p[0-3]|call|\*)$/.test(key) || typeof target !== "string" || !Object.hasOwn(profiles, target) || routers.has(target))) {
+      problems.push(`invalid routes for ${name}; use p0…p3, call and * with direct profile names`);
+      delete profiles[name].routes;
+    }
   }
   let profile = String(env.PI_TTS_REWRITE ?? raw.profile ?? "off").trim() || "off";
   if (!Object.hasOwn(profiles, profile)) {
@@ -123,6 +142,8 @@ export function createSpeechRewriter({
   cwd = () => undefined,
   onIssue = () => {},
   spawnImpl = nodeSpawn,
+  fetchImpl = globalThis.fetch,
+  lookup = createCommitLookup(),
   initial,
 } = {}) {
   const issued = new Set();
@@ -148,11 +169,25 @@ export function createSpeechRewriter({
 
   if (initial != null) { try { choose(initial); } catch { own = String(initial); } }
 
-  async function rewrite(text, { signal, kind = "tts" } = {}) {
+  function plan({ priority, recent, callReply } = {}) {
+    const selected = current();
+    const routes = selected.profile.routes;
+    if (!routes && !selected.profile.model) return;
+    const key = callReply ? "call" : priority;
+    const name = routes ? (Object.hasOwn(routes, key) ? routes[key] : routes["*"]) : selected.name;
+    const model = !!settings.profiles[name].model;
+    return { selected: selected.name, name, model, urgent: !model && (callReply || priority === "p0"), ...(model ? { recent } : {}) };
+  }
+
+  async function rewrite(text, options = {}) {
+    const { signal, kind = "tts" } = options;
     const original = String(text ?? "");
-    const { name, profile } = current();
-    if (!profile?.command || !original.trim()) return original;
+    const route = options.rewriteInfo ?? plan(options);
+    const name = route?.name ?? current().name;
+    const profile = settings.profiles[name];
+    if ((!profile?.command && !profile?.model) || !original.trim() || signal?.aborted) return original;
     const program = profile.command.split(/\s+/)[0];
+    const status = { name: route?.selected ?? name, via: route && route.selected !== name ? name : undefined };
     const started = Date.now();
     try {
       const base = typeof env === "function" ? (await env()) ?? process.env : env;
@@ -161,18 +196,31 @@ export function createSpeechRewriter({
       const childEnv = { ...base, ...extra, PI_TTS_REWRITE: name, PI_TTS_KIND: String(kind || "tts") };
       let dir;
       try { dir = await cwd(); } catch {}
-      const { code, stdout, stderr } = await runCommand(spawnImpl, profile.command, original.slice(0, MAX_TEXT), { env: childEnv, cwd: dir, timeoutMs: profile.timeoutMs, signal });
+      if (profile.model) {
+        if (original.length > MAX_TEXT) return original;
+        try {
+          const said = await contextualRewrite(original, { env: base, cwd: dir, profile, lookup, recent: route.recent, signal, fetchImpl });
+          last = { ...status, ok: true, changed: said !== original.trim(), ms: Date.now() - started };
+          return said;
+        } catch {
+          if (signal?.aborted) return original;
+          // No retry or second model. Never log the input, response or provider error.
+          status.fallback = true;
+          if (!profile.command) { last = { ...status, ok: false, reason: "no valid model rewrite" }; return original; }
+        }
+      }
+      const { code, stdout, stderr } = await runCommand(spawnImpl, profile.command, original.slice(0, MAX_TEXT), { env: childEnv, cwd: dir, timeoutMs: profile.fallbackTimeoutMs ?? profile.timeoutMs, signal });
       // 127: not on PATH yet (rolling out). Status says so; no warning.
       if (code === 127) throw Object.assign(new Error(`${program} is not on PATH`), { quiet: true });
       if (code !== 0) throw new Error(`exit ${code}${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1).slice(0, 160)}` : ""}`);
       const said = stdout.trim();
       if (!said) throw new Error("it printed nothing");
-      last = { name, ok: true, changed: said !== original.trim(), ms: Date.now() - started };
+      last = { ...status, ok: true, changed: said !== original.trim(), ms: Date.now() - started };
       return said;
     } catch (error) {
       if (error?.code === "aborted" || signal?.aborted) return original;
       const reason = error?.code === "ENOENT" ? "sh is not on PATH" : error?.message || String(error);
-      last = { name, ok: false, reason };
+      last = { ...status, ok: false, reason };
       const key = `${name}\n${reason}`;
       if (!error?.quiet && !issued.has(key)) {
         issued.add(key);
@@ -184,6 +232,9 @@ export function createSpeechRewriter({
 
   return {
     rewrite,
+    plan,
+    usesContext: Object.values(settings.profiles).some(p => p.model),
+    matchesPriority: () => !!current().profile.routes,
     choose,
     current,
     names,
@@ -195,7 +246,10 @@ export function createSpeechRewriter({
       const { name, source, profile, stale } = current();
       const notes = [source === "session" ? "session" : "settings"];
       if (stale) notes.push(`${stale} is no longer defined`);
-      if (profile?.command && last?.name === name) {
+      if (profile.routes) notes.push(Object.entries(profile.routes).map(([key, target]) => `${key}→${target}`).join(", "));
+      if (last?.name === name) {
+        if (last.via) notes.push(`last via ${last.via}`);
+        if (last.fallback) notes.push("model unavailable or invalid; rules fallback");
         notes.push(last.ok ? `${last.changed ? "rewrote" : "kept"} the last line, ${last.ms} ms` : `failing: ${last.reason.slice(0, 80)}; lines said as they came`);
       }
       return `${name} (${notes.join("; ")})`;
@@ -205,7 +259,7 @@ export function createSpeechRewriter({
       const { name } = current();
       const lines = names().map((each) => {
         const profile = settings.profiles[each];
-        const what = profile.description || (profile.command ? profile.command.slice(0, 80) : "lines said as written");
+        const what = profile.description || profile.model || (profile.routes ? "by priority" : profile.command ? profile.command.slice(0, 80) : "lines said as written");
         return `${each === name ? "●" : "○"} ${each}${each === settings.profile ? " (settings)" : ""}: ${what}`;
       });
       return [`rewrite: ${this.describe()}`, ...lines, ...settings.problems.map((problem) => `! ${problem}`), "Set: /tts rewrite NAME (default: settings')"].join("\n");
@@ -216,6 +270,5 @@ export function createSpeechRewriter({
 /** `/tts preview TEXT`: what the session's rewrite profile made of a line. */
 export function previewText(rewriter, original, said) {
   const state = rewriter.describe();
-  if (!rewriter.current().profile?.command) return `rewrite: ${state}; said as typed:\n${original}`;
   return said === original ? `rewrite: ${state}; said as typed:\n${original}` : `rewrite: ${state}; said as:\n${said}`;
 }

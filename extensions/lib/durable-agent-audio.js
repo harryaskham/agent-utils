@@ -451,7 +451,7 @@ export function createDurableAgentAudio({
         styleRef,
         styleAuto,
         rewriter,
-        priority: createSpeechPriority({ settings: persisted.tts?.priority, initial: tts.priority, getRegistry: () => styleRef.registry }),
+        priority: createSpeechPriority({ settings: persisted.tts?.priority, initial: tts.priority, keepContext: rewriter.usesContext, getRegistry: () => styleRef.registry }),
         choices: null,
         ledger: new SpokenLedger(ledger.slice(-DURABLE_AUDIO_LEDGER_LIMIT)),
         batches: new Map(),
@@ -587,15 +587,16 @@ export function createDurableAgentAudio({
     const own = kind === "tts" ? session.tts : session.narrate;
     const affix = { prefix: own.prefix || "", suffix: own.suffix || "" };
     const record = metadata => recordFeed(session, kind, `${affix.prefix}${body}${affix.suffix}`, metadata);
-    const play = () => {
+    const play = context => {
       if (disposed) return;
+      const rewriteInfo = session.rewriter.plan(context);
       track(whileSpeaking(session, Promise.resolve()
-        .then(() => session.speech.speak(body, { ...overrides, ...callSpeechOverrides(callOutput(session.sessionId)), affix, speechKind: kind, streamName: speechStreamName(kind, session.label) })))
+        .then(() => session.speech.speak(body, { ...(rewriteInfo && { rewriteInfo }), ...overrides, ...callSpeechOverrides(callOutput(session.sessionId)), affix, speechKind: kind, streamName: speechStreamName(kind, session.label) })))
         .then((result) => { for (const warning of result?.warnings || []) report(session, `${kind} daemon`, new Error(warning)); })
         .catch((error) => report(session, kind, error)));
     };
     const callReply = kind === "tts" && isCallConversation(session.sessionId, conversationId);
-    const decision = session.priority.submit(kind, body, record, play, { callReply });
+    const decision = session.priority.submit(kind, body, record, play, { callReply, matchPriority: session.rewriter.matchesPriority() });
     if (decision) track(decision.catch(error => report(session, "priority", error)));
   };
 
@@ -870,7 +871,7 @@ export function createDurableAgentAudio({
         // What the session's rewrite profile makes of a line, without speaking it.
         const sample = raw.replace(/^preview\s*/i, "");
         if (!sample.trim()) throw new Error("Usage: /tts preview TEXT");
-        return reply(ctx, previewText(session.rewriter, sample, await session.rewriter.rewrite(sample)));
+        return reply(ctx, previewText(session.rewriter, sample, await session.rewriter.rewrite(sample, session.priority.context())));
       }
       if (/^priority(?:\s|$)/i.test(raw)) {
         if (simple === "priority") return reply(ctx, session.priority.list());
@@ -1020,7 +1021,7 @@ export function createDurableAgentAudio({
 
   const commands = {
     tts: {
-      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|styles|priority [p0…p3|default]|rewrite [NAME]|preview TEXT|harry|key=value …]; rewrite=NAME picks the session's rewrite profile (a shell pipe from settings that rewrites each line before it is spoken: tts-friendly, summary, …; default: settings'); /tts preview TEXT shows what a line becomes; style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
+      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|styles|priority [p0…p3|default]|rewrite [NAME]|preview TEXT|harry|key=value …]; rewrite=NAME picks the session's rewrite profile (a pipe, model or priority map from settings: tts-friendly, summary, …; default: settings'); /tts preview TEXT shows what a line becomes; style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
       run: runTts,
     },
     narrate: {

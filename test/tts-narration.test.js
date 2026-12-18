@@ -409,6 +409,36 @@ test("TUI /tts priority filters before speech, logs the original line and keeps 
   assert.match(h.notifications.at(-1).message, /priority:p3 \(settings/);
 });
 
+test("TUI adaptive routes use the classified tier at an all-pass cutoff, and session overrides bypass the map", async () => {
+  const spoken = [];
+  const h = harness({ speech: {
+    getConfig: () => ({}), apply() {}, interrupt() {}, dispose() {},
+    async speak(value, opts) { spoken.push(opts.rewriteInfo); },
+  }, persistedSettings: { tts: {
+    enabled: true, priority: { threshold: "p3" },
+    rewrite: { profile: "adaptive", profiles: {
+      adaptive: { routes: { p0: "tts-friendly", "*": "contextual" } },
+      contextual: { model: "test" }, haiku: "cat",
+    } },
+  } } });
+  h.ctx.modelRegistry.findOfType = () => ({});
+  h.ctx.modelRegistry.classify = (_, { state }) => ({ stopReason: "stop", answers: { priority: { choice: state.current_message } } });
+  const send = (role, text) => h.emit("message_end", { message: { role, content: [{ type: "text", text }] } });
+  send("user", "Any news?");
+  send("assistant", "p0");
+  send("assistant", "p1");
+  await waitFor(() => spoken.length === 2);
+  assert.equal(spoken[0].name, "tts-friendly");
+  assert.equal(spoken[0].urgent, true);
+  assert.equal(spoken[0].recent, undefined);
+  assert.equal(spoken[1].name, "contextual");
+  assert.deepEqual(spoken[1].recent.map(r => r.text), ["Any news?", "p0"]);
+  await h.commands.get("tts").handler("rewrite haiku", h.ctx);
+  send("assistant", "p1");
+  await waitFor(() => spoken.length === 3);
+  assert.equal(spoken[2], undefined);
+});
+
 test("/tts speaks every plain assistant message verbatim without a speak tool call", async () => {
   const spoken = [];
   const speech = {
