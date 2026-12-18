@@ -62,6 +62,14 @@ test("priority map: only admitted non-urgent lines get one tool-free structured 
   assert.equal(w.plan({ priority: "p1" }).name, "contextual");
 });
 
+test("abbreviated releases require the correct full endpoint, not just a matching suffix", async () => {
+  const input = "Harbour 0.12.1055–.1058";
+  const run = said => createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) }).rewrite(input, { priority: "p1" });
+  assert.equal(await run("Harbour 0.12.1055 to 0.12.1058"), "Harbour 0.12.1055 to 0.12.1058");
+  assert.equal(await run("Harbour 0.12.1055 to .1058"), "fallback " + input);
+  assert.equal(await run("Harbour 0.12.1055 to 0.13.1058"), "fallback " + input);
+});
+
 test("route validation rejects cycles, missing catch-all, unknown targets and unsupported matchers", () => {
   for (const routes of [{ "*": "adaptive" }, { "*": "toString" }, { p0: "off" }, { "*": "off", p4: "off" }]) {
     const cfg = resolveRewriteSettings({ profile: "adaptive", profiles: { adaptive: { routes, command: "cat" } } }, {});
