@@ -14,8 +14,8 @@
 //     }
 //   }
 //
-// `off` (nothing) and `tts-friendly` (tools' `speech`: URLs, hashes, IDs, paths and units said as
-// words) are built in. A session picks its own (`/tts rewrite=summary`, ag's switchboard), else
+// `off` (nothing) and `tts-friendly` (tools' `speech`: short commits and expanded
+// units) are built in. A session picks its own (`/tts rewrite=summary`, ag's switchboard), else
 // it follows `profile` (PI_TTS_REWRITE). The command also gets PI_TTS_REWRITE (the profile),
 // PI_TTS_KIND (tts or narrate) and PI_TTS_SESSION_NAME. Whenever it is missing, fails, times out
 // or prints nothing, the line is said as it came.
@@ -35,7 +35,7 @@ const FOLLOW_SETTINGS = new Set(["default", "settings", "auto"]);
 
 export const BUILTIN_REWRITE_PROFILES = Object.freeze({
   off: Object.freeze({ command: "", description: "lines said as written" }),
-  "tts-friendly": Object.freeze({ command: "speech", description: "URLs, hashes, IDs, paths and units said as words (tools' speech)" }),
+  "tts-friendly": Object.freeze({ command: "speech", description: "URLs without HTTP(S), four-character commits and expanded units (tools' speech)" }),
 });
 
 const timeoutOf = (value, fallback) => {
