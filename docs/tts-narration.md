@@ -289,7 +289,7 @@ and `filtered`. Existing feed privacy controls still apply.
 ### Rewriting lines before they are spoken: rewrite profiles
 
 A rewrite profile is a shell pipe that each line goes through before it is
-spoken. Agents write URLs, commit hashes, IDs, paths, units and timestamps,
+spoken. Agents write URLs, commit hashes, IDs, units and timestamps,
 which a voice reads out character by character or gets wrong. A profile can
 turn them into words (tools' `speech`), have a model summarise the line, or
 say it some other way. Profiles are named in settings, and each session picks
@@ -318,8 +318,13 @@ one:
 | Profile | Where it comes from | Said for `merged https://github.com/a/b/pull/1 as 5eefb915` |
 |---|---|---|
 | `off` | built in | the line as written |
-| `tts-friendly` | built in: tools' `speech` | merged b PR 1 as a commit |
+| `tts-friendly` | built in: tools' `speech` | merged github.com/a/b/pull/1 as five E E F |
 | `summary`, `poetry`, `prefix`, … | `profiles` in settings | whatever the pipe prints |
+
+With `speech` 0.4, paths and slash-separated lists keep all their parts.
+Plain URLs lose only the HTTP(S) scheme, so the voice provider gets the query
+and fragment too. Use Markdown links to speak just the label. Commits are
+spelled out to four characters, including leading zeroes.
 
 - **Choosing:** `/tts rewrite` lists the profiles and marks the current one.
   `/tts rewrite NAME` sets this session's profile and leaves `/tts` on or off

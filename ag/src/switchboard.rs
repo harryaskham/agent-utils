@@ -175,7 +175,7 @@ pub const BUILTIN_REWRITES: [(&str, &str); 2] = [
     ("off", "lines said as written"),
     (
         "tts-friendly",
-        "URLs, hashes, IDs, paths and units said as words (tools' speech)",
+        "URLs without HTTP(S), four-character commits and expanded units (tools' speech)",
     ),
 ];
 /// Characters of a rewrite profile's name.

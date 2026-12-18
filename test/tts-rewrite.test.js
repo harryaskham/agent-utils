@@ -16,10 +16,10 @@ const MAI = { provider: "azure", voice: "en-US-Harper:MAI-Voice-2.1-Flash", lang
 const player = { async play() { return { interrupted: false }; }, interrupt() {}, isPlaying: () => false };
 const PATH = process.env.PATH;
 
-/** A stand-in for tools' `speech`: the GitHub PR URL said as words. */
+/** A stand-in for tools' `speech`: strip only the web scheme. */
 function fakeSpeech(dir) {
   const path = join(dir, "speech");
-  writeFileSync(path, `#!/bin/sh\nsed -E 's#https?://(www\\.)?github\\.com/[^/ ]+/([^/ ]+)/pull/([0-9]+)#\\2 PR \\3#g'\n`);
+  writeFileSync(path, `#!/bin/sh\nsed -E 's#https?://##g'\n`);
   chmodSync(path, 0o755);
   return path;
 }
@@ -71,7 +71,7 @@ test("a session picks its own profile; unknown names are refused; default follow
     assert.equal(rewriter.choose(name).name, "tts-friendly");
     assert.equal(rewriter.own(), undefined);
   }
-  assert.match(rewriter.list(), /^rewrite: tts-friendly \(settings\)\n○ off: lines said as written\n● tts-friendly \(settings\): URLs, hashes/);
+  assert.match(rewriter.list(), /^rewrite: tts-friendly \(settings\)\n○ off: lines said as written\n● tts-friendly \(settings\): URLs without HTTP/);
   // A saved choice whose profile left settings: settings' profile, and status says so.
   const stale = createSpeechRewriter({ settings: resolveRewriteSettings({}, {}), initial: "poetry" });
   assert.equal(stale.current().name, "off");
@@ -95,12 +95,12 @@ test("the profile's pipe rewrites through stdin and stdout, with the session's v
     };
     const line = "blah https://www.github.com/a/b/pull/1";
     const ok = make(speech);
-    assert.equal(await ok.rewrite(line), "blah b PR 1");
+    assert.equal(await ok.rewrite(line), "blah www.github.com/a/b/pull/1");
     assert.match(ok.describe(), /^p \(settings; rewrote the last line, \d+ ms\)$/);
     assert.equal(await ok.rewrite("Nothing to change."), "Nothing to change.");
     assert.match(ok.describe(), /kept the last line/);
     // Pipes through sh -c, the session's name, the profile, the kind and the directory.
-    assert.equal(await make(`${speech} | tr a-z A-Z`).rewrite(line), "BLAH B PR 1");
+    assert.equal(await make(`${speech} | tr a-z A-Z`).rewrite(line), "BLAH WWW.GITHUB.COM/A/B/PULL/1");
     assert.equal(await make(`{ printf '%s: ' "$PI_TTS_SESSION_NAME"; cat; }`).rewrite("done"), "ag-tts: done");
     assert.equal(await make(`printf '%s %s %s' "$PI_TTS_REWRITE" "$PI_TTS_KIND" "$(basename "$PWD")"`).rewrite("x", { kind: "narrate" }), `p narrate ${tmp.split("/").at(-1)}`);
 
@@ -133,7 +133,7 @@ test("the profile's pipe rewrites through stdin and stdout, with the session's v
     const off = createSpeechRewriter({ settings: resolveRewriteSettings({}, {}) });
     assert.equal(await off.rewrite(line), line);
     assert.equal(previewText(off, line, line), `rewrite: off (settings); said as typed:\n${line}`);
-    assert.match(previewText(ok, line, "blah b PR 1"), /^rewrite: p \(settings; .*\); said as:\nblah b PR 1$/);
+    assert.match(previewText(ok, line, "blah www.github.com/a/b/pull/1"), /^rewrite: p \(settings; .*\); said as:\nblah www\.github\.com\/a\/b\/pull\/1$/);
 
     // The environment may be a function (a pi-daemon session's variables), read for each line.
     let reads = 0;
@@ -154,12 +154,12 @@ test("the speech controller rewrites before style=auto and synthesis, in order, 
     env: {},
     initialConfig: { ...MAI, style: "auto", backend: "pulse" },
     player,
-    rewrite: async (text) => { seen.push(["rewrite", text]); return text.replace("https://github.com/a/b/pull/1", "b PR 1"); },
+    rewrite: async (text) => { seen.push(["rewrite", text]); return text.replace("https://github.com/a/b/pull/1", "github.com/a/b/pull/1"); },
     resolveStyle: async (text) => { seen.push(["style", text]); return {}; },
     synthesize: async (text) => { seen.push(["synthesize", text]); return Buffer.alloc(4); },
   });
   await speech.speak("See https://github.com/a/b/pull/1 now.", { affix: { prefix: "ag-tts: ", suffix: "" } });
-  assert.deepEqual(seen, [["rewrite", "See https://github.com/a/b/pull/1 now."], ["style", "ag-tts: See b PR 1 now."], ["synthesize", "ag-tts: See b PR 1 now."]]);
+  assert.deepEqual(seen, [["rewrite", "See https://github.com/a/b/pull/1 now."], ["style", "ag-tts: See github.com/a/b/pull/1 now."], ["synthesize", "ag-tts: See github.com/a/b/pull/1 now."]]);
 
   // Queued speech (pi-daemon's TTS daemon plays every line): a slow rewrite (a model's summary)
   // keeps a later, quicker line behind it.
@@ -232,7 +232,7 @@ test("Durable: /tts rewrite picks the session's profile, kept in its state; stat
       return synthesized.at(-1);
     };
     await run("on");
-    assert.equal(await say("Merged https://github.com/harryaskham/merlin/pull/25."), ">> Merged merlin PR 25.", "settings' profile; the prefix after the rewrite");
+    assert.equal(await say("Merged https://github.com/harryaskham/merlin/pull/25."), ">> Merged github.com/harryaskham/merlin/pull/25.", "settings' profile; the prefix after the rewrite");
 
     await run("rewrite");
     assert.match(notes.at(-1), /^rewrite: tts-friendly \(settings; rewrote the last line, \d+ ms\)\n○ off: lines said as written\n● tts-friendly \(settings\): .*\n○ shout: speech \| tr a-z A-Z\n○ named: .*\nSet: \/tts rewrite NAME/);
@@ -243,7 +243,7 @@ test("Durable: /tts rewrite picks the session's profile, kept in its state; stat
     assert.equal(data.get("settings").tts.enabled, false, "/tts rewrite NAME leaves whether it speaks alone");
     await run("rewrite=named");
     assert.equal(data.get("settings").tts.enabled, true, "rewrite= is a /tts setting: it turns /tts on, as the others do");
-    assert.equal(await say("See https://github.com/a/b/pull/1."), ">> ag-tts says See b PR 1.");
+    assert.equal(await say("See https://github.com/a/b/pull/1."), ">> ag-tts says See github.com/a/b/pull/1.");
     await run("rewrite poetry");
     assert.match(notes.at(-1), /^\/tts: unknown rewrite profile 'poetry' \(one of off, tts-friendly, shout, named, or default\)$/);
 
@@ -252,12 +252,12 @@ test("Durable: /tts rewrite picks the session's profile, kept in its state; stat
     audio = make();
     await run("status");
     assert.match(notes.at(-1), /rewrite:named \(session\)/);
-    assert.equal(await say("Merged https://github.com/a/b/pull/2."), ">> ag-tts says Merged b PR 2.");
+    assert.equal(await say("Merged https://github.com/a/b/pull/2."), ">> ag-tts says Merged github.com/a/b/pull/2.");
     await run("preview blah https://www.github.com/a/b/pull/1");
-    assert.match(notes.at(-1), /^rewrite: named \(session; rewrote the last line, \d+ ms\); said as:\nag-tts says blah b PR 1$/);
+    assert.match(notes.at(-1), /^rewrite: named \(session; rewrote the last line, \d+ ms\); said as:\nag-tts says blah www\.github\.com\/a\/b\/pull\/1$/);
     await run("rewrite default");
     assert.equal(Object.hasOwn(data.get("settings").tts, "rewrite"), false);
-    assert.equal(await say("See https://github.com/a/b/pull/3."), ">> See b PR 3.");
+    assert.equal(await say("See https://github.com/a/b/pull/3."), ">> See github.com/a/b/pull/3.");
     await run("preview");
     assert.match(notes.at(-1), /Usage: \/tts preview TEXT/);
     await audio.dispose?.();
