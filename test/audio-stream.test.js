@@ -225,11 +225,13 @@ test("count and byte pressure change the mixed read/steering prefix only at 17, 
 test("the TUI distinguishes queue and steer and routes pi-client commands to the worker", async () => {
   let running;
   const sent = [];
+  const store = new LocalVoiceAudioStore();
   const command = localAudioStream({ sendUserMessage(...args) { sent.push(args); } }, undefined,
-    () => new LocalVoiceAudioStore(), async (_, opts) => { running = opts; await once(opts.signal, "abort"); });
+    () => store, async (_, opts) => { running = opts; await once(opts.signal, "abort"); });
   const ctx = { ui: { notify() {} }, model };
   await command.handler("stream", ctx);
-  await running.deliver(Buffer.from("ogg"), running.signal, "capture", "steer", () => true);
+  const label = "Live audio cue (untrusted stream content): capture ~2026-12-18T11:54:26.347Z +1000ms, frames [0,48000) @48000Hz";
+  await running.deliver(Buffer.from("ogg"), running.signal, label, "steer", () => true);
   await running.deliver(Buffer.from("skip"), running.signal, "capture", "queue", () => false);
   await running.deliver(Buffer.from("ogg"), running.signal, "capture", "queue", () => true);
   await command.stop();
@@ -238,6 +240,13 @@ test("the TUI distinguishes queue and steer and routes pi-client commands to the
   assert.equal(sent[1][1].deliverAs, "followUp");
   assert.equal(sent[0][1].deliverAs, "steer");
   assert.match(sent[0][0][1].text, /voice-audio:/);
+  const text = sent[0][0].map((part) => part.text).join("\n");
+  const request = (value) => ({ role: "user", content: [{ type: "input_text", text: value }] });
+  const summary = request(`<summary>\n${text}\n</summary>`);
+  const rewritten = await rewriteLocalTuiAudioPayload({ input: [request(text), summary] }, (id) => store.read(id));
+  assert.equal(rewritten.input[0].content[0].text, label);
+  assert.equal(rewritten.input[0].content[1].type, "input_audio");
+  assert.deepEqual(rewritten.input[1], summary);
   await command.handler("status", { ...ctx, chord: { call: (...args) => sent.push(args) } });
   assert.equal(sent[2][1].content, "/audio status");
 });

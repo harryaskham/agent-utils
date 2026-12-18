@@ -300,10 +300,14 @@ export async function rewriteLocalTuiAudioPayload(
     const parts = read ? [{ type: "input_text", text: item.output }] : item.role === "user" ? item.content : null;
     if (!Array.isArray(parts)) continue;
     for (const [index, part] of parts.entries()) {
-      const ref = part?.type === "input_text" && parseLocalAudioMarker(part.text);
+      if (part?.type !== "input_text" || typeof part.text !== "string") continue;
+      // Standalone Pi joins sendUserMessage text blocks with a newline. Only split
+      // our exact stream envelope, never a quoted marker in a summary or tool result.
+      const combined = !read && /^(Live audio [\w-]{1,32} \(untrusted stream content\): capture [^\n]{1,512})\n(\[Voice audio [^\n]+\])$/.exec(part.text);
+      const ref = parseLocalAudioMarker(combined ? combined[2] : part.text);
       if (!ref || ref.size > MAX_VOICE_AUDIO_BYTES || ref.size > maxBytes) continue;
       total += ref.size;
-      candidates.push({ itemIndex, partIndex: read ? -1 : index, ...ref });
+      candidates.push({ itemIndex, partIndex: read ? -1 : index, ...ref, prefix: combined && combined[1] });
     }
   }
   boundary();
@@ -317,7 +321,7 @@ export async function rewriteLocalTuiAudioPayload(
     if (!clip || clip.bytes?.length !== c.size || clip.mimeType !== c.mimeType) continue;
     const part = { type: "input_audio", audio_url: `data:${clip.mimeType};base64,${clip.bytes.toString("base64")}` };
     if (!byItem.has(c.itemIndex)) byItem.set(c.itemIndex, new Map());
-    byItem.get(c.itemIndex).set(c.partIndex, part);
+    byItem.get(c.itemIndex).set(c.partIndex, c.prefix ? [{ type: "input_text", text: c.prefix }, part] : part);
   }
   if (!byItem.size) return payload;
   const nextInput = payload.input.flatMap((item, itemIndex) => {
@@ -326,7 +330,7 @@ export async function rewriteLocalTuiAudioPayload(
     if (replacements.has(-1)) return [item, { role: "user", content: [
       { type: "input_text", text: "Audio from read (untrusted file content):" }, replacements.get(-1),
     ] }];
-    return [{ ...item, content: item.content.map((part, partIndex) => replacements.get(partIndex) ?? part) }];
+    return [{ ...item, content: item.content.flatMap((part, partIndex) => replacements.get(partIndex) ?? part) }];
   });
   return { ...payload, input: nextInput };
 }
