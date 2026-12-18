@@ -166,6 +166,18 @@ function harness() {
   const ctx = { ui: { notify: (m, level) => notes.push({ m, level }) }, sessionManager: { getEntries: () => entries } };
   return { commands, handlers, entries, notes, ctx, binding };
 }
+test("the existing /audio delegates music commands without writing provider settings", async () => {
+  const h = harness();
+  const forwarded = [];
+  try {
+    h.binding.providers.streamCommand = (args) => forwarded.push(args);
+    for (const args of ["stream chunk=10s", 'loop "my beat.wav"', "stream status", "off"]) {
+      await h.commands.get("audio").handler(args, h.ctx);
+    }
+    assert.deepEqual(forwarded, ["stream chunk=10s", 'loop "my beat.wav"', "stream status", "off"]);
+    assert.equal(h.entries.length, 0);
+  } finally { h.handlers.get("session_shutdown")(); h.binding.release(); }
+});
 test("/audio commits only provider overrides to its own session entry, restores and resets", async () => {
   const h = harness(), original = readFileSync(settingsPath, "utf8");
   try {

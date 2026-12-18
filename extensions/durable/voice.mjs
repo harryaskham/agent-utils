@@ -18,6 +18,7 @@ import { createAudioProviders } from "../lib/audio-providers.js";
 import { readPersistedSttSettings } from "../lib/realtime-settings.js";
 import { agentSettingsPath, readAgentSettings } from "../pi-graphics/agent-io.js";
 import { createVoiceCommands, createVoiceTask, createVoiceTools } from "../lib/durable-voice.js";
+import { durableAudioStream } from "../lib/durable-audio-stream.js";
 import { audioModelsFromSettings } from "../lib/voice-audio-input.js";
 import { aliasesFromSettings, voiceInsertFromSettings, voiceSendFromSettings, voiceTranscriptNoticeFromSettings } from "../lib/voice-settings.js";
 
@@ -41,6 +42,7 @@ function packagedExecutables() {
   } catch { return {}; }
 }
 
+const stream = durableAudioStream({ executables: packagedExecutables(), audioModels: audioModelsFromSettings(agentUtils) });
 const task = createVoiceTask({
   env: process.env,
   persisted: readSlice(readPersistedSttSettings),
@@ -56,7 +58,7 @@ const task = createVoiceTask({
 });
 
 // The call task, and the agent's end_call.
-export const extension = { name: "agent-utils-voice", tasks: [task], tools: createVoiceTools({ task }) };
+export const extension = { name: "agent-utils-voice", tasks: [task, stream.task], hooks: [stream.hook], tools: createVoiceTools({ task }) };
 
 // /call, /stt and /ptt.
-export const commands = createVoiceCommands({ task });
+export const commands = { ...createVoiceCommands({ task }), audio: stream.command };

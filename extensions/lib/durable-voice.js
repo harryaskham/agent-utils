@@ -68,7 +68,7 @@ export { VOICE_DOC };
 export const VOICE_TASK = "agent-utils.voice";
 export const DEFAULT_HANGUP_AFTER_MS = 5 * 60_000;
 /** Shape-compatible read token for Durable's built-in `pi.agent` doc (reads live model across switches). */
-const AGENT_DOC_READ = {
+export const AGENT_DOC_READ = {
   definition: {
     kind: "pi.agent",
     version: 1,
