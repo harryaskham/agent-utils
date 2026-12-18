@@ -267,6 +267,11 @@ export function createDurableMedia({
       } catch (error) { playError = errorText(error); }
     }
     const detail = [formatDuration(durationMs), mimeType, formatBytes(size)].filter(Boolean).join(", ");
+    const share = { ...item, title, ...(description ? { description } : {}) };
+    // Only opt in when our archive succeeded. The worker verifies the hash
+    // against the bytes it actually reads (the render path may have changed).
+    const digest = receipts.stored[0]?.sha256;
+    if (digest) Object.defineProperty(share, Symbol.for("pi-daemon.archivedAudio"), { value: digest });
     return {
       content: text([
         `Shared audio ${JSON.stringify(title)} (${detail}) with the operator.`,
@@ -274,7 +279,7 @@ export function createDurableMedia({
         playError ? `Host playback failed: ${playError}` : playing ? `Playing on the host via ${playing}.` : "",
       ]),
       details: {
-        media: [{ ...item, title, ...(description ? { description } : {}) }],
+        media: [share],
         sharedAudio: receipts,
         ...(durationMs !== undefined ? { durationMs } : {}),
         ...(playing ? { playing } : {}),

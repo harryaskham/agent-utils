@@ -123,9 +123,14 @@ and a separate cue only the agent hears:
   follow-up after the warning. Only the newest audio is tried again, or
   none of the rejected audio if it was a single clip. New clips still work. A
   compaction model sees text only; note important listening observations in
-  the conversation before the clips leave the recent-token window. Media
-  remains stored (about 21 MiB/hour per active stream; daemon limit 256 MiB
-  or 4096 items per session).
+  the conversation before the clips leave the recent-token window.
+* **Storage.** A continuous stream uses about 21 MiB/hour. On daemons with
+  audio retention, compaction frees temporary stream and `read` clips once
+  no chat or inbox in the session needs them. At the 256 MiB or 4096-item
+  limit, the daemon can also drop the oldest inactive `audio_share` copies
+  with a verified archive digest. Those old inline players expire; the
+  archive in `ag audio` stays. Ordinary uploads, unarchived shares, and old
+  unmarked files are not subject to this policy.
 
 ## Settings
 

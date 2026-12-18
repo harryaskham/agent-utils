@@ -95,7 +95,7 @@ export function durableAudioStream({ executables, audioModels, run = runAudioStr
           async deliver(bytes, signal, label, mode, valid, receipt) {
             const bridge = await liveMedia();
             if (signal.aborted || !current?.monitor) return;
-            const stored = await bridge.put(sessionId, bytes, "audio/ogg");
+            const stored = await bridge.put(sessionId, bytes, "audio/ogg", { temporaryAudio: true });
             const text = bridge.attachmentText({ ...stored, label: `stream-${config.id}-${sent + 1}.ogg` });
             if (signal.aborted || !valid()) return;
             await conversation.submit({ type: "input", whenBusy: mode === "queue" ? "followUp" : "steer", requestId: `audio-${config.owner}-${++sent}`,
