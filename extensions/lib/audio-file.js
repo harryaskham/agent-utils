@@ -1,7 +1,8 @@
 // Audio snapshots for standalone read and /audio loop. ffmpeg never gets a path or URL;
 // even a mislabelled playlist cannot make it open other files or a network connection.
 import { spawn } from "node:child_process";
-import { open } from "node:fs/promises";
+import { open, realpath } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, resolve } from "node:path";
@@ -67,8 +68,18 @@ export function convertMusic(bytes, { ffmpeg = "ffmpeg", raw = false, rate = 240
   });
 }
 
+// A linked extension need not have node_modules of its own. The Node CLI's
+// dist/index.js exports the running host's tool factory; prefer that exact version.
+async function loadReadHost() {
+  const entry = process.argv[1] && await realpath(process.argv[1]).catch(() => undefined);
+  if (entry && /[/\\]@earendil-works[/\\]pi-coding-agent[/\\]dist[/\\]cli\.js$/.test(entry)) {
+    return import(new URL("./index.js", pathToFileURL(entry)).href);
+  }
+  return import("@earendil-works/pi-coding-agent");
+}
+
 // Override only an enabled built-in. Keep Pi's schema, rendering and ordinary read path.
-export async function installAudioRead(pi, ctx, models, store, load = () => import("@earendil-works/pi-coding-agent")) {
+export async function installAudioRead(pi, ctx, models, store, load = loadReadHost) {
   if (ctx.chord || !pi.getActiveTools?.().includes("read")) return;
   const read = pi.getAllTools?.().find((tool) => tool.name === "read");
   if (read?.sourceInfo?.source !== "builtin") return;
