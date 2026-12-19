@@ -54,6 +54,17 @@ export function createCommitLookup(load = recentCommits, now = Date.now) {
 
 const data = value => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
+// Source lines often omit the repeated prefix (“lines 1569–71”).
+// Give the editor and the value check the same full endpoints, without
+// guessing at descending ranges, rollovers, paths or release numbers.
+function expandLineSpans(text) {
+  return text.replace(/(\blines?[ \t]+\(?`?)([1-9]\d{1,8})–(\d{1,8})\b(?!\.\d|\/)/gi,
+    (span, label, start, end) => {
+      if (end.length >= start.length || end <= start.slice(-end.length)) return span;
+      return label + start + " to " + start.slice(0, -end.length) + end;
+    });
+}
+
 // Reject obvious data loss rather than trusting a structurally valid summary.
 // Link targets, Markdown list markers and abbreviated hashes need not be spoken.
 function preservesValues(original, said, commits) {
@@ -109,7 +120,8 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
     recent: recent.slice(-4).map(({ role, text }) => ({ role, text: redactNarrationText(text).slice(-400) })),
   };
   stop.throwIfAborted();
-  const { input, lists } = controlLists(original);
+  const expanded = expandLineSpans(original);
+  const { input, lists } = controlLists(expanded);
   const response = await fetchImpl(`${endpoint.replace(/\/+$/, "")}/responses`, {
     method: "POST", redirect: "error", signal: stop,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
@@ -129,6 +141,6 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
     if (at < 0) throw new Error("changed controls");
     offset = at + list.length;
   }
-  if (!preservesValues(original, said, context.commits)) throw new Error("missing values");
+  if (!preservesValues(expanded, said, context.commits)) throw new Error("missing values");
   return said;
 }
