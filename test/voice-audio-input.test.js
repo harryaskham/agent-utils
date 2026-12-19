@@ -634,6 +634,7 @@ test("local /stt on gpt-6.3-astra uploads via /chord session.putMedia in pi-clie
     captures[0].feed(pcmSilence(300));
     await waitFor(() => sent.length === 1);
     assert.equal(putCalls.length, 1);
+    assert.equal(putCalls[0].temporaryAudio, true);
     assert.ok(putCalls[0].mimeType === "audio/ogg" || putCalls[0].mimeType === "audio/wav");
     assert.ok(Array.isArray(sent[0].content));
     assert.match(sent[0].content[0].text, /^\[Attachment "voice-turn-\d+\.(ogg|wav)" \(audio\/(ogg|wav), \d+ bytes\): ahp-session:\/s-cli\/content\/c{63}1\]$/);

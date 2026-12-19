@@ -3622,6 +3622,7 @@ export default function realtimeAgentExtension(pi) {
             const label = `voice-turn-${seq}.${audioExtension(encoded.mimeType)}`;
             if (typeof target?.chord?.call === "function") {
               const stored = await target.chord.call("session.putMedia", {
+                temporaryAudio: true,
                 data: encoded.bytes.toString("base64"),
                 mimeType: encoded.mimeType,
               });
