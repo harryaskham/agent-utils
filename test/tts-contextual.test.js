@@ -151,6 +151,19 @@ test("timeout uses rules; cancelling aborts HTTP without running any fallback", 
   assert.equal(calls, 2);
 });
 
+test("an all-digit shipped commit can use its local title without dropping a matching counter", async () => {
+  const lookup = createCommitLookup(async () => [["2776579facf8", "27765", "Split the review view"]]);
+  assert.deepEqual(await lookup("/repo", "rev 2776579. Shipped as 2776579 units."), {});
+  const input = "rev 2776579. Shipped as `2776579`.";
+  assert.deepEqual(await lookup("/repo", input), { 2776579: "Split the review view" });
+  for (const prefix of ["rev 2776579. ", ""]) {
+    const said = prefix + "Shipped as the commit that splits the review view.";
+    const w = createSpeechRewriter({ settings, env, cwd: () => process.cwd(), lookup,
+      fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), prefix ? said : "fallback " + input);
+  }
+});
+
 test("local history cache is lazy, bounded by cwd and time and requires an unambiguous hash", async t => {
   let calls = 0, now = 1;
   const lookup = createCommitLookup(async () => {

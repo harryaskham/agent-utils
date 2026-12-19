@@ -31,13 +31,20 @@ async function recentCommits(cwd) {
   return stdout.split("\n").map(line => line.split("\t"));
 }
 
+// Numeric Git abbreviations need an explicit cue. Check each occurrence:
+// a revision counter can have the very same digits as a mapped commit.
+function commitCue(text, offset) {
+  return /\b(?:commit|HEAD|sha|checkout|at)\s+`?$/i.test(text.slice(0, offset))
+    || /\bshipped as `$/i.test(text.slice(0, offset)) && /^\d{7,40}`/.test(text.slice(offset));
+}
+
 // One bounded cache per session, including misses; share concurrent lookups.
 export function createCommitLookup(load = recentCommits, now = Date.now) {
   let cache;
   return async (cwd, original) => {
     const commits = {};
     if (!cwd) return commits;
-    const references = [...original.matchAll(/(?<![\w/#-])([a-f0-9]{5,40})(?![\w/])/gi)].filter(m => /[a-f]/i.test(m[1]) || /\b(?:commit|HEAD|sha|checkout|at)\s+`?$/i.test(original.slice(0, m.index)));
+    const references = [...original.matchAll(/(?<![\w/#-])([a-f0-9]{5,40})(?![\w/])/gi)].filter(m => /[a-f]/i.test(m[1]) || commitCue(original, m.index));
     if (!references.length) return commits;
     if (cache?.cwd !== cwd || now() >= cache.expires) {
       cache = { cwd, expires: now() + 180_000, rows: load(cwd).catch(() => []) };
@@ -69,7 +76,11 @@ function expandLineSpans(text) {
 // Link targets, Markdown list markers and abbreviated hashes need not be spoken.
 function preservesValues(original, said, commits) {
   const source = original.replace(/\[([^\]]+)\]\([^\s)]+\)/g, "$1").replace(/^\s*\d+[.)]\s+/gm, "")
-    .replace(/\b[a-f0-9]{5,40}\b/gi, id => Object.hasOwn(commits, id) || (id.length >= 7 && /[a-f]/i.test(id)) ? "" : id);
+    .replace(/\b[a-f0-9]{5,40}\b/gi, (id, offset, text) => {
+      const mapped = Object.hasOwn(commits, id);
+      if (/^[0-9]+$/.test(id)) return mapped && commitCue(text, offset) ? "" : id;
+      return mapped || id.length >= 7 ? "" : id;
+    });
   // Compare both endpoints of a shortened release range in full. Otherwise a
   // correct expansion fails validation (1058 vs 0.12.1058), while ".1058" passes.
   const expanded = source.replace(/(?<![\w./])([vV]?\d+\.\d+)\.(\d+)–\.(\d+)\b(?!\/)/g, "$1.$2 to $1.$3");
