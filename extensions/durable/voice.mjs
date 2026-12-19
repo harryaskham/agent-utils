@@ -42,6 +42,7 @@ function packagedExecutables() {
   } catch { return {}; }
 }
 
+const video = durableAudioStream({ video: true, executables: packagedExecutables(), audioModels: audioModelsFromSettings(agentUtils) });
 const stream = durableAudioStream({ executables: packagedExecutables(), audioModels: audioModelsFromSettings(agentUtils) });
 const task = createVoiceTask({
   env: process.env,
@@ -58,7 +59,7 @@ const task = createVoiceTask({
 });
 
 // The call task, and the agent's end_call.
-export const extension = { name: "agent-utils-voice", tasks: [task, stream.task], hooks: [stream.hook], tools: createVoiceTools({ task }) };
+export const extension = { name: "agent-utils-voice", tasks: [task, stream.task, video.task], hooks: [stream.hook, video.hook], tools: createVoiceTools({ task }) };
 
 // /call, /stt and /ptt.
-export const commands = { ...createVoiceCommands({ task }), audio: stream.command };
+export const commands = { ...createVoiceCommands({ task }), audio: stream.command, video: video.command };

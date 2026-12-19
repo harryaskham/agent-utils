@@ -159,7 +159,7 @@
             chmod -R u+w $out
             echo '{ "type": "module" }' > $out/package.json
             ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              echo '{ "pacat": "${pkgs.pulseaudio}/bin/pacat", "pactl": "${pkgs.pulseaudio}/bin/pactl", "ffmpeg": "${pkgs.ffmpeg-headless}/bin/ffmpeg" }' > $out/extensions/durable/runtime-paths.json
+              echo '{ "pacat": "${pkgs.pulseaudio}/bin/pacat", "pactl": "${pkgs.pulseaudio}/bin/pactl", "ffmpeg": "${pkgs.ffmpeg-headless}/bin/ffmpeg", "ffprobe": "${pkgs.ffmpeg-headless}/bin/ffprobe" }' > $out/extensions/durable/runtime-paths.json
             ''}
             echo 'export * from "./extensions/durable/tts.mjs";' > $out/tts.mjs
             # image_share, audio_share and tendril_capture (bd-647b05).
@@ -196,6 +196,7 @@
               const budget = await import('$out/image-budget.mjs');
               if (budget.extension?.name !== 'agent-utils-image-budget' || budget.extension.hooks?.length !== 0) process.exit(1);
               const voice = await import('$out/voice.mjs');
+              if (typeof voice.commands?.video?.run !== 'function') process.exit(1);
               if (typeof voice.commands?.audio?.run !== 'function' || !voice.extension.tasks.some(t => t.definition.name === 'agent-utils.audio-stream')) process.exit(1);
               const loop = await import('$out/loop.mjs');
               const tuiTools = await import('$out/tools.mjs');

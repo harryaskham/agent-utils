@@ -133,6 +133,54 @@ and a separate cue only the agent hears:
   archive in `ag audio` stays. Ordinary uploads, unarchived shares, and old
   unmarked files are not subject to this policy.
 
+## Watching video
+
+```
+/video watch "first cut.mp4" id=film
+/video loop animation.webm id=motion chunk=10s
+/video stream latest.mp4 id=live chunk=30s send=queue
+/video list
+/video stop film
+/video resume film
+/video off all
+```
+
+Use a model with Responses vision and audio (such as Copilot Astra). No new
+tool is required. `read` accepts MP4, MOV, M4V, MKV, WebM, AVI and MPEG.
+For video, `offset` and `limit` are **seconds**, defaulting to the first
+300 seconds. For instance, `read({path:"cut.mp4",offset:45,limit:8})`
+looks at 45–53s. Source files can be up to 512 MiB. No player opens.
+
+- **watch** sends successive windows of a file once. **loop** starts over
+  at the end. **stream** follows a filename: publish complete playable
+  segments by atomic rename over that path. Start it before the first
+  segment arrives if needed. A fast producer can supersede intermediate
+  segments; this is not a recorder. No camera, desktop, network URL or
+  microphone is opened. Audio comes from the first embedded sound track.
+- **Delivery.** The first window is ready as soon as it decodes, then
+  file time paces the next windows. `chunk=30s` by default (1–300 whole
+  seconds). Only one window waits for the agent. `send=steer` can deliver
+  after tools or an answer; `send=queue` waits for an answer. Either can
+  **start a turn while idle**. Slow agents slow file playback. `notice=off`
+  suppresses send receipts. Up to four named watches, independent of audio
+  streams. Stop pauses; off ends the task. A daemon watch survives client
+  disconnects. Standalone Pi stops on exit.
+- **Fidelity and cost.** The endpoint does not take native MP4. It sees
+  timestamped frames ordered across and then down 3×3 JPEG sheets, plus
+  stereo Opus sound. Reads up to 12s sample at 4 fps, longer ones at 2 fps,
+  capped at 144 frames per window. A 30s chunk is 60 samples in 7 images.
+  Re-read short ranges to examine quick events. This is not frame-accurate.
+  Encoded visuals have an 8 MiB / 48-sheet local request budget, less when
+  the model limits image count. Sound shares the existing audio budget.
+  Older windows drop out of the request in batches. Stored text references
+  replay the same snapshot, never a re-read of an edited source file.
+- **Retention.** Derived sheets and sound are temporary, including silent
+  clips with no sound track. Compaction sweeps past windows outside active
+  branches; an ordinary permanent upload is not demoted. Standalone Pi
+  isolates the video cache per session (1 GiB on disk, 96 MiB in memory
+  for unsaved sessions). Source files and external archives are untouched.
+  Requires ffmpeg and ffprobe with fd support, MJPEG and libopus.
+
 ### Reclaiming pre-retention sessions
 
 Run `python3 scripts/mark-legacy-audio.py PATH_TO_SESSION` on the host to
