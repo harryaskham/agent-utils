@@ -365,7 +365,9 @@ For a possible hash, a local read of the last 64 commits at HEAD is cached
 per session and working directory for three minutes. Only matching subjects
 go to the model. Git must recognise a unique prefix of at least five characters.
 For example, `I reverted commit abcde` can become “I reverted the commit that
-adds the new tab button.” Unmatched hashes use the short spelling instead.
+adds the new tab button.” A numeric prefix in a release note like
+`` Shipped as `2776579` `` can also match local history. A matching revision
+counter still has to be read in full. Unmatched hashes use the short spelling instead.
 Model output is spoken directly, **not** passed through another rewrite. On
 an unavailable endpoint, timeout (default 20 seconds), malformed response or
 missing numeric values, the original goes through the profile's fallback
