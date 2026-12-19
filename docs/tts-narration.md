@@ -370,6 +370,9 @@ A marked numeric Git prefix without a local title can be shortened to its
 first four spoken digits; a matching revision counter still needs its full value.
 Queued contributions need a bead or another Git hash alongside the numeric
 reference. An author name alone is not enough.
+A labelled, backtick-quoted choice UUID becomes “choice ID”. Single-dash
+option names such as `-timeout` are flags, not negative quantities; a second
+file line reference such as `:64` keeps its line number.
 
 For a possible hash, a local read of the last 64 commits at HEAD is cached
 per session and working directory for three minutes. Only matching subjects
