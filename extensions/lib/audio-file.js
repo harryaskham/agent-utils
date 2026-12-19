@@ -1,5 +1,7 @@
 // Audio snapshots for standalone read and /audio loop. ffmpeg never gets a path or URL;
 // even a mislabelled playlist cannot make it open other files or a network connection.
+import { VIDEO_FILE } from "./video.js";
+import { videoRange, localVideoPut } from "./video-watch.js";
 import { spawn } from "node:child_process";
 import { open, realpath } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -79,7 +81,7 @@ async function loadReadHost() {
 }
 
 // Override only an enabled built-in. Keep Pi's schema, rendering and ordinary read path.
-export async function installAudioRead(pi, ctx, models, store, load = loadReadHost) {
+export async function installAudioRead(pi, ctx, models, store, load = loadReadHost, videoStore = store) {
   if (ctx.chord || !pi.getActiveTools?.().includes("read")) return;
   const read = pi.getAllTools?.().find((tool) => tool.name === "read");
   if (read?.sourceInfo?.source !== "builtin") return;
@@ -88,6 +90,13 @@ export async function installAudioRead(pi, ctx, models, store, load = loadReadHo
     ...createReadToolDefinition(ctx.cwd),
     async execute(id, args, signal, update, active) {
       const current = active ?? ctx;
+      if (VIDEO_FILE.test(args.path) && current.model?.input?.includes("image") && modelSupportsAudioInput(current.model, models)) {
+        const result = await videoRange(audioPath(args.path, current.cwd), {
+          start: args.offset, seconds: args.limit, signal, maxImages: current.model.inputLimits?.images?.maxPerRequest,
+        });
+        const text = await result.save(localVideoPut(videoStore(current)));
+        return { content: [{ type: "text", text }] };
+      }
       const type = audioType(args.path);
       if (!type || !modelSupportsAudioInput(current.model, models)) {
         return createReadToolDefinition(current.cwd).execute(id, args, signal, update, current);

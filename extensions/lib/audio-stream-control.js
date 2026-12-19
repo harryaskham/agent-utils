@@ -80,6 +80,7 @@ function elapsed(start) {
 }
 
 export function streamStatus(config, sent = 0, head = "") {
+  if (config.video) return [`${config.id} · ${config.video} ${config.path}`, `chunk=${config.ms / 1000}s send=${config.send}`, `${sent} sent`, elapsed(config.startedAt), head].filter(Boolean).join(" · ");
   return [
     `${config.id} · ${config.action}${config.path ? ` ${config.path}` : ""}`,
     config.name && `route to ${config.name}`, `source=${config.source}`,
@@ -90,10 +91,10 @@ export function streamStatus(config, sent = 0, head = "") {
 }
 
 // Display only: never put acknowledgements into the model's transcript.
-export function streamReceipt(id, count, { duration, lost, boundary }) {
+export function streamReceipt(id, count, { duration, lost, boundary }, kind = "audio") {
   const seconds = (ms) => `${Number((ms / 1000).toFixed(2))}s`;
   return [
-    `audio:${id}`, `sent #${count}`, seconds(duration),
+    `${kind}:${id}`, `sent #${count}`, seconds(duration),
     boundary === "steering" ? "overflow steer" : boundary === "interrupt" ? "overflow" : "",
     lost && `dropped ${seconds(lost)}`,
   ].filter(Boolean).join(" · ");
@@ -105,12 +106,12 @@ export function controlStreams(command, entries, head = () => "") {
   const { action, target } = command;
   if (action === "stream" || action === "loop") {
     if (entries.some((e) => e.config.id === command.id)) throw new Error(`Stream ${command.id} already exists`);
-    if (entries.length >= MAX_STREAMS) throw new Error(`At most ${MAX_STREAMS} streams; /audio stream list`);
+    if (entries.length >= MAX_STREAMS) throw new Error(`At most ${MAX_STREAMS} streams; ${command.video ? "/video list" : "/audio stream list"}`);
     return null;
   }
   const selected = entries.filter((e) => (!command.loopsOnly || e.config.path) && (!target || target === "all" || target === e.config.id));
   if (!selected.length) return target && target !== "all" ? `No such stream: ${target}` : "Audio off";
-  const list = () => selected.map((e) => `${streamStatus(e.config, e.sent, head(e))} · ${e.stop ? "stopping" : e.monitor ? "monitoring" : "playback only"}`).join("\n");
+  const list = () => selected.map((e) => `${streamStatus(e.config, e.sent, head(e))} · ${e.stop ? "stopping" : e.monitor ? "monitoring" : e.config.video ? "paused" : "playback only"}`).join("\n");
   if (action === "status") return list();
   if (!target && selected.length > 1) return `Specify a stream id or all:\n${list()}`;
   if (action === "set") for (const entry of selected) checked({ ...entry.config, ...command.patch });

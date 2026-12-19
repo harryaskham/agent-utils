@@ -84,6 +84,9 @@ import { spawnSync } from "node:child_process";
 import { parseEnvStyleArgs } from "./lib/env-args.js";
 import { sttEnvUpdates } from "./lib/stt-session-values.js";
 import { installAudioRead } from "./lib/audio-file.js";
+import { LocalVideoStore, videoStoreDirectory } from "./lib/local-video-store.js";
+import { VIDEO_USAGE } from "./lib/video-watch.js";
+import { expandVideos } from "./lib/video.js";
 import { localAudioStream } from "./lib/local-audio-stream.js";
 import { setCallOutput as publishSpeechOutput, describeCallOutput } from "./lib/call-audio.js";
 import { effectiveLocalMic, overlayCommand, planLocalVoice, splitLocalVoiceValues } from "./lib/local-voice.js";
@@ -3014,6 +3017,14 @@ export default function realtimeAgentExtension(pi) {
   };
   let audioReadInstalled = false;
   const music = localAudioStream(pi, localAudioModels, getLocalAudioStore);
+  let videoStore;
+  const getVideoStore = (ctx) => {
+    const dir = videoStoreDirectory(ctx?.sessionManager);
+    if (!videoStore || videoStore.directory !== dir) videoStore = new LocalVideoStore(dir);
+    return videoStore;
+  };
+  const video = localAudioStream(pi, localAudioModels, getVideoStore, undefined, true);
+  pi.registerCommand("video", { description: VIDEO_USAGE, handler: video.handler });
   // /audio already belongs to audio-providers.js. Share the same session binding as /stt.
   audioBinding.providers.streamCommand = music.handler;
   const effectiveLocalInsert = (ctx) => resolveVoiceInsertMode(localInsertSetting(), ctx?.model, { audioModels: localAudioModels });
@@ -3138,11 +3149,17 @@ export default function realtimeAgentExtension(pi) {
   pi.on("before_provider_request", async (event, ctx) => {
     if (!modelSupportsAudioInput(ctx?.model, localAudioModels)) return undefined;
     const store = getLocalAudioStore(ctx);
-    const replaced = await rewriteLocalTuiAudioPayload(event.payload, (id) => store.read(id),
+    const canWatch = ctx.model.input?.includes("image");
+    const movie = getVideoStore(ctx);
+    const expanded = canWatch ? await expandVideos(event.payload, "voice-audio://", (id) => movie.read(id),
+      (ref) => localAudioMarkerText({ label: "soundtrack.ogg", id: ref.uri.slice("voice-audio://".length), mimeType: "audio/ogg", size: ref.size }),
+      ctx.model.inputLimits?.images?.maxPerRequest) : event.payload;
+    const replaced = await rewriteLocalTuiAudioPayload(expanded, async (id) => await store.read(id) ?? movie.read(id),
       ctx.model.id?.toLowerCase() === "gpt-6.3-astra" ? ASTRA_AUDIO_LIMITS : undefined, audioDurations, audioRecovery);
     if (audioReadInstalled && Array.isArray(replaced?.tools) && replaced.tools.some((t) => t.name === "read" && t.type === "function")) {
       return { ...replaced, tools: replaced.tools.map((t) => t.name === "read" && t.type === "function"
-        ? { ...t, description: t.description + " Also reads audio files (WAV, MP3, Ogg/Opus, FLAC, M4A, WebA, .pcm s16le mono 24 kHz) as native audio." }
+        ? { ...t, description: t.description + " Also reads audio files (WAV, MP3, Ogg/Opus, FLAC, M4A, WebA, .pcm s16le mono 24 kHz) as native audio." +
+          (canWatch ? " Video (MP4/MOV/MKV/WebM/AVI/MPEG): timed sampled frames and sound; offset and limit in seconds, default first 300s. Shorter excerpts give denser samples." : "") }
         : t) };
     }
     return replaced === event.payload ? undefined : replaced;
@@ -3157,7 +3174,7 @@ export default function realtimeAgentExtension(pi) {
   pi.on("session_start", (_event, ctx) => {
     audioRecovery = new AudioRecovery();
     session.lastCtx = ctx;
-    const readReady = installAudioRead(pi, ctx, localAudioModels, getLocalAudioStore)
+    const readReady = installAudioRead(pi, ctx, localAudioModels, getLocalAudioStore, undefined, getVideoStore)
       .then((installed) => { if (installed) audioReadInstalled = true; })
       .catch((error) => ctx.ui.notify(`Audio read unavailable: ${error.message}`, "warning"));
     refreshSpeechIndicator();
@@ -3266,7 +3283,8 @@ export default function realtimeAgentExtension(pi) {
 
   pi.on("session_shutdown", async () => {
     speechSessionClosed = true;
-    await music.stop();
+    await Promise.all([music.stop(), video.stop()]);
+    videoStore = undefined;
     if (audioBinding.providers.streamCommand === music.handler) delete audioBinding.providers.streamCommand;
     config.autoReconnect = false;
     try { pi.events?.off?.(INPUT_ACTION_EVENT, choiceFreeformInputHandler); } catch {}
@@ -3308,6 +3326,7 @@ export default function realtimeAgentExtension(pi) {
   });
 
   pi.on("session_compact", async (_event, ctx) => {
+    if (!ctx.chord && videoStore) await getVideoStore(ctx).compact(ctx.sessionManager).catch((error) => ctx.ui?.notify?.(`Video cleanup: ${error.message}`, "warning"));
     if (!isRealtimeModel(ctx?.model) && !session.current && !session.connected) return undefined;
     // Compaction rewrites Pi's message array; reset the realtime history cursor
     // so the next turn forwards the compact summary and retained messages rather
@@ -3322,6 +3341,7 @@ export default function realtimeAgentExtension(pi) {
 
   pi.on("model_select", (event, ctx) => {
     if (!modelSupportsAudioInput(event.model, localAudioModels)) void music.stop();
+    if (!event.model?.input?.includes("image") || !modelSupportsAudioInput(event.model, localAudioModels)) void video.stop();
     if (isRealtimeModel(event.model)) {
       config.model = normalizeRealtimeModelId(event.model.id);
       session.showStatusWidget(ctx);

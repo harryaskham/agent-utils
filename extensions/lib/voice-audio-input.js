@@ -240,7 +240,7 @@ export class LocalVoiceAudioStore {
     if (buf.length > MAX_VOICE_AUDIO_BYTES) throw new Error(`voice audio clip is ${buf.length} bytes, over ${MAX_VOICE_AUDIO_BYTES}`);
     const id = createHash("sha256").update(mimeType).update("\n").update(buf).digest("hex");
     this.memory.set(id, { bytes: buf, mimeType });
-    while (this.memory.size > 64) this.memory.delete(this.memory.keys().next().value);
+    while (this.memory.size > (this.maxCachedItems ?? 64)) this.memory.delete(this.memory.keys().next().value);
     if (this.directory) {
       await mkdir(this.directory, { recursive: true, mode: 0o700 });
       await writeFile(join(this.directory, `${id}.json`), JSON.stringify({ mimeType }), { mode: 0o600 });
