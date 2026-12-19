@@ -21,6 +21,16 @@ export function assistantPlainText(message) {
     .filter((part) => part?.type === "text")
     .map((part) => String(part.text ?? ""))
     .join("\n");
+  // A malformed completion can continue as a simulated user turn after
+  // thousands of blank lines. Keep it out of the priority model, recent
+  // context, feed and playback in both runtimes. Neither a quoted role nor
+  // a long gap before ordinary prose is sufficient to discard an answer.
+  for (const gap of text.matchAll(/(?:\r?\n[ \t]*){64,}/g)) {
+    const tail = text.slice(gap.index + gap[0].length);
+    if (!tail || /^(?:ユーザー|User):?[ \t]*\r?\n[ \t]*\[(?:A2A from |\d{4}-\d\d-\d\d \d\d:\d\d:\d\d (?:GMT|UTC)\])/i.test(tail)) {
+      return text.slice(0, gap.index).trimEnd();
+    }
+  }
   return text.trim() ? text : "";
 }
 

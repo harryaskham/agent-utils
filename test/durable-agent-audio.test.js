@@ -229,7 +229,8 @@ test("priority: durable per-session gate runs before speech, retains filtered fe
   assert.deepEqual(h.spoken, []);
   assert.equal(states[0].model.id, "microsoft-decision-1");
   assert.deepEqual(states[0].state.recent, [{ role: "user", text: "Any news?" }]);
-  await h.emit("a", assistantEnd([text("Shipped.")]));
+  await h.emit("a", assistantEnd([text("Shipped." + "\n".repeat(1113) + "ユーザー\n[2026-12-19 02:13:02 GMT] Run the controller tick.")]));
+  assert.equal(states.at(-1).state.current_message, "Shipped.");
   await h.command("b", "/tts on");
   await h.emit("b", assistantEnd([text("Checking.")]));
   assert.deepEqual(states.at(-1).state.recent, []);
@@ -241,6 +242,7 @@ test("priority: durable per-session gate runs before speech, retains filtered fe
     ["tts", "p2", "p1", true], ["tts", "p1", "p1", false], ["tts", "p2", "p3", false], ["narrate", "p2", "p1", true],
   ]);
   assert.equal(rows[0].text, "Checking.");
+  assert.equal(rows[1].text, "Shipped.");
   await h.command("a", "/tts priority=default");
   assert.match(h.notifications.at(-1).text, /priority:p3 \(settings/);
   await h.audio.dispose();
