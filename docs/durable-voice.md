@@ -126,12 +126,23 @@ and a separate cue only the agent hears:
   compaction model sees text only; note important listening observations in
   the conversation before the clips leave the recent-token window.
 * **Storage.** A continuous stream uses about 21 MiB/hour. On daemons with
-  audio retention, compaction frees temporary stream and `read` clips once
-  no chat or inbox in the session needs them. At the 256 MiB or 4096-item
+  audio retention, compaction frees temporary voice, stream and `read` clips once
+  no chat or inbox in the session needs them. At the 1 GiB or 16384-item
   limit, the daemon can also drop the oldest inactive `audio_share` copies
   with a verified archive digest. Those old inline players expire; the
   archive in `ag audio` stays. Ordinary uploads, unarchived shares, and old
   unmarked files are not subject to this policy.
+
+### Reclaiming pre-retention sessions
+
+Run `python3 scripts/mark-legacy-audio.py PATH_TO_SESSION` on the host to
+audit a session without waking it. With pi-daemon **stopped**, repeat with
+`--apply-offline` to mark eligible sidecars. The script checks exact read
+results, recorder submission IDs and independent archive copies (use
+`--archive DIR` for a custom audio root). Any other reference protects a
+duplicate. It never deletes media or edits the database. The next compaction
+or quota check does normal collection across all active histories and inboxes.
+The audit reports candidates, not guaranteed freed space.
 
 ## Settings
 

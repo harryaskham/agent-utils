@@ -87,7 +87,7 @@ Only a terminal that shows kitty graphics paints: where pi-tui detects none, or 
 | `firstChars`, `minChars` | `160`, `2000` | new output needed: for a run's first painting, then for each next |
 | `maxPerRun`, `maxImages`, `minSet` | `3`, `8`, `3` | paintings an agent run may have |
 | `slotImages` | `8` | paintings a pi-daemon session's backdrop slot keeps (`images` at runtime) |
-| `slotImageBytes` | `900000` | each painting stored in the session's media at most this size (a scaled-down PNG); a painting that leaves the ring is given back with pi-daemon's `ui.release` once the slot no longer lists it (bd-8620a0; hosts without it keep the file). A session whose media store is full (pi-daemon keeps 256 MiB a session) stops painting for 30 minutes, then tries again |
+| `slotImageBytes` | `900000` | each painting stored in the session's media at most this size (a scaled-down PNG); a painting that leaves the ring is given back with pi-daemon's `ui.release` once the slot no longer lists it (bd-8620a0; hosts without it keep the file). A session whose media store is full (pi-daemon keeps 1 GiB a session) stops painting for 30 minutes, then tries again |
 | `daemon` | `watched` | pi-daemon sessions that paint: `watched`, `manual`, `all` |
 | `budgetConcurrent`, `budgetPerMinute`, `budgetPerHour` | `1`, `1`, `12` | one process's painting budget, every session together (`concurrent`, `per-minute`, `per-hour` at runtime) |
 | `overridesEpoch` | `0` | raise it to drop every session's own `/thoughts` settings once |

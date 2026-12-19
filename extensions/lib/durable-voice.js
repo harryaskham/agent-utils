@@ -469,7 +469,7 @@ class VoiceCall {
       if (media) {
         try {
           const encoded = await this.deps.encodeAudio(pcmAudio, { ffmpeg: this.deps.executables.ffmpeg || "ffmpeg" });
-          const stored = await media.put(this.sessionId, encoded.bytes, encoded.mimeType);
+          const stored = await media.put(this.sessionId, encoded.bytes, encoded.mimeType, { temporaryAudio: true });
           const label = `voice-turn-${number}.${audioExtension(stored.mimeType)}`;
           const formatRef = typeof media.attachmentText === "function" ? media.attachmentText : daemonAttachmentText;
           attachmentBlockText = formatRef({ label, uri: stored.uri, mimeType: stored.mimeType, size: stored.size });
