@@ -119,6 +119,28 @@ test("short issue ranges are complete and Markdown destination padding is not da
   assert.equal(await w.rewrite(original, { priority: "p1" }), "fallback " + original);
 });
 
+test("choice UUID labels, command flags and repeated file locations have spoken forms", async () => {
+  const id = "choice-01a29064-1683-7bd2-a96b-798947212455";
+  const input = "Choice `" + id + "`. Added `-timeout` (default 15m). `DockStyleTest.kt:48` and `:64`.";
+  const full = "Choice ID. Added timeout flag (default 15 minutes). DockStyleTest.kt lines 48 and 64.";
+  for (const said of [full, full.replace("64", "67"), full.replace("15", "50")]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    const result = await w.rewrite(input, { priority: "p1" });
+    assert.ok(sent.endsWith("<original>Choice ID. Added timeout flag (default 15m). DockStyleTest.kt lines 48 and 64.</original>"));
+    assert.equal(result, said === full ? full : "fallback " + input);
+  }
+  const plain = "Keep /tmp/" + id + "/data, `-1.327`, `--mail` and `-x`.";
+  const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+    assert.ok(JSON.parse(options.body).input.endsWith("<original>" + plain + "</original>"));
+    return reply({ rewritten_text: plain });
+  } });
+  assert.equal(await w.rewrite(plain, { priority: "p2" }), plain);
+});
+
 test("abbreviated releases require the correct full endpoint, not just a matching suffix", async () => {
   const input = "Harbour 0.12.1055–.1058";
   const run = said => createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) }).rewrite(input, { priority: "p1" });

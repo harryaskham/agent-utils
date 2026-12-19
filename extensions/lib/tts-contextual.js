@@ -88,6 +88,15 @@ function expandReferenceSpans(text) {
     });
 }
 
+// Marked CLI options are names, not negative values. A generated choice
+// handle following its label is opaque, not another "choice" or a quantity.
+// Only collapse a complete standalone handle, never a path component.
+function speechLabels(text) {
+  return text.replace(/\b([Cc]hoice)[ \t]+`choice-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}`(?![\w/])/g, "$1 ID")
+    .replace(/`-([a-z][a-z-]+)`(?![\w/])/g, "$1 flag")
+    .replace(/`([\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+)` and `:(\d+)`/g, "$1 lines $2 and $3");
+}
+
 // A parenthetical release update may continue the same series after a
 // shortened range. Only carry the prefix into explicitly labelled builds;
 // decimals, paths and a new sentence don't inherit it.
@@ -177,7 +186,7 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
     recent: recent.slice(-4).map(({ role, text }) => ({ role, text: redactNarrationText(text).slice(-400) })),
   };
   stop.throwIfAborted();
-  const expanded = expandReleaseUpdates(expandReferenceSpans(original));
+  const expanded = expandReleaseUpdates(expandReferenceSpans(speechLabels(original)));
   const { input, lists } = controlLists(expanded);
   const response = await fetchImpl(`${endpoint.replace(/\/+$/, "")}/responses`, {
     method: "POST", redirect: "error", signal: stop,
