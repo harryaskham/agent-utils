@@ -80,6 +80,27 @@ test("the separator before an arrow key is not another keypress", async () => {
   assert.equal(await w.rewrite(plain, { priority: "p1" }), plain);
 });
 
+test("abbreviated line numbers reach both editor and validator in full", async () => {
+  const original = "Read lines `1569–71` and lines (163–65).";
+  const correct = "Read lines 1569 to 1571 and lines 163 to 165.";
+  for (const said of [correct, correct.replace("1571", "71"), correct.replace("165", "175")]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    const result = await w.rewrite(original, { priority: "p1" });
+    assert.ok(sent.endsWith("<original>Read lines `1569 to 1571` and lines (163 to 165).</original>"));
+    assert.equal(result, said === correct ? correct : "fallback " + original);
+  }
+  const plain = "Lines 106–104, lines 198–02, lines 1569–71.3 and /lines/1569–71.";
+  const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+    assert.ok(JSON.parse(options.body).input.endsWith("<original>" + plain + "</original>"));
+    return reply({ rewritten_text: plain });
+  } });
+  assert.equal(await w.rewrite(plain, { priority: "p1" }), plain);
+});
+
 test("abbreviated releases require the correct full endpoint, not just a matching suffix", async () => {
   const input = "Harbour 0.12.1055–.1058";
   const run = said => createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) }).rewrite(input, { priority: "p1" });
