@@ -109,6 +109,30 @@ test("abbreviated releases require the correct full endpoint, not just a matchin
   assert.equal(await run("Harbour 0.12.1055 to 0.13.1058"), "fallback " + input);
 });
 
+test("parenthetical build updates keep the release series, not just matching suffixes", async () => {
+  const input = "Harbour `0.12.1102–.1104` (`.1105` uploading; `.1101–.1102` release suites green).";
+  const full = "Harbour 0.12.1102 to 0.12.1104 (0.12.1105 uploading; 0.12.1101 to 0.12.1102 release suites green).";
+  for (const said of [full, full.replace("0.12.1101", "0.13.1101"), full.replace("0.12.1105", ".1105")]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    const result = await w.rewrite(input, { priority: "p1" });
+    assert.ok(sent.includes("(`0.12.1105` uploading; `0.12.1101 to 0.12.1102` release"));
+    assert.equal(result, said === full ? full : "fallback " + input);
+  }
+  for (const rest of ["(.125 seconds; /.123/file); .1105 uploading.", "(1.0.111 verified; .112 queued)."]) {
+    const original = "0.12.1102–.1104 " + rest;
+    const correct = "0.12.1102 to 0.12.1104 " + rest;
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+      assert.ok(JSON.parse(options.body).input.includes(original));
+      return reply({ rewritten_text: correct });
+    } });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), correct);
+  }
+});
+
 test("route validation rejects cycles, missing catch-all, unknown targets and unsupported matchers", () => {
   for (const routes of [{ "*": "adaptive" }, { "*": "toString" }, { p0: "off" }, { "*": "off", p4: "off" }]) {
     const cfg = resolveRewriteSettings({ profile: "adaptive", profiles: { adaptive: { routes, command: "cat" } } }, {});
