@@ -33,9 +33,14 @@ async function recentCommits(cwd) {
 
 // Numeric Git abbreviations need an explicit cue. Check each occurrence:
 // a revision counter can have the very same digits as a mapped commit.
+function markedCommit(text, offset) {
+  return /\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged into `?[\w.-]+`? at|commit) `$/i.test(text.slice(0, offset))
+    && /^\d{7,40}`/.test(text.slice(offset));
+}
+
 function commitCue(text, offset) {
   return /\b(?:commit|HEAD|sha|checkout|at)\s+`?$/i.test(text.slice(0, offset))
-    || /\bshipped as `$/i.test(text.slice(0, offset)) && /^\d{7,40}`/.test(text.slice(offset));
+    || markedCommit(text, offset);
 }
 
 // One bounded cache per session, including misses; share concurrent lookups.
@@ -61,11 +66,11 @@ export function createCommitLookup(load = recentCommits, now = Date.now) {
 
 const data = value => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-// Source lines often omit the repeated prefix (“lines 1569–71”).
+// Line and issue references often omit the repeated prefix (“lines 1569–71”, “#4906–08”).
 // Give the editor and the value check the same full endpoints, without
 // guessing at descending ranges, rollovers, paths or release numbers.
-function expandLineSpans(text) {
-  return text.replace(/(\blines?[ \t]+\(?`?)([1-9]\d{1,8})–(\d{1,8})\b(?!\.\d|\/)/gi,
+function expandReferenceSpans(text) {
+  return text.replace(/(\blines?[ \t]+\(?`?|(?<![\w./])#)([1-9]\d{1,8})–(\d{1,8})\b(?!\.\d|\/)/gi,
     (span, label, start, end) => {
       if (end.length >= start.length || end <= start.slice(-end.length)) return span;
       return label + start + " to " + start.slice(0, -end.length) + end;
@@ -86,10 +91,25 @@ function expandReleaseUpdates(text) {
 // Reject obvious data loss rather than trusting a structurally valid summary.
 // Link targets, Markdown list markers and abbreviated hashes need not be spoken.
 function preservesValues(original, said, commits) {
-  const source = original.replace(/\[([^\]]+)\]\([^\s)]+\)/g, "$1").replace(/^\s*\d+[.)]\s+/gm, "")
+  let spokenText = said.toLowerCase();
+  const source = original.replace(/\[([^\]]+)\]\([ \t]*(?:[^()\s]|\([^()\s]*\))+[ \t]*\)/g, "$1").replace(/^\s*\d+[.)]\s+/gm, "")
     .replace(/\b[a-f0-9]{5,40}\b/gi, (id, offset, text) => {
       const mapped = Object.hasOwn(commits, id);
-      if (/^[0-9]+$/.test(id)) return mapped && commitCue(text, offset) ? "" : id;
+      if (/^[0-9]+$/.test(id)) {
+        if (mapped && commitCue(text, offset)) return "";
+        // Only accept a shortened unmapped numeric commit when its first
+        // four digits were actually spelled out, once per occurrence.
+        if (markedCommit(text, offset)) {
+          const digits = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+          const prefix = [...id.slice(0, 4)].map(n => digits[n]).join(" ");
+          const match = new RegExp("\\b" + prefix + "\\b");
+          if (match.test(spokenText)) {
+            spokenText = spokenText.replace(match, "…");
+            return "";
+          }
+        }
+        return id;
+      }
       return mapped || id.length >= 7 ? "" : id;
     });
   // Compare both endpoints of a shortened release range in full. Otherwise a
@@ -142,7 +162,7 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
     recent: recent.slice(-4).map(({ role, text }) => ({ role, text: redactNarrationText(text).slice(-400) })),
   };
   stop.throwIfAborted();
-  const expanded = expandReleaseUpdates(expandLineSpans(original));
+  const expanded = expandReleaseUpdates(expandReferenceSpans(original));
   const { input, lists } = controlLists(expanded);
   const response = await fetchImpl(`${endpoint.replace(/\/+$/, "")}/responses`, {
     method: "POST", redirect: "error", signal: stop,
