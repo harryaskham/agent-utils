@@ -368,6 +368,8 @@ is followed by `(.1105 uploading)`, that build also keeps the `0.12` prefix.
 Short references such as `#4906–08` must retain the full endpoint (4908).
 A marked numeric Git prefix without a local title can be shortened to its
 first four spoken digits; a matching revision counter still needs its full value.
+Queued contributions need a bead or another Git hash alongside the numeric
+reference. An author name alone is not enough.
 
 For a possible hash, a local read of the last 64 commits at HEAD is cached
 per session and working directory for three minutes. Only matching subjects
