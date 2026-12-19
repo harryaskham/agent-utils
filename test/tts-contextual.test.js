@@ -101,6 +101,24 @@ test("abbreviated line numbers reach both editor and validator in full", async (
   assert.equal(await w.rewrite(plain, { priority: "p1" }), plain);
 });
 
+test("short issue ranges are complete and Markdown destination padding is not data", async () => {
+  const input = "Checks (`#4906–08`, `#4911–12`). [Phone]( /tmp/odd-b1676/390.png )";
+  const full = "Checks 4906 to 4908, 4911 to 4912. Phone.";
+  for (const said of [full, full.replace("4908", "08"), full.replace("4912", "4922")]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    const result = await w.rewrite(input, { priority: "p1" });
+    assert.ok(sent.includes("(`#4906 to 4908`, `#4911 to 4912`)"));
+    assert.equal(result, said === full ? full : "fallback " + input);
+  }
+  const original = "Keep [390]( /tmp/123 ) and /foo/#4906–08.";
+  const w = createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: "Keep and /foo/#4906–08." }) });
+  assert.equal(await w.rewrite(original, { priority: "p1" }), "fallback " + original);
+});
+
 test("abbreviated releases require the correct full endpoint, not just a matching suffix", async () => {
   const input = "Harbour 0.12.1055–.1058";
   const run = said => createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) }).rewrite(input, { priority: "p1" });
@@ -186,6 +204,18 @@ test("an all-digit shipped commit can use its local title without dropping a mat
       fetchImpl: async () => reply({ rewritten_text: said }) });
     assert.equal(await w.rewrite(input, { priority: "p1" }), prefix ? said : "fallback " + input);
   }
+});
+
+test("unmapped numeric patches and landed commits need one correctly spelled prefix each", async () => {
+  const input = "Local patch `03980650`. Landed on main at `571345155`. Local patch `03980650`. Rev 03980650.";
+  const full = "Local patch zero three nine eight. Landed on main at five seven one three. Local patch zero three nine eight. Rev 03980650.";
+  for (const said of [full, full.replace("zero three nine eight", ""), full.replace("five seven one three", "five seven one two"), full.replace("Rev 03980650.", "")]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
+  }
+  const lookup = createCommitLookup(async () => [["03980650abc", "03980", "Reduce test time"]]);
+  assert.deepEqual(await lookup("/repo", "Local patch `03980650`."), { "03980650": "Reduce test time" });
+  assert.deepEqual(await lookup("/repo", "Rev `03980650`."), {});
 });
 
 test("local history cache is lazy, bounded by cwd and time and requires an unambiguous hash", async t => {
