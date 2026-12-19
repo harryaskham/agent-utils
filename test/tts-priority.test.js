@@ -95,12 +95,36 @@ test("priority: P3 never waits for its classification; stricter thresholds gate 
 });
 
 test("priority: no classifier, invalid answer, error and timeout pass without pretending to know the tier", async () => {
-  for (const classify of [undefined, () => answer("bad"), () => { throw Error("offline"); }, () => new Promise(() => {})]) {
-    const { submit, feed, spoken } = harness(classify, { threshold: "p0", timeoutMs: 100 });
+  for (const [priorityFailure, classify] of [
+    ["unavailable", undefined],
+    ["invalid", () => answer("bad")],
+    ["error", () => { throw Error("private request detail"); }],
+    ["error", () => ({ stopReason: "error", errorMessage: "private provider detail" })],
+    ["timeout", () => new Promise(() => {})],
+  ]) {
+    const { gate, submit, feed, spoken } = harness(classify, { threshold: "p0", timeoutMs: 100 });
     await submit("alert");
     assert.deepEqual(spoken, ["alert"]);
-    assert.deepEqual(feed, [{ text: "alert", priority: "unknown", threshold: "p0", filtered: false }]);
+    assert.deepEqual(feed, [{ text: "alert", priority: "unknown", threshold: "p0", filtered: false, priorityFailure }]);
+    assert.ok(gate.describe().includes(`unclassified, passed (${priorityFailure})`));
   }
+});
+
+test("priority: concurrent failures stay with their request and never delay a call reply", async () => {
+  let reject;
+  const { gate, feed, submit, spoken } = harness((_, { state }) => {
+    if (state.current_message === "first") return new Promise((_, fail) => { reject = fail; });
+    return answer(state.current_message);
+  }, { threshold: "p1", timeoutMs: 1000 });
+  const first = submit("first");
+  const call = gate.submit("tts", "bad", row => feed.push(row), () => spoken.push("call"), { callReply: true });
+  const third = submit("p1");
+  assert.deepEqual(spoken, ["call"]);
+  reject(Error("private"));
+  await Promise.all([first, call, third]);
+  assert.deepEqual(feed.map(r => r.priorityFailure), ["error", "invalid", undefined]);
+  assert.deepEqual(spoken, ["call", "first", "p1"]);
+  assert.doesNotMatch(gate.describe(), /error|invalid|private/);
 });
 
 test("priority: bounded text-only context, no history after a session change", async () => {

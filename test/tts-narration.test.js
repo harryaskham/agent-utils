@@ -420,6 +420,11 @@ test("TUI /tts priority filters before speech, logs the original line and keeps 
   await waitFor(() => h.feed.length === 2);
   assert.deepEqual(spoken, ["Checking logs."]);
   assert.equal(seen[1].recent.at(-1).text, "Running tests.");
+  h.ctx.modelRegistry.classify = () => { throw Error("private"); };
+  message("assistant", "Alert.");
+  await waitFor(() => h.feed.length === 3 && spoken.length === 2);
+  assert.equal(h.feed[2].priorityFailure, "error");
+  assert.equal(spoken[1], "Alert.");
   await run("priority default");
   assert.match(h.notifications.at(-1).message, /priority:p3 \(settings/);
 });
