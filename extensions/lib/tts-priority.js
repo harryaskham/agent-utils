@@ -61,12 +61,18 @@ export function createSpeechPriority({ settings, initial, getRegistry, keepConte
       const registry = getRegistry();
       const [provider, ...id] = model.split("/");
       const target = (registry?.getModelOfType ?? registry?.findOfType)?.call(registry, "classifier", provider, id.join("/"));
-      if (!target || !registry.classify) return;
+      if (!target || !registry.classify) return { priorityFailure: "unavailable" };
       const aborted = new Promise(resolve => signal.addEventListener("abort", () => resolve(null), { once: true }));
       timer = setTimeout(() => controller.abort(), timeoutMs);
       const result = await Promise.race([aborted, registry.classify(target, { state, questions: { priority: question } }, { signal })]);
-      if (result?.stopReason === "stop") return level(result.answers?.priority?.choice);
-    } catch { /* Unavailable or invalid decisions fail open; never drop an urgent line. */ }
+      if (signal.aborted) return { priorityFailure: "timeout" };
+      if (result?.stopReason === "error") return { priorityFailure: "error" };
+      const priority = result?.stopReason === "stop" && level(result.answers?.priority?.choice);
+      return priority ? { priority } : { priorityFailure: "invalid" };
+    } catch {
+      // Never forward provider messages, prompts or model output to the feed.
+      return { priorityFailure: signal.aborted ? "timeout" : "error" };
+    }
     finally { clearTimeout(timer); }
   }
 
@@ -84,11 +90,11 @@ export function createSpeechPriority({ settings, initial, getRegistry, keepConte
     const state = { recent, current_message: text.length <= 4000 ? text : `${text.slice(0, 2000)}…${text.slice(-2000)}` };
     remember("assistant", text);
     const decision = enabled() ? decide(state, job.controller) : undefined;
-    const done = Promise.all([tail, decision]).then(([, priority]) => {
+    const done = Promise.all([tail, decision]).then(([, { priority, priorityFailure } = {}]) => {
       if (job.cancelled) return;
       const filtered = levels.indexOf(priority) > levels.indexOf(limit);
-      last = priority ? `${priority} ${filtered ? "filtered" : "passed"}` : "unclassified, passed";
-      record({ priority: priority ?? "unknown", threshold: limit, filtered });
+      last = priority ? `${priority} ${filtered ? "filtered" : "passed"}` : "unclassified, passed" + (priorityFailure ? ` (${priorityFailure})` : "");
+      record({ priority: priority ?? "unknown", threshold: limit, filtered, ...(priorityFailure && { priorityFailure }) });
       if (!immediate && !filtered) play({ ...context, priority });
     }).finally(() => {
       pending.delete(job);

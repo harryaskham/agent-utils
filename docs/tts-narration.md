@@ -288,7 +288,11 @@ classifier is missing, times out or returns an invalid choice, the line passes
 as unclassified. Both the CLI and the TTS tab show the original line and
 decision, e.g. **P2 · filtered at P1**. Passed means eligible, not confirmation
 that audio played. JSONL adds `priority` (`p0`–`p3` or `unknown`), `threshold`
-and `filtered`. Existing feed privacy controls still apply.
+and `filtered`. An unclassified request can also include `priorityFailure`:
+`unavailable` (no classifier), `timeout` (local deadline), `error` (provider
+error or exception), or `invalid` (no usable choice). Only the category goes
+into the feed and last-decision status, not the provider response or error
+text. Older records omit the reason. Existing feed privacy controls still apply.
 
 ### Rewriting lines before they are spoken: rewrite profiles
 

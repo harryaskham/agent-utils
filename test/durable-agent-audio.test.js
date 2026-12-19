@@ -201,6 +201,21 @@ test("durable adaptive routes use admitted priority, bounded conversation contex
   assert.ok(plans[2].urgent);
 });
 
+test("priority: durable feed records a bounded failure reason and still speaks once", async () => {
+  const env = baseEnv();
+  const h = fakeHost({ env, persistedSettings: { tts: { enabled: true, priority: { threshold: "p0" } } },
+    modelRegistry: { getModelOfType: () => ({}), classify: () => ({ stopReason: "error", errorMessage: "private provider detail" }) },
+  });
+  await h.emit("a", assistantEnd([text("Alert.")]));
+  const row = JSON.parse(readFileSync(env.PI_TTS_FEED_PATH, "utf8"));
+  assert.equal(row.priorityFailure, "error");
+  assert.equal(row.priority, "unknown");
+  assert.equal(row.filtered, false);
+  assert.doesNotMatch(JSON.stringify(row), /private provider detail/);
+  assert.deepEqual(h.spoken.map(r => r.text), ["Alert."]);
+  await h.audio.dispose();
+});
+
 test("priority: durable per-session gate runs before speech, retains filtered feed rows and leaves sinks alone", async () => {
   const store = durableStore(), env = baseEnv(), states = [];
   const make = () => fakeHost({
@@ -243,6 +258,7 @@ test("priority: durable per-session gate runs before speech, retains filtered fe
   ]);
   assert.equal(rows[0].text, "Checking.");
   assert.equal(rows[1].text, "Shipped.");
+  assert.equal(rows[1].priorityFailure, undefined);
   await h.command("a", "/tts priority=default");
   assert.match(h.notifications.at(-1).text, /priority:p3 \(settings/);
   await h.audio.dispose();
