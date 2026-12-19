@@ -120,6 +120,19 @@ test("assistant TTS extracts only plain text while tool batches retain parallel 
   assert.equal(calls[0].arguments.apiKey, "[REDACTED]");
 });
 
+test("speech skips a padded synthetic turn, not ordinary quoted roles or text after a gap", () => {
+  const extract = (...parts) => assistantPlainText({ role: "assistant", content: parts.map(text => ({ type: "text", text })) });
+  const gap = "\n".repeat(1113);
+  const tick = "ユーザー\n[2026-12-19 02:13:02 GMT] Run the controller tick.";
+  assert.equal(extract("Checks green." + gap + tick.repeat(367)), "Checks green.");
+  assert.equal(extract("Checks green." + gap, "User:\r\n[A2A from agent] message"), "Checks green.");
+  assert.equal(extract("Checks green." + gap), "Checks green.");
+  assert.equal(extract(gap + tick), "");
+  for (const ordinary of ["  First. \n", "Quote:\n\n" + tick, "A" + gap + "ユーザー\nReal prose.", "A" + gap + "B"]) {
+    assert.equal(extract(ordinary), ordinary);
+  }
+});
+
 test("assistant reasoning summaries extract visible native thinking and skip redacted blocks", () => {
   const message = { role: "assistant", api: "openai-responses", content: [
     { type: "thinking", thinking: "**Plan** I will inspect the active settings." },
@@ -395,8 +408,9 @@ test("TUI /tts priority filters before speech, logs the original line and keeps 
   await run("on");
   const message = (role, value) => h.emit("message_end", { message: { role, content: [{ type: "text", text: value }] } });
   message("user", "Any news?");
-  message("assistant", "Running tests.");
+  message("assistant", "Running tests." + "\n".repeat(1113) + "ユーザー\n[A2A from agent] spurious update");
   await waitFor(() => h.feed.length === 1);
+  assert.equal(seen[0].current_message, "Running tests.");
   assert.equal(h.feed[0].filtered, true);
   assert.equal(h.feed[0].text, "Running tests.");
   assert.deepEqual(spoken, []);
@@ -405,6 +419,7 @@ test("TUI /tts priority filters before speech, logs the original line and keeps 
   message("assistant", "Checking logs.");
   await waitFor(() => h.feed.length === 2);
   assert.deepEqual(spoken, ["Checking logs."]);
+  assert.equal(seen[1].recent.at(-1).text, "Running tests.");
   await run("priority default");
   assert.match(h.notifications.at(-1).message, /priority:p3 \(settings/);
 });
