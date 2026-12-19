@@ -359,7 +359,8 @@ The input separates the original line from up to four recent text snippets
 (the same bounded context as priority), without tool results or attachments.
 For a shortened line reference like `lines 1569–71`, both the model and the
 quantity check use “lines 1569 to 1571”. A reply ending the range at 71
-instead falls back to the rules.
+instead falls back to the rules. When a release range like `0.12.1102–.1104`
+is followed by `(.1105 uploading)`, that build also keeps the `0.12` prefix.
 
 For a possible hash, a local read of the last 64 commits at HEAD is cached
 per session and working directory for three minutes. Only matching subjects

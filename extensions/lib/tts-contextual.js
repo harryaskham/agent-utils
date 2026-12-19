@@ -72,6 +72,17 @@ function expandLineSpans(text) {
     });
 }
 
+// A parenthetical release update may continue the same series after a
+// shortened range. Only carry the prefix into explicitly labelled builds;
+// decimals, paths and a new sentence don't inherit it.
+function expandReleaseUpdates(text) {
+  return text.replace(/(?<![\w./])([vV]?\d+\.\d+)\.\d+–\.\d+\b`?[ \t]+\([^()\n]{1,240}\)/g, (update, series) => {
+    if (/\b\d+\.\d+\.\d+/.test(update.slice(update.indexOf("(")))) return update;
+    return update.replace(/([(;][ \t]*`?)\.(\d{3,})(?:–\.(\d{3,}))?(?=`?[ \t]+(?:release|build|uploading|verified|shipped|queued)\b)/gi,
+      (_, lead, start, end) => lead + series + "." + start + (end ? " to " + series + "." + end : ""));
+  });
+}
+
 // Reject obvious data loss rather than trusting a structurally valid summary.
 // Link targets, Markdown list markers and abbreviated hashes need not be spoken.
 function preservesValues(original, said, commits) {
@@ -131,7 +142,7 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
     recent: recent.slice(-4).map(({ role, text }) => ({ role, text: redactNarrationText(text).slice(-400) })),
   };
   stop.throwIfAborted();
-  const expanded = expandLineSpans(original);
+  const expanded = expandReleaseUpdates(expandLineSpans(original));
   const { input, lists } = controlLists(expanded);
   const response = await fetchImpl(`${endpoint.replace(/\/+$/, "")}/responses`, {
     method: "POST", redirect: "error", signal: stop,
