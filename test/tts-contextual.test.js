@@ -218,6 +218,34 @@ test("unmapped numeric patches and landed commits need one correctly spelled pre
   assert.deepEqual(await lookup("/repo", "Rev `03980650`."), {});
 });
 
+test("numeric queued contributions need corroboration, not just a possessive", async () => {
+  const lookup = createCommitLookup(async () => [["28228363fa", "28228", "Follow the spoken phrase"]]);
+  for (const [input, isCommit] of [
+    ["Queued `telepath-ux`'s `28228363` (`bd-91ac7a`: Home).", true],
+    ["Queued `capabilities`'s `876eca85` (tests green) alongside `28228363` for `0.312.0`.", true],
+    ["Queued alongside UX's `28228363` and capabilities's `876eca85`.", true],
+    ["Queued UX's `28228363` requests.", false],
+    ["Alongside UX's `28228363` and QA's `12345678`.", false],
+    ["Queued Alice’s `876eca85`.\nRev alongside `28228363` for `0.312.0`.", false],
+  ]) {
+    assert.equal(Object.hasOwn(await lookup("/repo", input), "28228363"), isCommit);
+    for (const prefix of ["two eight two two", "two eight three three"]) {
+      const said = input.replace("28228363", prefix);
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
+      assert.equal(await w.rewrite(input, { priority: "p2" }), isCommit && prefix === "two eight two two" ? said : "fallback " + input);
+    }
+  }
+});
+
+test("a short build label next to a commit cannot turn into another commit", async () => {
+  const input = "Queued commit `876eca85`. Waiting on `b90` (90 tests).";
+  for (const label of ["b90", "commit b90", "commit B nine zero", "90"]) {
+    const said = "Queued commit eight seven six E. Waiting on " + label + " (90 tests).";
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), label === "b90" ? said : "fallback " + input);
+  }
+});
+
 test("local history cache is lazy, bounded by cwd and time and requires an unambiguous hash", async t => {
   let calls = 0, now = 1;
   const lookup = createCommitLookup(async () => {
