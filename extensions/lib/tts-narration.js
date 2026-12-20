@@ -15,12 +15,40 @@ export const TOOL_SUMMARY_CUSTOM_TYPE = "agent-utils-tool-summary";
 
 const SENSITIVE_KEY = /(api[-_]?key|token|secret|password|passwd|authorization|cookie|credential|private[-_]?key)/i;
 
+// A completion can also simulate a whole sequence of timer prompts with no
+// padding. Require three different timestamps for the same prompt before
+// cutting the synthetic turns, including any leading A2A envelope.
+function repeatedTurnStart(text) {
+  const turns = /^(?:ユーザー|User):?[ \t]*\r?\n[ \t]*\[(?:A2A from |(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d (?:GMT|UTC))\][ \t]*([^\r\n]+))/gim;
+  const times = new Set();
+  let start, previous, lastTickEnd;
+  for (const match of text.matchAll(turns)) {
+    if (lastTickEnd !== undefined && text.slice(lastTickEnd, match.index).trim()) {
+      start = previous = undefined;
+      times.clear();
+    }
+    lastTickEnd = match[1] ? match.index + match[0].length : undefined;
+    start ??= match.index;
+    if (!match[1]) continue;
+    const prompt = match[2].trim();
+    if (prompt !== previous) {
+      if (previous !== undefined) start = match.index;
+      previous = prompt;
+      times.clear();
+    }
+    times.add(match[1]);
+    if (prompt && times.size >= 3) return start;
+  }
+}
+
 export function assistantPlainText(message) {
   if (message?.role !== "assistant" || !Array.isArray(message.content)) return "";
-  const text = message.content
+  let text = message.content
     .filter((part) => part?.type === "text")
     .map((part) => String(part.text ?? ""))
     .join("\n");
+  const echo = repeatedTurnStart(text);
+  if (echo !== undefined) text = text.slice(0, echo).trimEnd();
   // A malformed completion can continue as a simulated user turn after
   // thousands of blank lines. Keep it out of the priority model, recent
   // context, feed and playback in both runtimes. Neither a quoted role nor
