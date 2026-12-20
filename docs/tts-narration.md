@@ -53,7 +53,10 @@ the feed and speech: after 64 or more consecutive line breaks, trailing padding
 or a simulated user turn (a User or ユーザー heading followed by a timestamped
 prompt or A2A envelope) is discarded. Even without a gap, the same prompt
 under three user headings with distinct timestamps ends the spoken answer
-before those turns and any leading A2A envelope. Ordinary quoted examples and long gaps
+before those turns and any leading A2A envelope. A single trailing lowercase
+`user` turn after a completed sentence and three blank lines is also excluded
+when it ends in a timestamped prompt or a timestamped A2A task envelope and
+one line of message text. Ordinary quoted examples and long gaps
 between paragraphs are preserved. The chat transcript is unchanged.
 
 Synthesis and playback reuse `/read`'s first-party Azure, OpenAI-compatible, daemon and command providers. See [native speech providers](speech-providers.md) for `provider=daemon`, central playback, token rotation, direct OpenAI, and the remote cancellation limitation. The unchanged **Azure defaults** are:

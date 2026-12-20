@@ -41,13 +41,29 @@ function repeatedTurnStart(text) {
   }
 }
 
+// A shorter failure mode appends just one simulated turn. Require an
+// otherwise complete answer, three blank lines and an unquoted terminal
+// role + wire-format envelope. A transcript, heading or gap alone isn't
+// enough. Don't use wall time: a simulated timestamp can be in the past.
+function terminalTurnStart(text) {
+  const end = text.trimEnd();
+  const role = /[.!?](?:\r?\n[ \t]*){4,}user\r?\n\[/g;
+  for (const match of end.matchAll(role)) {
+    const body = end.slice(match.index + match[0].length);
+    if (/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d (?:GMT|UTC)\] [^\r\n]+$/.test(body)
+      || /^A2A from [\w.-]+ on [\w.-]+; \d{4}-\d\d-\d\d \d\d:\d\d:\d\d (?:GMT|UTC); task [\da-f-]{36}(?:; about task [\da-f-]{36})?\]\r?\n\r?\n[^\r\n]+$/.test(body)) {
+      return match.index + 1;
+    }
+  }
+}
+
 export function assistantPlainText(message) {
   if (message?.role !== "assistant" || !Array.isArray(message.content)) return "";
   let text = message.content
     .filter((part) => part?.type === "text")
     .map((part) => String(part.text ?? ""))
     .join("\n");
-  const echo = repeatedTurnStart(text);
+  const echo = repeatedTurnStart(text) ?? terminalTurnStart(text);
   if (echo !== undefined) text = text.slice(0, echo).trimEnd();
   // A malformed completion can continue as a simulated user turn after
   // thousands of blank lines. Keep it out of the priority model, recent
