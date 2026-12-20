@@ -371,6 +371,9 @@ and in a revision table. If the same unmapped commit occurs twice, the
 editor must keep its four-character prefix twice. A numeric revision can
 also lead a scored platform test report or a batch confirmation followed
 by release validation. A batch number alone is not a revision cue.
+The editor keeps paired Fn arrows in order and compact model-size lists
+such as `Jedi-7B/3B` whole. A MIDI report ending in `stk` gives a stuck-note
+count, not a clock-tick count.
 
 A verification summary such as “Verified `833135655` (297/297 on
 `qa-midi.cjs`)” identifies a revision by the scored script run. A bare
