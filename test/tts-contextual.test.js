@@ -246,16 +246,56 @@ test("numeric queued contributions need corroboration, not just a possessive", a
     ["Queued `telepath-ux`'s `28228363` (`bd-91ac7a`: Home).", true],
     ["Queued `capabilities`'s `876eca85` (tests green) alongside `28228363` for `0.312.0`.", true],
     ["Queued alongside UX's `28228363` and capabilities's `876eca85`.", true],
+    ["**Queued for `telepath-batch-8`:** `capabilities`'s `28228363` (`bd-5b5a24`: gaze).", true],
+    ["Queued the gaze-targeting improvement (`28228363`) for **telepath-batch-8**.", true],
+    ["Opening PR `#627` and staging `telepath-batch-8` (`28228363`).", true],
+    ["Queued for `telepath-batch-8`: `QA`'s `28228363` requests.", false],
+    ["Queued the gaze-targeting improvement (`28228363`) for testing.", false],
+    ["Staging `telepath-batch-8` (`28228363` requests).", false],
     ["Queued UX's `28228363` requests.", false],
     ["Alongside UX's `28228363` and QA's `12345678`.", false],
     ["Queued Alice’s `876eca85`.\nRev alongside `28228363` for `0.312.0`.", false],
   ]) {
     assert.equal(Object.hasOwn(await lookup("/repo", input), "28228363"), isCommit);
-    for (const prefix of ["two eight two two", "two eight three three"]) {
+    for (const prefix of ["two eight two two", "two eight three three", "28228363"]) {
       const said = input.replace("28228363", prefix);
-      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
-      assert.equal(await w.rewrite(input, { priority: "p2" }), isCommit && prefix === "two eight two two" ? said : "fallback " + input);
+      let sent;
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+        sent = JSON.parse(options.body).input;
+        return reply({ rewritten_text: said });
+      } });
+      const accepted = isCommit ? prefix === "two eight two two" : prefix === "28228363";
+      assert.equal(await w.rewrite(input, { priority: "p2" }), accepted ? said : "fallback " + input);
+      assert.equal(sent.includes("two eight two two"), isCommit);
     }
+  }
+});
+
+test("compact MIDI counts reach the editor as events and keep every value", async () => {
+  const input = "Verified MIDI `13/13/44 clk`, 1/1/25 clk; 23 on / 22 off / 38 clk / 0 stuck. Keep /tmp/3/4/5 clk.";
+  const full = "Verified MIDI `13 note-on events, 13 note-off events, 44 clock ticks`, 1 note-on event, 1 note-off event, 25 clock ticks; 23 note-on events, 22 note-off events, 38 clock ticks, 0 stuck notes. Keep /tmp/3/4/5 clk.";
+  for (const said of [full, full.replace("13 note-off", "12 note-off"), full.replace("38", "37")]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    assert.equal(await w.rewrite(input, { priority: "p2" }), said === full ? full : "fallback " + input);
+    assert.ok(sent.endsWith("<original>" + full + "</original>"));
+  }
+});
+
+test("benchmark deltas repeat the denominator, not dates or unlabelled fractions", async () => {
+  const input = "8→2/16 wrong clicks, gaze-elsewhere `6→12/12`. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
+  const full = "8 of 16 to 2 of 16 wrong clicks, gaze-elsewhere `6 of 12 to 12 of 12`. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
+  for (const said of [full, full.replace("8 of 16", "8")]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
+    assert.ok(sent.endsWith("<original>" + full + "</original>"));
   }
 });
 

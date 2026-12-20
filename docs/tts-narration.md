@@ -370,8 +370,10 @@ is followed by `(.1105 uploading)`, that build also keeps the `0.12` prefix.
 Short references such as `#4906–08` must retain the full endpoint (4908).
 A marked numeric Git prefix without a local title can be shortened to its
 first four spoken digits; a matching revision counter still needs its full value.
-Queued contributions need a bead or another Git hash alongside the numeric
-reference. An author name alone is not enough.
+A queued contribution needs a bead, another Git hash, or a release cue
+such as a patch queued for a named batch or a staged batch with a Git
+prefix in parentheses. An author name alone is not enough. MIDI reports
+like `13/13/44 clk` give note-on, note-off and clock counts, in that order.
 A labelled, backtick-quoted choice UUID becomes “choice ID”. Single-dash
 option names such as `-timeout` are flags, not negative quantities; a second
 file line reference such as `:64` keeps its line number.
