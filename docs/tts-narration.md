@@ -363,6 +363,12 @@ only `{"rewritten_text":"…"}` under a strict schema, with tools disabled and
 stable instructions include examples for reading tallies versus paired values.
 The input separates the original line from up to four recent text snippets
 (the same bounded context as priority), without tool results or attachments.
+A verification summary such as “Verified `833135655` (297/297 on
+`qa-midi.cjs`)” identifies a revision by the scored script run. A bare
+verified count is not a revision. Benchmark changes with grouped totals
+repeat the denominator: `693→0/1,008` under “window binding” reads
+“693 of 1,008 to 0 of 1,008”.
+
 A code-marked list like `Test.kt:106,124,129` is three line numbers,
 not one large number. The editor and the value check see those lines
 separately. Literal absolute paths such as `/__proxy/*` retain their
