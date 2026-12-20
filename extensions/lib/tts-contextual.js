@@ -120,7 +120,12 @@ function expandReferenceSpans(text) {
 // handle following its label is opaque, not another "choice" or a quantity.
 // Only collapse a complete standalone handle, never a path component.
 function speechLabels(text) {
-  return text.replace(/\b([Cc]hoice)[ \t]+`choice-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}`(?![\w/])/g, "$1 ID")
+  // Separate source lines before the number check strips thousands commas.
+  // A source location has a file extension and colon; bare 106,124 stays a count.
+  return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:,\d+)+)`/g, (_, file, lines) => {
+    const parts = lines.split(",");
+    return file + " lines " + parts.slice(0, -1).join(", ") + " and " + parts.at(-1);
+  }).replace(/\b([Cc]hoice)[ \t]+`choice-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}`(?![\w/])/g, "$1 ID")
     .replace(/`-([a-z][a-z-]+)`(?![\w/])/g, "$1 flag")
     .replace(/`([\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+)` and `:(\d+)`/g, "$1 lines $2 and $3");
 }
@@ -142,8 +147,8 @@ function comparisonCounts(text) {
     if (!+total || +a > +total || +b > +total) return span;
     const before = text.slice(0, at);
     const after = text.slice(at + span.length);
-    if (/\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|(?:control|keyboard|label) binding|(?:button-kind )?label reads|(?:AX|button-kind) function (?:questions|explanations)|(?:quoted )?field separators|field-separator protection|field assignments,|field to "[^"\n]{1,80}"`?,|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
-      || /^`? (?:wrong clicks|wrong-app proposals|exact edits|hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
+    if (/\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|scoped edit|names overrid(?:e|ing) gaze|icons|(?:control|keyboard|label|field|local) binding|(?:button-kind )?label reads|(?:AX|button-kind) function (?:questions|explanations)|(?:quoted )?field separators|field-separator protection|field assignments,|field to "[^"\n]{1,80}"`?,|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
+      || /^`? (?:wrong clicks|wrong-app proposals|exact edits|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
     return span;
   });
 }
@@ -198,6 +203,11 @@ function preservesValues(original, said, commits) {
   for (const n of numbers(expanded)) {
     if (!spoken.get(n)) return false;
     spoken.set(n, spoken.get(n) - 1);
+  }
+  // Code-marked absolute paths are literal, including glob and underscore
+  // characters. Exclude source references whose line labels can expand.
+  for (const [, path] of original.matchAll(/`(\/[\w.*-]+(?:\/[\w.*-]+)+\/?)`/g)) {
+    if (!said.includes(path)) return false;
   }
   // A short build label is not a Git hash, even next to real commits.
   for (const [, label] of source.matchAll(/\B`(b\d{1,3})`/gi)) {

@@ -337,9 +337,23 @@ test("compact MIDI counts reach the editor as events and keep every value", asyn
   }
 });
 
+test("source line lists are not thousands; literal path punctuation survives", async () => {
+  const input = "32× `LeaderEditOwnerTest.kt:106,124,129`. `src/x.rs:1,3`. 106,124 cases. Expected 404s for `/__playground/info` and `/__proxy/*`.";
+  const full = "32 times LeaderEditOwnerTest.kt, lines 106, 124, and 129. src/x.rs lines 1 and 3. 106,124 cases. Expected 404 responses for /__playground/info and /__proxy/*.";
+  for (const said of [full, full.replace("124, and ", ""), full.replace("106, 124, and 129", "106124129"), full.replaceAll("__", ""), full.replace("/*", "/")]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
+    assert.ok(sent.includes("LeaderEditOwnerTest.kt lines 106, 124 and 129. src/x.rs lines 1 and 3. 106,124 cases."));
+  }
+});
+
 test("benchmark deltas repeat the denominator, not dates or unlabelled fractions", async () => {
-  const input = "8→2/16 wrong clicks, gaze-elsewhere `6→12/12`. AX function questions 0→60/60, button-kind label reads 0→100/100. Field separators 0→80/80, 3→0/8 wrong-app proposals, 5→8/8 exact edits. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
-  const full = "8 of 16 to 2 of 16 wrong clicks, gaze-elsewhere `6 of 12 to 12 of 12`. AX function questions 0 of 60 to 60 of 60, button-kind label reads 0 of 100 to 100 of 100. Field separators 0 of 80 to 80 of 80, 3 of 8 to 0 of 8 wrong-app proposals, 5 of 8 to 8 of 8 exact edits. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
+  const input = "8→2/16 wrong clicks, gaze-elsewhere `6→12/12`. AX function questions 0→60/60, button-kind label reads 0→100/100. Field separators 0→80/80, 3→0/8 wrong-app proposals, 5→8/8 exact edits. Scoped edit 2→12/12, 36→45/48 visible hits, icons 4→15/16, names overriding gaze 5→8/8, local binding 0→12/12. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
+  const full = "8 of 16 to 2 of 16 wrong clicks, gaze-elsewhere `6 of 12 to 12 of 12`. AX function questions 0 of 60 to 60 of 60, button-kind label reads 0 of 100 to 100 of 100. Field separators 0 of 80 to 80 of 80, 3 of 8 to 0 of 8 wrong-app proposals, 5 of 8 to 8 of 8 exact edits. Scoped edit 2 of 12 to 12 of 12, 36 of 48 to 45 of 48 visible hits, icons 4 of 16 to 15 of 16, names overriding gaze 5 of 8 to 8 of 8, local binding 0 of 12 to 12 of 12. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
   for (const said of [full, full.replace("8 of 16", "8")]) {
     let sent;
     const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
