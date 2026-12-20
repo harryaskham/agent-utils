@@ -256,6 +256,15 @@ test("numeric queued contributions need corroboration, not just a possessive", a
     ["Queued a fix alongside UX `28228363` for `telepath-batch-36`.", true],
     ["Queued a fix alongside `adf7593e` + UX `28228363` for `telepath-batch-36`.", true],
     ["Validating `telepath-batch-36` (UX `28228363` `bd-15156c` search).", true],
+    ["Confirmed: both `28228363` and `3785e5db` are queued for **Telepath batch 46**.", true],
+    ["Confirmed: `28228363` is queued for **Telepath batch 48**.", true],
+    ["Commits `3785e5db` and `28228363` are with the release owner.", true],
+    ["Queued alongside `28228363` + UX `898d1362` for `telepath-batch-46`.", true],
+    ["`telepath-batch-46` (UX `898d1362` `bd-e4ca23` QA + capabilities `28228363` `bd-3a6069` alpha).", true],
+    ["Confirmed: `28228363` is queued for import.", false],
+    ["Confirmed: `28228363` requests are queued for **Telepath batch 48**.", false],
+    ["`telepath-batch-46` (QA).\nResults + UX `28228363` `bd-e4ca23`.", false],
+    ["Queued alongside `28228363` + UX `898d1362` for tomorrow.", false],
     ["Sent `28228363` for batch 36.", false],
     ["Alongside UX `28228363` for testing.", false],
     ["Validating `telepath-batch-36` (UX `28228363` requests).", false],
@@ -326,8 +335,8 @@ test("compact MIDI counts reach the editor as events and keep every value", asyn
 });
 
 test("benchmark deltas repeat the denominator, not dates or unlabelled fractions", async () => {
-  const input = "8→2/16 wrong clicks, gaze-elsewhere `6→12/12`. AX function questions 0→60/60, button-kind label reads 0→100/100. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
-  const full = "8 of 16 to 2 of 16 wrong clicks, gaze-elsewhere `6 of 12 to 12 of 12`. AX function questions 0 of 60 to 60 of 60, button-kind label reads 0 of 100 to 100 of 100. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
+  const input = "8→2/16 wrong clicks, gaze-elsewhere `6→12/12`. AX function questions 0→60/60, button-kind label reads 0→100/100. Field separators 0→80/80, 3→0/8 wrong-app proposals, 5→8/8 exact edits. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
+  const full = "8 of 16 to 2 of 16 wrong clicks, gaze-elsewhere `6 of 12 to 12 of 12`. AX function questions 0 of 60 to 60 of 60, button-kind label reads 0 of 100 to 100 of 100. Field separators 0 of 80 to 80 of 80, 3 of 8 to 0 of 8 wrong-app proposals, 5 of 8 to 8 of 8 exact edits. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
   for (const said of [full, full.replace("8 of 16", "8")]) {
     let sent;
     const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
