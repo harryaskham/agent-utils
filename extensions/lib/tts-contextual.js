@@ -40,7 +40,11 @@ function markedCommit(text, offset) {
   if (/\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged into `?[\w.-]+`? at|commit) `$/i.test(before)) return true;
   // Queued contributions: require a bead or a neighbouring mixed hash,
   // not just a possessive, an eight-digit counter or the word "alongside".
-  if (/\bqueued `?[\w.-]+`?['’]s `$/i.test(before)) return /^\d+` \(`?bd-[a-f0-9]+\b/i.test(after);
+  // A release batch can put the hash after its name or after a queued patch.
+  if (/^\d+`\)/.test(after) && /\bstaging `[\w.-]+-batch-\d+` \(`$/i.test(before)) return true;
+  if (/\bqueued (?:the )?[\w-]+ (?:improvement|fix|patch) \(`$/i.test(before)
+    && /^\d+`\) for (?:\*\*|`)?[\w.-]+-batch-\d+\b/i.test(after)) return true;
+  if (/\bqueued(?: for `[\w.-]+-batch-\d+`:(?:\*\*)?)? `?[\w.-]+`?['’]s `$/i.test(before)) return /^\d+` \(`?bd-[a-f0-9]+\b/i.test(after);
   const isHash = id => id && /[a-f]/i.test(id) && /\d/.test(id);
   if (/\balongside [\w.-]+['’]s `$/i.test(before)) {
     return isHash(after.match(/^\d+` and [\w.-]+['’]s `([a-f0-9]{7,40})`/i)?.[1]);
@@ -97,6 +101,29 @@ function speechLabels(text) {
     .replace(/`([\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+)` and `:(\d+)`/g, "$1 lines $2 and $3");
 }
 
+// Controller QA reports note-on, note-off and clock counts, not a fraction.
+// Keep all three values in the text checked for quantity loss.
+function midiCounts(text) {
+  if (!/\b(?:MIDI|stuck notes|on \/ \d+ off)\b/i.test(text)) return text;
+  const count = (n, noun) => n + " " + noun + (n === "1" ? "" : "s");
+  return text.replace(/(?<![\w./])(\d+)(?: on \/ |\/)(\d+)(?: off \/ |\/)(\d+) clk\b(?: \/ (\d+) stuck\b)?(?!\/)/g,
+    (_, on, off, ticks, stuck) => [count(on, "note-on event"), count(off, "note-off event"), count(ticks, "clock tick"),
+      ...(stuck === undefined ? [] : [count(stuck, "stuck note")])].join(", "));
+}
+
+// In benchmark deltas the result shares a denominator with the baseline.
+// Require a metric cue; arrows elsewhere can lead to a date or fraction.
+function comparisonCounts(text) {
+  return text.replace(/(?<![\w./])(\d+)→(\d+)\/(\d+)\b(?![/.]\d|\/)/g, (span, a, b, total, at) => {
+    if (!+total || +a > +total || +b > +total) return span;
+    const before = text.slice(0, at);
+    const after = text.slice(at + span.length);
+    if (/\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|AXPress|Act overview(?: edge)?) `?$/i.test(before)
+      || /^`? (?:wrong clicks|hits|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
+    return span;
+  });
+}
+
 // A parenthetical release update may continue the same series after a
 // shortened range. Only carry the prefix into explicitly labelled builds;
 // decimals, paths and a new sentence don't inherit it.
@@ -108,10 +135,15 @@ function expandReleaseUpdates(text) {
   });
 }
 
+function numericPrefix(id) {
+  const digits = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+  return [...id.slice(0, 4)].map(n => digits[n]).join(" ");
+}
+
 // Reject obvious data loss rather than trusting a structurally valid summary.
 // Link targets, Markdown list markers and abbreviated hashes need not be spoken.
 function preservesValues(original, said, commits) {
-  let spokenText = said.toLowerCase();
+  let spokenText = said.toLowerCase(), missingPrefix = false;
   const source = original.replace(/\[([^\]]+)\]\([ \t]*(?:[^()\s]|\([^()\s]*\))+[ \t]*\)/g, "$1").replace(/^\s*\d+[.)]\s+/gm, "")
     .replace(/\b[a-f0-9]{5,40}\b/gi, (id, offset, text) => {
       const mapped = Object.hasOwn(commits, id);
@@ -120,18 +152,19 @@ function preservesValues(original, said, commits) {
         // Only accept a shortened unmapped numeric commit when its first
         // four digits were actually spelled out, once per occurrence.
         if (markedCommit(text, offset)) {
-          const digits = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
-          const prefix = [...id.slice(0, 4)].map(n => digits[n]).join(" ");
+          const prefix = numericPrefix(id);
           const match = new RegExp("\\b" + prefix + "\\b");
           if (match.test(spokenText)) {
             spokenText = spokenText.replace(match, "…");
             return "";
           }
+          missingPrefix = true;
         }
         return id;
       }
       return mapped || id.length >= 7 ? "" : id;
     });
+  if (missingPrefix) return false;
   // Compare both endpoints of a shortened release range in full. Otherwise a
   // correct expansion fails validation (1058 vs 0.12.1058), while ".1058" passes.
   const expanded = source.replace(/(?<![\w./])([vV]?\d+\.\d+)\.(\d+)–\.(\d+)\b(?!\/)/g, "$1.$2 to $1.$3");
@@ -186,8 +219,12 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
     recent: recent.slice(-4).map(({ role, text }) => ({ role, text: redactNarrationText(text).slice(-400) })),
   };
   stop.throwIfAborted();
-  const expanded = expandReleaseUpdates(expandReferenceSpans(speechLabels(original)));
-  const { input, lists } = controlLists(expanded);
+  const expanded = expandReleaseUpdates(expandReferenceSpans(comparisonCounts(midiCounts(speechLabels(original)))));
+  // The model may otherwise read a numeric hash as a large decimal. Use
+  // the unmodified reference for validation and for local title lookups.
+  const spoken = expanded.replace(/\b\d{7,40}\b/g, (id, offset) =>
+    !Object.hasOwn(context.commits, id) && markedCommit(expanded, offset) ? numericPrefix(id) : id);
+  const { input, lists } = controlLists(spoken);
   const response = await fetchImpl(`${endpoint.replace(/\/+$/, "")}/responses`, {
     method: "POST", redirect: "error", signal: stop,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
