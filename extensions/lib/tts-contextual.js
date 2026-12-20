@@ -57,7 +57,12 @@ function markedCommit(text, offset) {
     && /^\d+` — /.test(after)) return true;
   // A release handoff can identify contributors by role rather than
   // possessive. Require the batch plus a PR, a bead or an explicit pairing.
-  if (/\bsent `$/i.test(before) && /^\d+` for batch \d+, separate from #\d+\b/i.test(after)) return true;
+  if (/\bsent `$/i.test(before) && /^\d+` for batch \d+(?:, separate from #\d+\b|\. Passed [\d,]+ [\w.-]+ tests\b)/i.test(after)) return true;
+  // A failure report can identify two affected revisions and then refer
+  // to the attempted fix again. A bare "in <number>" is not a revision.
+  const other = before.match(/\bin `([a-f\d]{7,40})` and `$/i)?.[1];
+  if (other && /[a-f]/i.test(other) && /\d/.test(other) && /^\d+`[.,;]/.test(after)) return true;
+  if (/\b(?:fix|patch|clamp) in `$/i.test(before) && /^\d+` failed to\b/i.test(after)) return true;
   // Check the whole group, not just its first or last contributor. Keep
   // the batch label on the same line and each revision in its own span.
   if (/^\d+` `bd-[a-f\d]+`/i.test(after)
@@ -149,18 +154,21 @@ function midiCounts(text) {
 function comparisonCounts(text) {
   // For coordinated click tests only the first reading carries a label.
   // Inherit it for a second reading only with a matching denominator.
-  const clickTests = /\b(?:triple-click routing|modified clicks|triple clicks|physical-gesture preservation)(?: —|,)? `?$/i;
-  return text.replace(/(?<![\w./])(\d+)[ \t]*→[ \t]*(\d+)\/(\d+(?:,\d{3})*)\b(?![/.]\d|\/|,\d)/g, (span, a, b, total, at) => {
+  const clickTests = /\b(?:triple-click routing|modified clicks|triple clicks|physical-gesture preservation|visual targets)(?: —|,)? `?$/i;
+  return text.replace(/(?<![\w./])(\d+)[ \t]*→[ \t]*(\d+)[ \t]*\/[ \t]*(\d+(?:,\d{3})*)\b(?![/.]\d|\/|,\d)/g, (span, a, b, total, at) => {
     const limit = Number(total.replaceAll(",", ""));
     if (!limit || +a > limit || +b > limit) return span;
     const before = text.slice(0, at);
     const after = text.slice(at + span.length);
     const prior = before.match(/(\d+)→(\d+)\/(\d+(?:,\d{3})*)`? & `?$/);
     if (clickTests.test(before)
+      || /\b(?:visual drag grounding|click binding|partial-word search|blocks dropped(?: from)?|UI-Vision (?:Basic|Functional)|ScreenSpot-(?:Pro|v2)|OSWorld-G) (?:\*\*)?`?$/i.test(before)
+      || /\bcheck_click_scope`? fix \(`?[a-f\d]{7,40}`?, `?$/i.test(before)
+      || /\bquestions from fresh identity — `?[\d,]+→[\d,]+ ms`?, `?$/i.test(before)
       || (prior && prior[3] === total && +prior[1] <= limit && +prior[2] <= limit && clickTests.test(before.slice(0, prior.index)))
       || /\b(?:wrong-app proposals|direct options|pressables|retries|(?:window|pressable AX|AX pressable|click-modifier) binding(?: —)?) `?$/i.test(before)
       || /\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|scoped edit|names overrid(?:e|ing) gaze|icons|(?:control|keyboard|label|field|local) binding|(?:button-kind )?label reads|(?:AX|button-kind) function (?:questions|explanations)|(?:quoted )?field separators|field-separator protection|field assignments,|field to "[^"\n]{1,80}"`?,|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
-      || /^`? (?:wrong clicks|wrong-app proposals|invalid proposals|exact edits|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
+      || /^`? (?:wrong clicks|wrong-app proposals|missing-target proposals|invalid proposals|exact|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
     return span;
   });
 }

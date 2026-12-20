@@ -243,6 +243,11 @@ test("unmapped numeric patches and landed commits need one correctly spelled pre
 test("numeric queued contributions need corroboration, not just a possessive", async () => {
   const lookup = createCommitLookup(async () => [["28228363fa", "28228", "Follow the spoken phrase"]]);
   for (const [input, isCommit] of [
+    ["Sent `28228363` for batch 80. Passed 696 Swift tests.", true],
+    ["Sent `28228363` for batch 80. Passed inspection.", false],
+    ["TypeError on Play in `02762ca55` and `28228363`.", true],
+    ["First clamp in `28228363` failed to stop it.", true],
+    ["Counts in `11111111` and `28228363`.", false],
     ["Verified `28228363` (**297/297** on `qa-midi.cjs`, 0 new).", true],
     ["Checked `28228363` (297/297 on `qa.py`).", true],
     ["Verified `28228363` records (297/297 on `qa.py`).", false],
@@ -380,6 +385,15 @@ test("grouped and paired benchmark totals stay attached to the correct metric", 
     } });
     assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
     assert.ok(sent.endsWith("<original>" + full.replaceAll("&", "&amp;") + "</original>"));
+  }
+});
+
+test("spaced scope totals preserve all digits and visual target pairs repeat both totals", async () => {
+  const original = "Blocks dropped from **`523 → 39 / 6,460`**. Visual targets — `23→32/32` & `31→32/32` exact. Keep 2 → 3 / 4.";
+  const full = "Blocks dropped from 523 of 6,460 to 39 of 6,460. Visual targets — 23 of 32 to 32 of 32 and 31 of 32 to 32 of 32 exact. Keep 2 to 3 / 4.";
+  for (const said of [full, full.replace("523 of 6,460", "523"), full.replace("31 of 32", "31")]) {
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? full : "fallback " + original);
   }
 });
 

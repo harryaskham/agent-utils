@@ -147,6 +147,22 @@ test("speech drops repeated timestamped user echoes even without a padding gap",
   }
 });
 
+test("speech omits a single terminal simulated wire turn after three blank lines", () => {
+  const extract = (...parts) => assistantPlainText({ role: "assistant", content: parts.map(text => ({ type: "text", text })) });
+  const task = "12345678-90ab-cdef-1234-567890abcdef";
+  const time = "2026-12-20 13:44:41 GMT";
+  const prompt = "user\n[" + time + "] Drive the next batch.";
+  const notice = "user\n[A2A from agent-ux on ms-dev-8; " + time + "; task " + task + "; about task " + task + "]\n\nReady batch 77.";
+  for (const tail of [prompt, notice, notice.replace("; about task " + task, "")]) {
+    assert.equal(extract("Waiting on `b4`.\n\n\n\n" + tail + "\n\n"), "Waiting on `b4`.");
+    assert.equal(extract("Done!\r\n\r\n\r\n", tail.replaceAll("\n", "\r\n")), "Done!");
+    for (const quote of ["Example:\n\n\n\n" + tail, "Noted.\n\n" + tail, "Noted.\n\n\n\n" + tail + "\nAssistant: replied.",
+      "```text\nNoted.\n\n\n\n" + tail + "\n```", tail]) assert.equal(extract(quote), quote);
+  }
+  const plain = "Done.\n\n\n\nuser\n[A2A from someone]\n\nNormal example.";
+  assert.equal(extract(plain), plain);
+});
+
 test("assistant reasoning summaries extract visible native thinking and skip redacted blocks", () => {
   const message = { role: "assistant", api: "openai-responses", content: [
     { type: "thinking", thinking: "**Plan** I will inspect the active settings." },
