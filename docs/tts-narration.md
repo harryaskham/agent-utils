@@ -51,7 +51,9 @@ arguments are never spoken as verbatim assistant text. Each finalized message is
 spoken exactly once. One malformed-output guard runs before priority decisions,
 the feed and speech: after 64 or more consecutive line breaks, trailing padding
 or a simulated user turn (a User or ユーザー heading followed by a timestamped
-prompt or A2A envelope) is discarded. Ordinary quoted examples and long gaps
+prompt or A2A envelope) is discarded. Even without a gap, the same prompt
+under three user headings with distinct timestamps ends the spoken answer
+before those turns and any leading A2A envelope. Ordinary quoted examples and long gaps
 between paragraphs are preserved. The chat transcript is unchanged.
 
 Synthesis and playback reuse `/read`'s first-party Azure, OpenAI-compatible, daemon and command providers. See [native speech providers](speech-providers.md) for `provider=daemon`, central playback, token rotation, direct OpenAI, and the remote cancellation limitation. The unchanged **Azure defaults** are:

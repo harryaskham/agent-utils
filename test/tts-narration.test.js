@@ -133,6 +133,20 @@ test("speech skips a padded synthetic turn, not ordinary quoted roles or text af
   }
 });
 
+test("speech drops repeated timestamped user echoes even without a padding gap", () => {
+  const extract = (...parts) => assistantPlainText({ role: "assistant", content: parts.map(text => ({ type: "text", text })) });
+  const envelope = "ユーザー\n[A2A from another agent]\n\nAlready checked.";
+  const ticks = ["33", "38", "43"].map(m => "ユーザー\n[2026-12-19 23:" + m + ":02 GMT] Run the controller tick.");
+  const flood = [envelope, ...ticks, ...Array(322).fill(ticks[0])].join("\n");
+  assert.equal(extract("Noted.\n\n" + flood), "Noted.");
+  assert.equal(extract(flood), "");
+  assert.equal(extract("Done.", ticks.join("\n").replaceAll("ユーザー", "User:").replaceAll("\n", "\r\n")), "Done.");
+  for (const quote of [ticks.join("\nAssistant: confirmed.\n"), ticks.slice(0, 2).join("\n"), Array(5).fill(ticks[0]).join("\n"),
+    ticks.map((t, i) => t + i).join("\n"), Array(4).fill(envelope).join("\n")]) {
+    assert.equal(extract(quote), quote);
+  }
+});
+
 test("assistant reasoning summaries extract visible native thinking and skip redacted blocks", () => {
   const message = { role: "assistant", api: "openai-responses", content: [
     { type: "thinking", thinking: "**Plan** I will inspect the active settings." },
