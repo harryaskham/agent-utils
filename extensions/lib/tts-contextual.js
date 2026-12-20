@@ -37,9 +37,16 @@ function markedCommit(text, offset) {
   const before = text.slice(0, offset);
   const after = text.slice(offset);
   if (!/^\d{7,40}`/.test(after)) return false;
-  if (/\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged into `?[\w.-]+`? at|commit) `$/i.test(before)) return true;
+  if (/\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged (?:in)?to `?[\w.-]+`? at|commit) `$/i.test(before)) return true;
   if (/\bcommitted (?:[\w.-]+ ){1,8}as `$/i.test(before) && /^\d+`(?:$|[.,;)]| and (?:handed|sent|pushed)\b)/i.test(after)) return true;
   if (/\bat `$/i.test(before) && /^\d+`[.,] (?:local )?commit\b/i.test(after)) return true;
+  // Lookups see the original PR link, validation sees just its label.
+  // Both must agree, including a repeated revision in the status table.
+  if (/\bmerged as `$/i.test(before) && /^\d+`(?:$|[.,;)]|\*\*)/.test(after)) return true;
+  if (/\bmerged:(?:\*\*)? (?:\*\*)?\[?[\w./-]*#\d+(?:\]\([^\s()]+\))?(?:\*\*)? \(`$/i.test(before)
+    && /^\d+`, no version bump\)/i.test(after)) return true;
+  if (/\| (?:latest main|collective pin|installed(?:, stopped)?) \| #\d+ · `$/i.test(before)
+    && /^\d+` \|/.test(after)) return true;
   // A verification summary leads with a revision followed by a scored
   // script run. "Verified" alone can just as easily precede a count.
   if (/\b(?:verified|checked) `$/i.test(before)
@@ -129,6 +136,11 @@ function expandReferenceSpans(text) {
 // handle following its label is opaque, not another "choice" or a quantity.
 // Only collapse a complete standalone handle, never a path component.
 function speechLabels(text) {
+  // Keep the same values in the editor and validation when spelling out
+  // abbreviations and independent measurements rather than scores.
+  text = text.replace(/\b3p vendor\b/gi, "third-party vendor")
+    .replace(/(?<![\w./])(\d+)\/(\d+) → (\d+)\/(\d+)(?=`? on paired \d+-icon sample\b)/gi,
+      (pair, a, b, c, d) => +a > +b && +c > +d ? a + " and " + b + " to " + c + " and " + d : pair);
   // Separate source lines before the number check strips thousands commas.
   // A source location has a file extension and colon; bare 106,124 stays a count.
   return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:,\d+)+)`/g, (_, file, lines) => {
@@ -162,13 +174,13 @@ function comparisonCounts(text) {
     const after = text.slice(at + span.length);
     const prior = before.match(/(\d+)→(\d+)\/(\d+(?:,\d{3})*)`? & `?$/);
     if (clickTests.test(before)
-      || /\b(?:visual drag grounding|click binding|partial-word search|blocks dropped(?: from)?|UI-Vision (?:Basic|Functional)|ScreenSpot-(?:Pro|v2)|OSWorld-G) (?:\*\*)?`?$/i.test(before)
+      || /\b(?:physical keys —|malformed local bindings|AX tab-role binding —|physical key chords|visual drag grounding|click binding|partial-word search|blocks dropped(?: from)?|UI-Vision (?:Basic|Functional)|ScreenSpot-(?:Pro|v2)|OSWorld-G) (?:\*\*)?`?$/i.test(before)
       || /\bcheck_click_scope`? fix \(`?[a-f\d]{7,40}`?, `?$/i.test(before)
       || /\bquestions from fresh identity — `?[\d,]+→[\d,]+ ms`?, `?$/i.test(before)
       || (prior && prior[3] === total && +prior[1] <= limit && +prior[2] <= limit && clickTests.test(before.slice(0, prior.index)))
       || /\b(?:wrong-app proposals|direct options|pressables|retries|(?:window|pressable AX|AX pressable|click-modifier) binding(?: —)?) `?$/i.test(before)
       || /\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|scoped edit|names overrid(?:e|ing) gaze|icons|(?:control|keyboard|label|field|local) binding|(?:button-kind )?label reads|(?:AX|button-kind) function (?:questions|explanations)|(?:quoted )?field separators|field-separator protection|field assignments,|field to "[^"\n]{1,80}"`?,|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
-      || /^`? (?:wrong clicks|wrong-app proposals|missing-target proposals|invalid proposals|exact|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
+      || /^`? (?:role forms guarded|correct delivered|wrong clicks|wrong-app proposals|missing-target proposals|invalid proposals|exact|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
     return span;
   });
 }

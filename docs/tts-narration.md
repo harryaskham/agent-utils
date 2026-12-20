@@ -366,6 +366,10 @@ only `{"rewritten_text":"…"}` under a strict schema, with tools disabled and
 stable instructions include examples for reading tallies versus paired values.
 The input separates the original line from up to four recent text snippets
 (the same bounded context as priority), without tool results or attachments.
+Numeric merge revisions are recognised both in a linked PR announcement
+and in a revision table. If the same unmapped commit occurs twice, the
+editor must keep its four-character prefix twice.
+
 A verification summary such as “Verified `833135655` (297/297 on
 `qa-midi.cjs`)” identifies a revision by the scored script run. A bare
 verified count is not a revision. Benchmark changes with grouped totals

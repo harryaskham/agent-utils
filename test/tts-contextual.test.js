@@ -243,6 +243,12 @@ test("unmapped numeric patches and landed commits need one correctly spelled pre
 test("numeric queued contributions need corroboration, not just a possessive", async () => {
   const lookup = createCommitLookup(async () => [["28228363fa", "28228", "Follow the spoken phrase"]]);
   for (const [input, isCommit] of [
+    ["**Merged:** **[repo#676](https://example.org/pull/676)** (`28228363`, no version bump).", true],
+    ["#676 merged as `28228363`.", true],
+    ["Verified [PR #679](https://example.org/pull/679) merged to `main` at `28228363`.", true],
+    ["#676 merged as `28228363` records.", false],
+    ["| Latest main | #676 · `28228363` |", true],
+    ["| Requests | #676 · `28228363` |", false],
     ["Sent `28228363` for batch 80. Passed 696 Swift tests.", true],
     ["Sent `28228363` for batch 80. Passed inspection.", false],
     ["TypeError on Play in `02762ca55` and `28228363`.", true],
@@ -375,8 +381,8 @@ test("benchmark deltas repeat the denominator, not dates or unlabelled fractions
 });
 
 test("grouped and paired benchmark totals stay attached to the correct metric", async () => {
-  const input = "Window binding `693→0/1,008`, `32→0/1,536` invalid proposals. Modified clicks — `13→32/32` & `23→31/32`, retries 62→1/96. Keep 2→3/8 & 4→5/8, hits 0→1/1,02, hits 1009→0/1,008.";
-  const full = "Window binding `693 of 1,008 to 0 of 1,008`, `32 of 1,536 to 0 of 1,536` invalid proposals. Modified clicks — `13 of 32 to 32 of 32` & `23 of 32 to 31 of 32`, retries 62 of 96 to 1 of 96. Keep 2→3/8 & 4→5/8, hits 0→1/1,02, hits 1009→0/1,008.";
+  const input = "Physical keys — 300→672/672. 0→288/288 role forms guarded. Window binding `693→0/1,008`, `32→0/1,536` invalid proposals. Modified clicks — `13→32/32` & `23→31/32`, retries 62→1/96. Keep 2→3/8 & 4→5/8, hits 0→1/1,02, hits 1009→0/1,008.";
+  const full = "Physical keys — 300 of 672 to 672 of 672. 0 of 288 to 288 of 288 role forms guarded. Window binding `693 of 1,008 to 0 of 1,008`, `32 of 1,536 to 0 of 1,536` invalid proposals. Modified clicks — `13 of 32 to 32 of 32` & `23 of 32 to 31 of 32`, retries 62 of 96 to 1 of 96. Keep 2→3/8 & 4→5/8, hits 0→1/1,02, hits 1009→0/1,008.";
   for (const said of [full, full.replace("693 of 1,008", "693"), full.replace("23 of 32", "23")]) {
     let sent;
     const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
@@ -386,6 +392,32 @@ test("grouped and paired benchmark totals stay attached to the correct metric", 
     assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
     assert.ok(sent.endsWith("<original>" + full.replaceAll("&", "&amp;") + "</original>"));
   }
+});
+
+test("merge reports and revision tables keep each numeric hash, including repeats", async () => {
+  const original = "**Merged:** **[repo#676](https://example.org/pull/676)** (`38964363`, no version bump).\n#676 merged as `38964363`.\n| Latest main | #676 · `38964363` |";
+  const full = "Merged: repo number 676 (three eight nine six, no version bump). 676 merged as three eight nine six. Latest main: 676, three eight nine six.";
+  for (const said of [full, full.replace("three eight nine six", ""), full.replace("676", "")]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? full : "fallback " + original);
+    assert.equal(sent.match(/three eight nine six/g)?.length, 3);
+  }
+});
+
+test("paired readings aren't impossible scores and 3p vendors aren't quantities", async () => {
+  const input = "3p vendor. `10/5 → 9/6` on paired 36-icon sample. 8/8 → 6/8 on missing controls.";
+  const full = "third-party vendor. `10 and 5 to 9 and 6` on paired 36-icon sample. 8/8 → 6/8 on missing controls.";
+  let sent;
+  const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+    sent = JSON.parse(options.body).input;
+    return reply({ rewritten_text: full });
+  } });
+  assert.equal(await w.rewrite(input, { priority: "p1" }), full);
+  assert.ok(sent.endsWith("<original>" + full + "</original>"));
 });
 
 test("spaced scope totals preserve all digits and visual target pairs repeat both totals", async () => {
