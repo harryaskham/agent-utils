@@ -45,7 +45,15 @@ function markedCommit(text, offset) {
   if (/\boptimi[sz]ed (?:\*\*)?(?:“[^”\r\n]{1,120}”|"[^"\r\n]{1,120}")(?:\*\*)? in `$/i.test(before)
     && /^\d+`[.!]/.test(after)) return true;
   if (/^(?:: )?`$/.test(before)
-    && /^\d+` (?:passed (?:\*\*)?[\d,]+\/[\d,]+ (?:offline |online )?[\w.-]+ tests\b|is included in batch \d+\. (?:Combined )?release validation\b)/i.test(after)) return true;
+    && /^\d+` (?:passed (?:\*\*)?[\d,]+\/[\d,]+ (?:offline |online |isolated )?[\w.-]+ tests\b|is included in batch \d+\. (?:Combined )?release validation\b)/i.test(after)) return true;
+  // Release reports can identify a patch by the feature it changed or by
+  // its integration into a named batch. A number of records isn't a patch.
+  if (/\bimproved (?:[\w-]+ ){0,5}(?:reading|handling|recognition|routing) in `$/i.test(before)
+    && /^\d+`[.!]/.test(after)) return true;
+  if (/\brelease owner is integrating `$/i.test(before)
+    && /^\d+` into batch \d+ for (?:combined )?validation\b/i.test(after)) return true;
+  if (/\b`?bd-[a-f\d]+`?(?:\*\*)? \(`$/i.test(before)
+    && /^\d+`, [^()\r\n]{1,180}\) (?:cleanly )?into `[\w.-]+-batch-\d+`/i.test(after)) return true;
   // Lookups see the original PR link, validation sees just its label.
   // Both must agree, including a repeated revision in the status table.
   if (/\bmerged as `$/i.test(before) && /^\d+`(?:$|[.,;)]|\*\*)/.test(after)) return true;
@@ -147,6 +155,17 @@ function speechLabels(text) {
   text = text.replace(/\b3p vendor\b/gi, "third-party vendor")
     .replace(/(?<![\w./])(\d+)\/(\d+) → (\d+)\/(\d+)(?=`? on paired \d+-icon sample\b)/gi,
       (pair, a, b, c, d) => +a > +b && +c > +d ? a + " and " + b + " to " + c + " and " + d : pair);
+  // Keep the ratio's two terms together and distinguish the change from
+  // the division. Expand compact UTC stamps only in standalone code spans.
+  text = text.replace(/\b(gear ratio from) (\d+)\/([1-9]\d*) to (\d+)\/([1-9]\d*)\b(?![/.]\d|\/)/gi,
+    "$1 $2 over $3 to $4 over $5")
+    .replace(/`([01]\d|2[0-3])([0-5]\d)([0-5]\d)[zZ]`/g, "$1:$2:$3 UTC");
+  // Strip complete CI metadata fields, not arbitrary long values or
+  // the user-facing PR numbers, check names and test counts around them.
+  text = text.replace(/(\bPR check since `?#\d+`?) \(`\d{10,}`(?:, `\d{10,}`)+\)/gi, "$1")
+    .replace(/\(run `\d{10,}` (?:\/ )?job `\d{10,}`, /gi, "(")
+    .replace(/\b(lint|tests?|build|checks?) run `\d{10,}` (?:\/ )?job `\d{10,}`, /gi, "$1, ")
+    .replace(/(`?[\w.]+Exception`?) starting at run `\d{10,}`\)/gi, "$1)");
   // Give both editors the same unambiguous units. A quote after a
   // fraction can also close a quotation; only expand hardware sizes.
   text = text.replace(/(?<![\w./"“])1\/4"-20\b(?!\/)/g, "1/4 inch, 20 threads per inch")
@@ -264,6 +283,11 @@ function preservesValues(original, said, commits) {
   // a duration in a report filename isn't a free-standing measurement.
   // Exclude source references whose line labels can expand.
   for (const [, path] of original.matchAll(/`(\/[\w.*-]+(?:\/[\w.*-]+)+\/?|(?:[\w.-]+\/)+[\w.-]+\.[a-zA-Z][\w-]*)`/g)) {
+    if (!said.includes(path)) return false;
+  }
+  // Recursive globs, Bazel labels and recording filenames can contain
+  // Markdown punctuation and underscores that change their meaning.
+  for (const [, path] of original.matchAll(/`((?:[\w.-]+\/)+\*\*\/\*\.[\w-]+|\/\/[\w./-]+:[\w.-]+|[\w.-]+\.mp4)`/gi)) {
     if (!said.includes(path)) return false;
   }
   // Two model sizes in a family are not a byte budget or score.

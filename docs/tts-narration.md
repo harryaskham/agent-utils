@@ -371,6 +371,10 @@ and in a revision table. If the same unmapped commit occurs twice, the
 editor must keep its four-character prefix twice. A numeric revision can
 also lead a scored platform test report or a batch confirmation followed
 by release validation. A batch number alone is not a revision cue.
+An explicit release-owner integration, a bead-linked patch going into
+a named batch, or a leading revision with isolated test results can
+identify a numeric commit. Keep recursive globs, Bazel targets and MP4
+filenames literal. Expand standalone six-digit UTC tags before validation.
 The editor keeps paired Fn arrows in order and compact model-size lists
 such as `Jedi-7B/3B` whole. A MIDI report ending in `stk` gives a stuck-note
 count, not a clock-tick count.

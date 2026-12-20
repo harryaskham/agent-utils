@@ -244,6 +244,14 @@ test("numeric queued contributions need corroboration, not just a possessive", a
   const lookup = createCommitLookup(async () => [["28228363fa", "28228", "Follow the spoken phrase"]]);
   for (const [input, isCommit] of [
     ["**Merged:** **[repo#676](https://example.org/pull/676)** (`28228363`, no version bump).", true],
+    ["Improved indirect label reading in `28228363`.", true],
+    ["The release owner is integrating `28228363` into batch 120 for combined validation.", true],
+    ["Pulled the patch for **`bd-23f40c`** (`28228363`, 6.4× faster) cleanly into `telepath-batch-120`.", true],
+    ["`28228363` passed **426/426 isolated Linux tests**.", true],
+    ["Thread `28228363` passed 426/426 isolated Linux tests.", false],
+    ["Improved label reading in `28228363` records.", false],
+    ["The release owner is integrating `28228363` samples into batch 120 for validation.", false],
+    ["Improved `bd-23f40c` (`28228363`, 6.4× faster) today.", false],
     ["Optimized **“No, the other one”** in `28228363`.", true],
     ["`28228363` passed **412/412 offline Linux tests**.", true],
     ["`28228363` is included in batch 104. Combined release validation is underway.", true],
@@ -437,6 +445,55 @@ test("a duration inside a marked relative filename isn't a measurement", async (
   for (const said of [full, full.replace("-48h-", "-48 hours-")]) {
     const w = createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) });
     assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
+  }
+});
+
+test("a numeric revision must survive all four stages of the batch report", async () => {
+  for (const original of [
+    "Improved indirect label reading in `266252290`.",
+    "The release owner is integrating `266252290` into batch 120 for combined validation.",
+    "Pulled **`bd-23f40c`** (`266252290`, 6.4× faster) cleanly into `telepath-batch-120`.",
+    "`266252290` passed **426/426 isolated Linux tests**.",
+  ]) {
+    const full = original.replace("`266252290`", "two six six two").replaceAll("**", "");
+    for (const said of [full, full.replace("two six six two", "").trim()]) {
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+        assert.match(JSON.parse(options.body).input, /two six six two/);
+        return reply({ rewritten_text: said });
+      } });
+      assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? full : "fallback " + original);
+    }
+  }
+});
+
+test("preserve glob patterns, recording names and Bazel targets literally", async () => {
+  for (const path of ["Sources/**/*.swift", "synthesis/docs/**/*.md", "//envs/tenantpool-k8s:pool_up", "vs_code-0ed39f63.mp4"]) {
+    const original = "Check `" + path + "`.";
+    const full = "Check " + path + ".";
+    for (const said of [full, full.replace(/\*\*|_/, " ")]) {
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
+      assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? full : "fallback " + original);
+    }
+  }
+});
+
+test("ratios, UTC and CI annotations are normalized before checking the numbers", async () => {
+  for (const [original, full] of [
+    ["gear ratio from 96/36 to 96/72.", "gear ratio from 96 over 36 to 96 over 72."],
+    ["Retry `214617z`. Keep `264617z` and `run-214617z`.", "Retry 21:46:17 UTC. Keep `264617z` and `run-214617z`."],
+    ["Every PR check since `#5233` (`50683220050`, `50683739903`) failed.", "Every PR check since `#5233` failed."],
+    ["Tests and lint run `50688876894` job `156411212738`, 7 failures.", "Tests and lint, 7 failures."],
+    ["Lint (run `50688876894` / job `156411212738`, 7 failures).", "Lint (7 failures)."],
+    ["213 failures (`NullPointerException` starting at run `50683220050`).", "213 failures (`NullPointerException`)."],
+    ["Run `50688876894` tests.", "Run `50688876894` tests."],
+  ]) {
+    for (const said of [full, full.replace(/\d+/, "")]) {
+      const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+        assert.ok(JSON.parse(options.body).input.endsWith("<original>" + full + "</original>"));
+        return reply({ rewritten_text: said });
+      } });
+      assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? full : "fallback " + original);
+    }
   }
 });
 
