@@ -38,6 +38,17 @@ function markedCommit(text, offset) {
   const after = text.slice(offset);
   if (!/^\d{7,40}`/.test(after)) return false;
   if (/\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged into `?[\w.-]+`? at|commit) `$/i.test(before)) return true;
+  // A parenthesized revision must have a source cue, not just a number of
+  // tests or cases. Keep the match on the same line and require the closing
+  // parenthesis so counts with units never qualify.
+  if (/^\d+`\)/.test(after) && (/\bcommit \(`$/i.test(before)
+    || /(?:^|[ \t])`?#\d+`? reached (?:\*\*)?[\d,]+(?:\*\*)? tests \(`$/i.test(before)
+    || /\b[\w.-]+-v\d+(?:\.\d+)* [\w-]+ \([\d,]+ cases, `$/i.test(before)
+    || (/\b[\w.-]+-v\d+(?:\.\d+)* · [\w-]+(?:\*\*)? \(`$/i.test(before) && /^\d+`\)[ \t]*\|/.test(after)))) return true;
+  if (/\bhits on [\w.-]+-v\d+(?:\.\d+)* [\w-]+(?:\*\*)? at `$/i.test(before)) return true;
+  if (/\breproducer to the [\w-]+ board in `$/i.test(before) && /^\d+`[.!]/.test(after)) return true;
+  if (/\bcommits (?:are )?with the release owner:\r?\n(?:- `[a-f\d]{7,40}` — [^\r\n]+\r?\n)*- `$/i.test(before)
+    && /^\d+` — /.test(after)) return true;
   // Queued contributions: require a bead or a neighbouring mixed hash,
   // not just a possessive, an eight-digit counter or the word "alongside".
   // A release batch can put the hash after its name or after a queued patch.
@@ -118,8 +129,8 @@ function comparisonCounts(text) {
     if (!+total || +a > +total || +b > +total) return span;
     const before = text.slice(0, at);
     const after = text.slice(at + span.length);
-    if (/\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|AXPress|Act overview(?: edge)?) `?$/i.test(before)
-      || /^`? (?:wrong clicks|hits|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
+    if (/\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|(?:control|keyboard|label) binding|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
+      || /^`? (?:wrong clicks|hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
     return span;
   });
 }

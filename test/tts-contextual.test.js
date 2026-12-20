@@ -271,6 +271,39 @@ test("numeric queued contributions need corroboration, not just a possessive", a
   }
 });
 
+test("evaluation revisions need a specific cue and not just an eight-digit number", async () => {
+  const lookup = createCommitLookup(async () => [["10760813fa", "10760813", "Keep focus"]]);
+  for (const [input, marked] of [
+    ["Latest `linux-client` commit (`10760813`).", true],
+    ["**ScreenSpot-v2 Desktop (334 cases, `10760813`):** 88.3%.", true],
+    ["| **ScreenSpot-v2 · Desktop** (`10760813`) | 334 |", true],
+    ["**295/334 hits on ScreenSpot-v2 Desktop** at `10760813`.", true],
+    ["Linux `#502` reached **280** tests (`10760813`) with live QA.", true],
+    ["Added a reproducer to the engine board in `10760813`.", true],
+    ["Both commits are with the release owner:\n- `10760813` — labels", true],
+    ["Tests (`10760813` requests).", false],
+    ["At `10760813` tests.", false],
+    ["Thread `10760813` still unresolved.", false],
+    ["Added 8 items in `10760813`.", false],
+    ["8 cases, `10760813` records.", false],
+    ["- `10760813` — daily spend", false],
+  ]) {
+    // "At" alone can find a local title but is not evidence for shortening
+    // an unmapped counter.
+    if (!input.startsWith("At ")) assert.equal(Object.hasOwn(await lookup("/repo", input), "10760813"), marked);
+    for (const said of [input, input.replace("10760813", "one zero seven six"), input.replace("10760813", "")]) {
+      let sent;
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+        sent = JSON.parse(options.body).input;
+        return reply({ rewritten_text: said });
+      } });
+      const good = marked ? said.includes("one zero seven six") : said === input;
+      assert.equal(await w.rewrite(input, { priority: "p1" }), good ? said : "fallback " + input);
+      assert.equal(sent.includes("one zero seven six"), marked);
+    }
+  }
+});
+
 test("compact MIDI counts reach the editor as events and keep every value", async () => {
   const input = "Verified MIDI `13/13/44 clk`, 1/1/25 clk; 23 on / 22 off / 38 clk / 0 stuck. Keep /tmp/3/4/5 clk.";
   const full = "Verified MIDI `13 note-on events, 13 note-off events, 44 clock ticks`, 1 note-on event, 1 note-off event, 25 clock ticks; 23 note-on events, 22 note-off events, 38 clock ticks, 0 stuck notes. Keep /tmp/3/4/5 clk.";
