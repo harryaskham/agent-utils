@@ -245,6 +245,7 @@ test("numeric queued contributions need corroboration, not just a possessive", a
   for (const [input, isCommit] of [
     ["**Merged:** **[repo#676](https://example.org/pull/676)** (`28228363`, no version bump).", true],
     ["#676 merged as `28228363`.", true],
+    ["Verified [PR #679](https://example.org/pull/679) merged to `main` at `28228363`.", true],
     ["#676 merged as `28228363` records.", false],
     ["| Latest main | #676 · `28228363` |", true],
     ["| Requests | #676 · `28228363` |", false],
