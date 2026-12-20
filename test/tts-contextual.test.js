@@ -291,6 +291,9 @@ test("evaluation revisions need a specific cue and not just an eight-digit numbe
   const lookup = createCommitLookup(async () => [["10760813fa", "10760813", "Keep focus"]]);
   for (const [input, marked] of [
     ["Latest `linux-client` commit (`10760813`).", true],
+    ["Committed the unsent-draft improvement as `10760813` and handed it to the release owner.", true],
+    ["Ready on `branch` at `10760813`. Local commit, clean tree.", true],
+    ["Committed the result as `10760813` records.", false],
     ["**ScreenSpot-v2 Desktop (334 cases, `10760813`):** 88.3%.", true],
     ["| **ScreenSpot-v2 · Desktop** (`10760813`) | 334 |", true],
     ["**295/334 hits on ScreenSpot-v2 Desktop** at `10760813`.", true],

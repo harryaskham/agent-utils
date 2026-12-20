@@ -38,6 +38,8 @@ function markedCommit(text, offset) {
   const after = text.slice(offset);
   if (!/^\d{7,40}`/.test(after)) return false;
   if (/\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged into `?[\w.-]+`? at|commit) `$/i.test(before)) return true;
+  if (/\bcommitted (?:[\w.-]+ ){1,8}as `$/i.test(before) && /^\d+`(?:$|[.,;)]| and (?:handed|sent|pushed)\b)/i.test(after)) return true;
+  if (/\bat `$/i.test(before) && /^\d+`[.,] (?:local )?commit\b/i.test(after)) return true;
   // A parenthesized revision must have a source cue, not just a number of
   // tests or cases. Keep the match on the same line and require the closing
   // parenthesis so counts with units never qualify.
