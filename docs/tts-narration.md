@@ -372,6 +372,8 @@ A marked numeric Git prefix without a local title can be shortened to its
 first four spoken digits; a matching revision counter still needs its full value.
 Parenthesized commit IDs, commit lists handed to the release owner, and
 revision labels on versioned benchmark results keep the same short spelling.
+An explicit release pairing, a role with a bead in a batch, or a handoff
+distinguished from a numbered PR can identify a numeric commit too.
 A test count, case count or thread ID alone is not a commit.
 A queued contribution needs a bead, another Git hash, or a release cue
 such as a patch queued for a named batch or a staged batch with a Git

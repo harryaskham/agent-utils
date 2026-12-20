@@ -252,6 +252,13 @@ test("numeric queued contributions need corroboration, not just a possessive", a
     ["Queued for `telepath-batch-8`: `QA`'s `28228363` requests.", false],
     ["Queued the gaze-targeting improvement (`28228363`) for testing.", false],
     ["Staging `telepath-batch-8` (`28228363` requests).", false],
+    ["Sent `28228363` for batch 36, separate from #642.", true],
+    ["Queued a fix alongside UX `28228363` for `telepath-batch-36`.", true],
+    ["Queued a fix alongside `adf7593e` + UX `28228363` for `telepath-batch-36`.", true],
+    ["Validating `telepath-batch-36` (UX `28228363` `bd-15156c` search).", true],
+    ["Sent `28228363` for batch 36.", false],
+    ["Alongside UX `28228363` for testing.", false],
+    ["Validating `telepath-batch-36` (UX `28228363` requests).", false],
     ["Queued UX's `28228363` requests.", false],
     ["Alongside UX's `28228363` and QA's `12345678`.", false],
     ["Queued Alice’s `876eca85`.\nRev alongside `28228363` for `0.312.0`.", false],
@@ -319,8 +326,8 @@ test("compact MIDI counts reach the editor as events and keep every value", asyn
 });
 
 test("benchmark deltas repeat the denominator, not dates or unlabelled fractions", async () => {
-  const input = "8→2/16 wrong clicks, gaze-elsewhere `6→12/12`. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
-  const full = "8 of 16 to 2 of 16 wrong clicks, gaze-elsewhere `6 of 12 to 12 of 12`. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
+  const input = "8→2/16 wrong clicks, gaze-elsewhere `6→12/12`. AX function questions 0→60/60, button-kind label reads 0→100/100. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
+  const full = "8 of 16 to 2 of 16 wrong clicks, gaze-elsewhere `6 of 12 to 12 of 12`. AX function questions 0 of 60 to 60 of 60, button-kind label reads 0 of 100 to 100 of 100. Keep 4→7/8, hits 9→1/4 and /log/2→3/4.";
   for (const said of [full, full.replace("8 of 16", "8")]) {
     let sent;
     const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
