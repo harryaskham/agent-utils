@@ -244,6 +244,12 @@ test("numeric queued contributions need corroboration, not just a possessive", a
   const lookup = createCommitLookup(async () => [["28228363fa", "28228", "Follow the spoken phrase"]]);
   for (const [input, isCommit] of [
     ["**Merged:** **[repo#676](https://example.org/pull/676)** (`28228363`, no version bump).", true],
+    ["Optimized **“No, the other one”** in `28228363`.", true],
+    ["`28228363` passed **412/412 offline Linux tests**.", true],
+    ["`28228363` is included in batch 104. Combined release validation is underway.", true],
+    ["`28228363` is included in batch 104.", false],
+    ["Thread `28228363` passed 412/412 offline Linux tests.", false],
+    ["Optimized compression in `28228363` records.", false],
     ["#676 merged as `28228363`.", true],
     ["Verified [PR #679](https://example.org/pull/679) merged to `main` at `28228363`.", true],
     ["#676 merged as `28228363` records.", false],
@@ -381,8 +387,8 @@ test("benchmark deltas repeat the denominator, not dates or unlabelled fractions
 });
 
 test("grouped and paired benchmark totals stay attached to the correct metric", async () => {
-  const input = "Physical keys — 300→672/672. 0→288/288 role forms guarded. Window binding `693→0/1,008`, `32→0/1,536` invalid proposals. Modified clicks — `13→32/32` & `23→31/32`, retries 62→1/96. Keep 2→3/8 & 4→5/8, hits 0→1/1,02, hits 1009→0/1,008.";
-  const full = "Physical keys — 300 of 672 to 672 of 672. 0 of 288 to 288 of 288 role forms guarded. Window binding `693 of 1,008 to 0 of 1,008`, `32 of 1,536 to 0 of 1,536` invalid proposals. Modified clicks — `13 of 32 to 32 of 32` & `23 of 32 to 31 of 32`, retries 62 of 96 to 1 of 96. Keep 2→3/8 & 4→5/8, hits 0→1/1,02, hits 1009→0/1,008.";
+  const input = "Physical keys — 300→672/672. 0→288/288 role forms guarded. 30→360/360 full names, live correct clicks 4→13/16. Window binding `693→0/1,008`, `32→0/1,536` invalid proposals. Modified clicks — `13→32/32` & `23→31/32`, retries 62→1/96. Keep 2→3/8 & 4→5/8, hits 0→1/1,02, hits 1009→0/1,008.";
+  const full = "Physical keys — 300 of 672 to 672 of 672. 0 of 288 to 288 of 288 role forms guarded. 30 of 360 to 360 of 360 full names, live correct clicks 4 of 16 to 13 of 16. Window binding `693 of 1,008 to 0 of 1,008`, `32 of 1,536 to 0 of 1,536` invalid proposals. Modified clicks — `13 of 32 to 32 of 32` & `23 of 32 to 31 of 32`, retries 62 of 96 to 1 of 96. Keep 2→3/8 & 4→5/8, hits 0→1/1,02, hits 1009→0/1,008.";
   for (const said of [full, full.replace("693 of 1,008", "693"), full.replace("23 of 32", "23")]) {
     let sent;
     const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
@@ -391,6 +397,32 @@ test("grouped and paired benchmark totals stay attached to the correct metric", 
     } });
     assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
     assert.ok(sent.endsWith("<original>" + full.replaceAll("&", "&amp;") + "</original>"));
+  }
+});
+
+test("a duration inside a marked relative filename isn't a measurement", async () => {
+  const input = "48 h rollup: `ci-610/post-15590-48h-rollup.md`.";
+  const full = "48 hours rollup: ci-610/post-15590-48h-rollup.md.";
+  for (const said of [full, full.replace("-48h-", "-48 hours-")]) {
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
+  }
+});
+
+test("a numeric subject stays audible in successive release updates", async () => {
+  for (const original of [
+    "Optimized **“No, the other one”** in `99810207`.",
+    "`99810207` passed **412/412 offline Linux tests**.",
+    "`99810207` is included in batch 104. Combined release validation is underway.",
+  ]) {
+    const full = original.replace("`99810207`", "nine nine eight one").replaceAll("**", "");
+    for (const said of [full, full.replace("nine nine eight one", "").trim()]) {
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+        assert.match(JSON.parse(options.body).input, /nine nine eight one/);
+        return reply({ rewritten_text: said });
+      } });
+      assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? full : "fallback " + original);
+    }
   }
 });
 
