@@ -38,6 +38,8 @@ function markedCommit(text, offset) {
   const after = text.slice(offset);
   if (!/^\d{7,40}`/.test(after)) return false;
   if (/\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged into `?[\w.-]+`? at|commit) `$/i.test(before)) return true;
+  if (/\bcommitted (?:[\w.-]+ ){1,8}as `$/i.test(before) && /^\d+`(?:$|[.,;)]| and (?:handed|sent|pushed)\b)/i.test(after)) return true;
+  if (/\bat `$/i.test(before) && /^\d+`[.,] (?:local )?commit\b/i.test(after)) return true;
   // A parenthesized revision must have a source cue, not just a number of
   // tests or cases. Keep the match on the same line and require the closing
   // parenthesis so counts with units never qualify.
@@ -52,9 +54,14 @@ function markedCommit(text, offset) {
   // A release handoff can identify contributors by role rather than
   // possessive. Require the batch plus a PR, a bead or an explicit pairing.
   if (/\bsent `$/i.test(before) && /^\d+` for batch \d+, separate from #\d+\b/i.test(after)) return true;
-  if (/\b[\w.-]+-batch-\d+` \([\w.-]+ `$/i.test(before) && /^\d+` `bd-[a-f\d]+`/i.test(after)) return true;
-  if (/\balongside (?:`[a-f\d]{7,40}` \+ )?[\w.-]+ `$/i.test(before)
-    && /^\d+` for `[\w.-]+-batch-\d+`/i.test(after)) return true;
+  // Check the whole group, not just its first or last contributor. Keep
+  // the batch label on the same line and each revision in its own span.
+  if (/^\d+` `bd-[a-f\d]+`/i.test(after)
+    && /\b[\w.-]+-batch-\d+` \((?:[^\n]{0,768} \+ )?(?:[\w.-]+ )?`$/i.test(before)) return true;
+  if (/\balongside (?:`[a-f\d]{7,40}` \+ )?(?:[\w.-]+ )?`$/i.test(before)
+    && /^\d+`(?: \+ (?:[\w.-]+ )?`[a-f\d]{7,40}`)? for `[\w.-]+-batch-\d+`/i.test(after)) return true;
+  if (/\b(?:confirmed: (?:both )?|commits )(?:`[a-f\d]{7,40}` and )?`$/i.test(before)
+    && /^\d+`(?: and `[a-f\d]{7,40}`)? (?:is|are) (?:queued for (?:\*\*)?[\w.-]+ batch \d+\b|with the release owner\b)/i.test(after)) return true;
   // Queued contributions: require a bead or a neighbouring mixed hash,
   // not just a possessive, an eight-digit counter or the word "alongside".
   // A release batch can put the hash after its name or after a queued patch.
@@ -135,8 +142,8 @@ function comparisonCounts(text) {
     if (!+total || +a > +total || +b > +total) return span;
     const before = text.slice(0, at);
     const after = text.slice(at + span.length);
-    if (/\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|(?:control|keyboard|label) binding|(?:button-kind )?label reads|(?:AX|button-kind) function (?:questions|explanations)|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
-      || /^`? (?:wrong clicks|hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
+    if (/\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|(?:control|keyboard|label) binding|(?:button-kind )?label reads|(?:AX|button-kind) function (?:questions|explanations)|(?:quoted )?field separators|field-separator protection|field assignments,|field to "[^"\n]{1,80}"`?,|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
+      || /^`? (?:wrong clicks|wrong-app proposals|exact edits|hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
     return span;
   });
 }
