@@ -363,6 +363,11 @@ only `{"rewritten_text":"…"}` under a strict schema, with tools disabled and
 stable instructions include examples for reading tallies versus paired values.
 The input separates the original line from up to four recent text snippets
 (the same bounded context as priority), without tool results or attachments.
+A code-marked list like `Test.kt:106,124,129` is three line numbers,
+not one large number. The editor and the value check see those lines
+separately. Literal absolute paths such as `/__proxy/*` retain their
+underscores and wildcards.
+
 For a shortened line reference like `lines 1569–71`, both the model and the
 quantity check use “lines 1569 to 1571”. A reply ending the range at 71
 instead falls back to the rules. When a release range like `0.12.1102–.1104`
