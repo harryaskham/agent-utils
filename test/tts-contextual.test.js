@@ -414,6 +414,7 @@ test("Fn pairs, hardware units and compact QA reports survive the contextual edi
     ["Home/End (`Fn ←`/`→`).", "Home/End (Fn plus left arrow or Fn plus right arrow).", "Home/End (Fn left)."],
     ["Fn ←/→", "Fn plus left arrow or Fn plus right arrow", "Fn plus right arrow or Fn plus left arrow"],
     ["Clamp 32×14×20 mm, 1/4\" + 3/8\" base.", "Clamp 32 by 14 by 20 mm, 1/4 inch + 3/8 inch base.", "Clamp 32 by 14 mm, 1/4 inch + 3/8 inch base."],
+    ['Clamp 1/4" + 3/8" (£10.49)', "Clamp 1/4 inch + 3/8 inch (£10.49)", "Clamp 1/4 inch + 3/8 inch"],
     ["MIDI: 3/3/0 stk.", "MIDI: 3 note-on events, 3 note-off events, 0 stuck notes.", "MIDI: 3 note-on events, 3 note-off events."],
     ["full suite passed 6,963/0.", "full suite passed, 6,963 tests run, 0 failures.", "full suite passed, 6,963 tests run."],
     ["Jedi-7B/3B", "Jedi-7B/3B", "Jedi-7B out of 3B"],

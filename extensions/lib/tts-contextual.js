@@ -150,7 +150,7 @@ function speechLabels(text) {
   // Give both editors the same unambiguous units. A quote after a
   // fraction can also close a quotation; only expand hardware sizes.
   text = text.replace(/(?<![\w./"“])1\/4"-20\b(?!\/)/g, "1/4 inch, 20 threads per inch")
-    .replace(/(?<![\w./"“])(1\/4|3\/8)"(?= (?:[+&]|base\b|grid\b|bridge\b)|, desk\b)/g, "$1 inch")
+    .replace(/(?<![\w./"“])(1\/4|3\/8)"(?= (?:[+&]|base\b|grid\b|bridge\b|\([£$€])|, desk\b)/g, "$1 inch")
     .replace(/(?<![\w./])(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?) *(mm|cm|inches)\b(?!\/)/g, "$1 by $2 by $3 $4")
     .replace(/\bfull suite passed (\d{1,3}(?:,\d{3})+)\/0\b(?!\/)/gi, "full suite passed, $1 tests run, 0 failures")
     .replace(/(?<![\w/])`?Fn ←`?\/`?→`?(?![\w/])/g, "Fn plus left arrow or Fn plus right arrow");
