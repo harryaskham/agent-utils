@@ -40,6 +40,10 @@ function markedCommit(text, offset) {
   if (/\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged into `?[\w.-]+`? at|commit) `$/i.test(before)) return true;
   if (/\bcommitted (?:[\w.-]+ ){1,8}as `$/i.test(before) && /^\d+`(?:$|[.,;)]| and (?:handed|sent|pushed)\b)/i.test(after)) return true;
   if (/\bat `$/i.test(before) && /^\d+`[.,] (?:local )?commit\b/i.test(after)) return true;
+  // A verification summary leads with a revision followed by a scored
+  // script run. "Verified" alone can just as easily precede a count.
+  if (/\b(?:verified|checked) `$/i.test(before)
+    && /^\d+` \((?:\*\*)?\d+\/\d+(?:\*\*)? on `[\w.-]+\.(?:c?js|mjs|py|sh)`/i.test(after)) return true;
   // A parenthesized revision must have a source cue, not just a number of
   // tests or cases. Keep the match on the same line and require the closing
   // parenthesis so counts with units never qualify.
@@ -143,12 +147,20 @@ function midiCounts(text) {
 // In benchmark deltas the result shares a denominator with the baseline.
 // Require a metric cue; arrows elsewhere can lead to a date or fraction.
 function comparisonCounts(text) {
-  return text.replace(/(?<![\w./])(\d+)→(\d+)\/(\d+)\b(?![/.]\d|\/)/g, (span, a, b, total, at) => {
-    if (!+total || +a > +total || +b > +total) return span;
+  // For coordinated click tests only the first reading carries a label.
+  // Inherit it for a second reading only with a matching denominator.
+  const clickTests = /\b(?:triple-click routing|modified clicks|triple clicks|physical-gesture preservation)(?: —|,)? `?$/i;
+  return text.replace(/(?<![\w./])(\d+)[ \t]*→[ \t]*(\d+)\/(\d+(?:,\d{3})*)\b(?![/.]\d|\/|,\d)/g, (span, a, b, total, at) => {
+    const limit = Number(total.replaceAll(",", ""));
+    if (!limit || +a > limit || +b > limit) return span;
     const before = text.slice(0, at);
     const after = text.slice(at + span.length);
-    if (/\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|scoped edit|names overrid(?:e|ing) gaze|icons|(?:control|keyboard|label|field|local) binding|(?:button-kind )?label reads|(?:AX|button-kind) function (?:questions|explanations)|(?:quoted )?field separators|field-separator protection|field assignments,|field to "[^"\n]{1,80}"`?,|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
-      || /^`? (?:wrong clicks|wrong-app proposals|exact edits|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
+    const prior = before.match(/(\d+)→(\d+)\/(\d+(?:,\d{3})*)`? & `?$/);
+    if (clickTests.test(before)
+      || (prior && prior[3] === total && +prior[1] <= limit && +prior[2] <= limit && clickTests.test(before.slice(0, prior.index)))
+      || /\b(?:wrong-app proposals|direct options|pressables|retries|(?:window|pressable AX|AX pressable|click-modifier) binding(?: —)?) `?$/i.test(before)
+      || /\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|scoped edit|names overrid(?:e|ing) gaze|icons|(?:control|keyboard|label|field|local) binding|(?:button-kind )?label reads|(?:AX|button-kind) function (?:questions|explanations)|(?:quoted )?field separators|field-separator protection|field assignments,|field to "[^"\n]{1,80}"`?,|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
+      || /^`? (?:wrong clicks|wrong-app proposals|invalid proposals|exact edits|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
     return span;
   });
 }

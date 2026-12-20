@@ -243,6 +243,10 @@ test("unmapped numeric patches and landed commits need one correctly spelled pre
 test("numeric queued contributions need corroboration, not just a possessive", async () => {
   const lookup = createCommitLookup(async () => [["28228363fa", "28228", "Follow the spoken phrase"]]);
   for (const [input, isCommit] of [
+    ["Verified `28228363` (**297/297** on `qa-midi.cjs`, 0 new).", true],
+    ["Checked `28228363` (297/297 on `qa.py`).", true],
+    ["Verified `28228363` records (297/297 on `qa.py`).", false],
+    ["Verified `28228363` (297/297 on Monday).", false],
     ["Queued `telepath-ux`'s `28228363` (`bd-91ac7a`: Home).", true],
     ["Queued `capabilities`'s `876eca85` (tests green) alongside `28228363` for `0.312.0`.", true],
     ["Queued alongside UX's `28228363` and capabilities's `876eca85`.", true],
@@ -362,6 +366,20 @@ test("benchmark deltas repeat the denominator, not dates or unlabelled fractions
     } });
     assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
     assert.ok(sent.endsWith("<original>" + full + "</original>"));
+  }
+});
+
+test("grouped and paired benchmark totals stay attached to the correct metric", async () => {
+  const input = "Window binding `693→0/1,008`, `32→0/1,536` invalid proposals. Modified clicks — `13→32/32` & `23→31/32`, retries 62→1/96. Keep 2→3/8 & 4→5/8, hits 0→1/1,02, hits 1009→0/1,008.";
+  const full = "Window binding `693 of 1,008 to 0 of 1,008`, `32 of 1,536 to 0 of 1,536` invalid proposals. Modified clicks — `13 of 32 to 32 of 32` & `23 of 32 to 31 of 32`, retries 62 of 96 to 1 of 96. Keep 2→3/8 & 4→5/8, hits 0→1/1,02, hits 1009→0/1,008.";
+  for (const said of [full, full.replace("693 of 1,008", "693"), full.replace("23 of 32", "23")]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
+    assert.ok(sent.endsWith("<original>" + full.replaceAll("&", "&amp;") + "</original>"));
   }
 });
 
