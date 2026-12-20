@@ -400,6 +400,36 @@ test("grouped and paired benchmark totals stay attached to the correct metric", 
   }
 });
 
+test("spoken hardware fractions keep the correct numerator and denominator together", async () => {
+  const original = '32×14×20 mm, 1/4" + 3/8" base.';
+  const full = "32 by 14 by 20 millimeters, 1 quarter inch plus 3 eighths inch base.";
+  for (const said of [full, full.replace("1 quarter", "1 eighth").replace("3 eighths", "3 quarters"), full.replace("14 by ", "")]) {
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? full : "fallback " + original);
+  }
+});
+
+test("Fn pairs, hardware units and compact QA reports survive the contextual edit", async () => {
+  for (const [original, full, broken] of [
+    ["Home/End (`Fn ←`/`→`).", "Home/End (Fn plus left arrow or Fn plus right arrow).", "Home/End (Fn left)."],
+    ["Fn ←/→", "Fn plus left arrow or Fn plus right arrow", "Fn plus right arrow or Fn plus left arrow"],
+    ["Clamp 32×14×20 mm, 1/4\" + 3/8\" base.", "Clamp 32 by 14 by 20 mm, 1/4 inch + 3/8 inch base.", "Clamp 32 by 14 mm, 1/4 inch + 3/8 inch base."],
+    ["MIDI: 3/3/0 stk.", "MIDI: 3 note-on events, 3 note-off events, 0 stuck notes.", "MIDI: 3 note-on events, 3 note-off events."],
+    ["full suite passed 6,963/0.", "full suite passed, 6,963 tests run, 0 failures.", "full suite passed, 6,963 tests run."],
+    ["Jedi-7B/3B", "Jedi-7B/3B", "Jedi-7B out of 3B"],
+  ]) {
+    for (const said of [full, broken]) {
+      let sent;
+      const w = createSpeechRewriter({ settings, env, fetchImpl: async (_, options) => {
+        sent = JSON.parse(options.body).input;
+        return reply({ rewritten_text: said });
+      } });
+      assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? full : "fallback " + original);
+      assert.ok(sent.endsWith("<original>" + full + "</original>"));
+    }
+  }
+});
+
 test("a duration inside a marked relative filename isn't a measurement", async () => {
   const input = "48 h rollup: `ci-610/post-15590-48h-rollup.md`.";
   const full = "48 hours rollup: ci-610/post-15590-48h-rollup.md.";
