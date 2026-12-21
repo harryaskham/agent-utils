@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { writeFileSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
@@ -72,6 +73,29 @@ test("all speech surfaces retain separate pacat names and selective mute gates s
     assert.equal(synthesized, 5); assert.equal(plays.at(-1).streamName, "/narrate");
     assert.equal(agent.getConfig().streamName, "/tts", "per-call name never rewrites base settings");
   } finally { agent.dispose(); read.dispose(); choices.dispose(); await f.close(); }
+});
+
+test("local handoff checks the mute epoch before synthesis even before watcher delivery", async () => {
+  const f = await fixture(), started = [];
+  const agent = createAgentSpeechController({
+    env: { ...f.env, PI_TTS_INTERRUPT: "false" },
+    rewrite(text) {
+      // A mute/unmute completed while preparing. Commit it in this turn so
+      // the filesystem watcher cannot have notified the waiter yet.
+      if (text === "stale") writeFileSync(f.path, JSON.stringify({ version: 1, muted: {}, epochs: { tts: 1 } }));
+      return text;
+    },
+    synthesize: async text => { started.push(text); return Buffer.alloc(4); },
+    player: { interrupt() {}, async play() { return { interrupted: false }; } },
+  });
+  try {
+    const result = await bounded(agent.speak("stale", { rewriteInfo: { model: true } }));
+    assert.equal(result.muted, true);
+    assert.deepEqual(started, [], "a stale turn must not enter synthesis");
+    await bounded(agent.speak("fresh"));
+    assert.deepEqual(started, ["fresh"]);
+    assert.deepEqual(speechControlObserverCounts(), { files: 0, watchers: 0, listeners: 0 });
+  } finally { await agent.dispose(); await f.close(); }
 });
 
 test("local FIFO: scoped stop removes a waiter, playback failures release the next, mute drops the backlog", async () => {

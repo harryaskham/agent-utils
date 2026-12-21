@@ -233,10 +233,16 @@ export async function withSpeechControl(options, run) {
     if (controller.signal.aborted) return muted ? { interrupted: true, muted: true, reason: "muted" } : { interrupted: true };
     const effective = { ...options, speechKind: kind, speechControl: { kind, epoch, path }, signal: controller.signal };
     try {
-      const result = await run(effective);
+      // A queued caller can resume before its watcher has caught up with
+      // the previous owner's mute. Read afresh rather than joining a check
+      // that may have opened the old inode before the handoff.
+      const recheck = async () => {
+        if (armed && !controller.signal.aborted) inspect(await readSpeechMuteState(path));
+      };
+      const result = await run(effective, recheck);
       // Also reconcile an epoch change if a peer finished/discarded queued work
       // before this process received its filesystem notification.
-      if (!controller.signal.aborted) inspect(await readSpeechMuteState(path));
+      await recheck();
       if (failure) throw failure;
       return muted ? { interrupted: true, muted: true, reason: "muted" } : result;
     } catch (error) {
