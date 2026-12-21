@@ -55,7 +55,7 @@ function numericMain(before, after) {
   // The branch label and a mixed revision anchor the arrow in either
   // direction. Require an endpoint, not a quantity like “12345678 records”.
   if (mixed(prior) && /\bmain`? move(?:d)? `[a-f\d]+` → (?:\*\*)?`$/i.test(before)
-    && /^\d+`(?:\*\*)?(?:[.,;:]|$)/.test(after)) return true;
+    && /^\d+`(?:\*\*)?(?:[.,;:]|$| \((?:\*\*)?PR `#\d+`)/i.test(after)) return true;
   if (mixed(next) && (/\bmain`? move(?:d)? `$/i.test(before)
     || (/\b(?:checked |\d+-step |main pair \(`[\w.-]+`, )`$/i.test(before)
       && /^\d+` → (?:\*\*)?`[a-f\d]+`(?:\*\*)? (?:\((?:PR `#|`\d+` commits?)|for `#)/i.test(after)))) return true;
@@ -64,6 +64,7 @@ function numericMain(before, after) {
   if (/\bpaired main (?:\*\*)?`$/i.test(before) && /^\d+`(?:\*\*)?[.;,]/.test(after)) return true;
   if (/\bpaired main (?:\*\*)?`[a-f\d]{7,40}`(?:\*\*)? \/ live (?:\*\*)?`$/i.test(before)
     && /^\d+`(?:\*\*)? \(pairing at /i.test(after)) return true;
+  if (/\bmain`? moved to `$/i.test(before) && /^\d+` \(#\d+[,)]/.test(after)) return true;
   if (/\bmain`? moved to `$/i.test(before) && /^\d+` with [\w.-]+['’]s #\d+\b/i.test(after)) return true;
   if (/\bpaired main is `$/i.test(before) && mixed(after.match(/^\d+` \(live `([a-f\d]{7,40})`/i)?.[1])) return true;
   if (/\bmov(?:ed|ing) main to `$/i.test(before)
@@ -99,6 +100,9 @@ function markedCommit(text, offset) {
   if (/\bbatch \d+ (?:now )?includes both fixes: `$/i.test(before)
     && /^\d+` for [^`\n]{1,100} and `[a-f\d]{7,40}` for /i.test(after)) return true;
   if (/\bmerged (?:\*\*)?PR #\d+(?:\*\*)? \(`$/i.test(before) && /^\d+`, [A-Za-z]/.test(after)) return true;
+  if (/\bsame `$/i.test(before) && /^\d+` \(`#\d+`, `\.pipelines\//i.test(after)) return true;
+  if (/\bindependent run on #\d+ \(`$/i.test(before) && /^\d+`\)(?:[.,;]|$)/.test(after)) return true;
+  if (/\bintegrated [\w-]+ `bd-[\w-]+` \(`$/i.test(before) && /^\d+`, /.test(after)) return true;
   if (/\bconflicting `[\w./-]+` \(`$/i.test(before)
     && /^\d+`\) (?:added|changed|removed) `[\w.-]+\//i.test(after)) return true;
   if (/\balongside held patch `$/i.test(before) && /^\d+` eliminating\b/i.test(after)) return true;
@@ -200,7 +204,9 @@ function literalReferences(text) {
     // A route parameter is an identifier, not prose. Preserve its
     // underscores, braces and slashes, including repeated parameters.
     const route = name.match(/^(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) )?(\/[\w./-]*\{\w+\}[\w./{}-]*)$/);
-    if (route || /^[\w.-]+-\d+\/\d+$/.test(name) || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
+    const pipelineJob = /^\d{3,5}\/\d{7,}$/.test(name)
+      && (/`b\d+` \($/.test(text.slice(0, at)) || /^ \(`b\d+`\)/.test(text.slice(at + span.length)));
+    if (route || pipelineJob || /^[\w.]+\._\w+\/[\w./-]+$/.test(name) || /^[\w.-]+-\d+\/\d+$/.test(name) || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
       refs.push(route?.[1] ?? name);
       return "literal";
     }
@@ -257,16 +263,24 @@ function expandReferenceSpans(text) {
 // measurements. Expand only when a label or adjacent result identifies it.
 function evaluationLabels(text) {
   const tally = (span, part, total) => +total > 0 && +part <= +total ? part + " of " + total : span;
-  const shard = (span, part, total) => +part > 0 && +part <= +total ? "shard " + part + " of " + total : span;
+  // A pipeline/build pair (649/5434624) can have a job label too.
+  const shard = (span, part, total) => total.length < 7 && +part > 0 && +part <= +total ? "shard " + part + " of " + total : span;
   return text
     .replace(/`(\d+\.\d+)\/(\d+\.\d+)`(?= points\b| \(`?\d+(?:\.\d+)?%`? weighted\b)/gi, tally)
     .replace(/`(\d+)\/(\d+)`(?= interactive on `\d{8}\.| baseline\b| \/ `\d+` steps\b)/gi, tally)
     .replace(/(?<=\bfaster on )`(\d+)\/(\d+)`/gi, tally)
     .replace(/(?<=\bon task )(\d+)\/(\d+)(?= \(`[\w.-]+\/[a-f\d]{8}`\))/gi, tally)
     .replace(/(?<=\bstanding by for )`(\d+)\/(\d+)`(?= \(`b\d+`\))/gi, shard)
-    .replace(/(?<=\bEvals proceeding to )`(\d+)\/(\d+)`(?=[).,;]|$)/gi, shard)
+    .replace(/(?<=\b(?:Evals (?:proceeding to|launching)|Services CLEAR for) )`(\d+)\/(\d+)`(?=[).,;]|$)/gi, shard)
+    .replace(/(?<=`b\d+` \()`(\d+)\/(\d+)`(?=\))/g, shard)
+    .replace(/(?<=\bonly )(\d+)\/(\d+)(?= hit `window state changed`)/gi, tally)
     .replace(/(?<!\bshard )`(\d+)\/(\d+)`(?= \(`hab-[\w-]+`| also shows `no_executor`| \+ `\d+\/\d+-tail)/gi, shard)
-    .replace(/(?<=\bHAB )(\d+)\/(\d+)(?=:)/g, shard)
+    .replace(/(?<=\bHAB )(\d+)\/(\d+)(?=:| retry\b| independently verified\b)/g, shard)
+    .replace(/(?<=\bHAB shard \d+ of \d+ independently verified\. CLEAR sent for )(\d+)\/(\d+)\b/g, shard)
+    .replace(/^(\| *(?:Passed|Tasks with actions) *\| *)(\d+)\/(\d+)( *\| *)(\d+)\/(\d+)(?= *\|)/gmi,
+      (span, label, a, n, sep, b, m) => n === m && +n && +a <= +n && +b <= +n ? label + a + " of " + n + sep + b + " of " + n : span)
+    .replace(/`(\d+)\/(\d+)` of the (`\d\d:\d\d–\d\d:\d\dZ`) failed visits\b/g,
+      (span, a, n, time) => +n && +a <= +n ? a + " of " + n + " failed visits from " + time : span)
     .replace(/(\btranscription errors fell from )(\d+) to (\d+) out of (\d+) words\b/gi,
       (span, lead, a, b, n) => +n && +a <= +n && +b <= +n ? lead + a + " of " + n + " to " + b + " of " + n + " words" : span);
 }
@@ -276,6 +290,11 @@ function evaluationLabels(text) {
 // Only collapse a complete standalone handle, never a path component.
 function speechLabels(text) {
   text = evaluationLabels(text);
+  // The preobserve QA harness prints calls and sends for each gate
+  // state. In particular "during 1/0" is not a pass rate.
+  text = text.replace(/`valid \d+\/\d+, closed \d+\/\d+, reopened \d+\/\d+, during \d+\/\d+, new speech \d+\/\d+, clear \d+\/\d+`/g,
+    span => span.slice(1, -1).replace(/(\d+)\/(\d+)/g,
+      (_, calls, sent) => calls + (calls === "1" ? " call, " : " calls, ") + sent + " sent"));
   // Keep the same values in the editor and validation when spelling out
   // abbreviations and independent measurements rather than scores.
   text = text.replace(/\b3p vendor\b/gi, "third-party vendor")
@@ -370,7 +389,7 @@ function speechLabels(text) {
       .replace(/(\bDay \d+ (?:weekend )?)`(\d+\.\d+) m`/gi, "$1$2 minutes")
       .replace(/\bquick-passed \(mean `(\d+\.\d+) m`\)/g, "quick-passed (mean $1 minutes)");
   }
-  text = text.replace(/(`(?:[\w.-]+\/)+[a-f\d]{8}`(?:\*\*)?(?: \(?|(?: PASS)?, (?=\d+st, `?\d+(?:\.\d+)? s\b)))(\d+)st\b/gi,
+  text = text.replace(/(`(?:[\w.-]+\/)+[a-f\d]{8}`(?:\*\*)?(?: \(?| (?:PASS|ran) (?=\d+st[;!,. )])|(?: PASS)?, (?=\d+st, `?\d+(?:\.\d+)? s\b)))(\d+)st\b/gi,
     (_, label, n) => label + n + (n === "1" ? " step" : " steps"))
     .replace(/\b(\d+(?:\.\d+)?)s\/(\d+(?:\.\d+)?)s(?=`?\)(?:\*\*)? of Route calls\b)/gi, "$1 seconds of $2 seconds")
     .replace(/`check(\d+)`–`(\d+)`/g, "check$1 to check$2")
@@ -434,6 +453,15 @@ function speechLabels(text) {
         ? lead.replace(/`$/, "") + score + " of " + total + ", " + percent + "% weighted" : span)
     .replace(/(\b(?:the )?voice input picker \()([^()\n]+) ↔ ([^()\n]+)\)/gi, "$1$2 or $3)")
     .replace(/\b(\d+)s tail vs historical (\d+)–(\d+)\b/g, "$1-second tail versus a historical range of $2 to $3")
+    .replace(/`(\d+(?:,\d{3})+)s` of `PT(\d+)M`/g, "$1 seconds of $2 minutes")
+    .replace(/(`(?:\d+m *\d+|\d+)s` (?:vs|of) )`PT(\d+)M`/g, "$1$2 minutes")
+    .replace(/(`\d+m *\d+s` of )`(\d+)m`/g, "$1$2 minutes")
+    .replace(/`(\d+)m` K8s budget\b/g, "$1-minute Kubernetes budget")
+    .replace(/\b(\d+)m pace read\b/g, "$1-minute pace read")
+    .replace(/\b(\d+) s heartbeats\b/g, "$1-second heartbeats")
+    .replace(/`~(\d+) s` stalls\b/g, "roughly $1-second stalls")
+    .replace(/`(\d+(?:\.\d+)?) steps\/min` vs `≥(\d+)(?:\/min)?`(?= (?:conditional threshold|needed)\b)/g,
+      "$1 steps per minute vs at least $2 per minute")
     .replace(/\brepeating `(\d+) s` (timers?)\b/g, "repeating $1-second $2")
     .replace(/(?:\*\*)?`(\d+)m`(?:\*\*)? monitor loop\b/g, "$1-minute monitor loop")
     .replace(/\bhung (\d+)m since (?=`?\d\d:\d\d)/gi, "hung $1 minutes since ")
@@ -442,7 +470,9 @@ function speechLabels(text) {
       (span, label, i, n) => +i > 0 && +i <= +n ? label + i + " of " + n : span)
     .replace(/(?<![\w./])`?(\d+)\/(\d+)`? of (`?b\d+`? `?window state changed`? stops)\b/gi,
       (span, part, n, label) => +n && +part <= +n ? part + " of " + n + " " + label : span)
-    .replace(/\b(the (?:six|\d+) clips across )(\d\d(?:→\d\d){2,})\b/gi, (_, lead, tracks) =>
+    .replace(/\b(attack losses fell from )(?:\*\*)?(\d+) → (\d+) → (\d+)(?:\*\*)?(?= between pilots\b)/gi,
+      "$1$2 to $3, then to $4")
+    .replace(/\b((?:the|all) (?:six|eight|\d+) (?:comparison )?clips (?:across|spanning) )(\d\d(?:→\d\d){2,})\b/gi, (_, lead, tracks) =>
       lead + tracks.replaceAll("→", ", then "));
   // Separate source lines before the number check strips thousands commas.
   // A source location has a file extension and colon; bare 106,124 stays a count.
@@ -587,7 +617,7 @@ function preservesValues(original, said, commits) {
     if (new RegExp("\\b" + threads + " (?:out )?of " + size + "\\b", "i").test(said)) return false;
   }
   // The two parts identify a single pipeline run, not two independent measurements.
-  for (const [, pipeline, build] of original.matchAll(/\b(\d{3,5}) slash (\d{7,})\b/g)) {
+  for (const [, pipeline, build] of original.matchAll(/\b(\d{3,5})(?: slash |\/(?=\d{7,}`))(\d{7,})\b/g)) {
     if (!new RegExp("\\b" + pipeline + " *(?:/|slash) *" + build + "\\b", "i").test(said)) return false;
   }
   // Two model sizes in a family are not a byte budget or score.

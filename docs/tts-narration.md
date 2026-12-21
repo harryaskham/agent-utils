@@ -393,6 +393,10 @@ Treat explicit point totals and weighted scores as fractions, but not build
 IDs or service references like `svc-hab-151/152`. A shard position is
 not a calendar date. In a transcription-error column, `13 → 20 / 50`
 shares its denominator: 13 of 50 to 20 of 50.
+A job label can accompany either a shard number or a pipeline/build ID:
+`3/18` can mean shard 3 of 18, but `649/5434624` stays a single reference.
+Elapsed deployment comparisons expand `PT75M` to 75 minutes. The
+preobserve gate report gives calls and sends, not a success fraction.
 A thread count paired with memory is two measurements, not a fraction.
 Shard labels take only one “shard”, and shortened clock windows repeat
 the minute without inventing a time zone.

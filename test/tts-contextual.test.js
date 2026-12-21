@@ -297,6 +297,7 @@ test("numeric main revisions keep every prefix, including repeated audit referen
     ["Main pair (`pair-13083.sh`, `4714493047` → `43328f92dd` for `#13083`).", 1],
     ["Main moved `799fd2bc9e` → `4714493047` records. Paired main is `4714493047` items.", 0],
     ["Only already-conflicting `p70-safe-roll` (`4714493047` records) added `synthesis/plan/main.go`.", 0],
+    ["Independent run on #793 (`4714493047` samples). Same `4714493047` records.", 0],
     ["Thread `4714493047`. Main moved to `4714493047` records. Main `4714493047` items. Build `4714493047`. Live `4714493047`.", 0],
     ["`1234567890` → `4714493047` (`2` commits: `#123`). `main` moved `4714493047` → `1234567890`.", 0],
   ]) {
@@ -605,6 +606,19 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["The `3.0/56.0` points were passive.", "The 3.0 of 56.0 points were passive."],
     ["Scores: **`40.0/94.0` (`42.55%` weighted)**.", "Scores: **40.0 of 94.0 (`42.55%` weighted)**."],
     ["`29` graded = **`122.0/352.0` (`34.66%` weighted all-graded)**.", "`29` graded = **122.0 of 352.0 (`34.66%` weighted all-graded)**."],
+    ["Standing by for `649/5434624` (`b1`) and `b2` (`3/18`).", "Standing by for `649/5434624` (`b1`) and `b2` (shard 3 of 18)."],
+    ["Awaiting Services CLEAR for `4/18`. HAB 4/18 retry: Evals launching `4/18`.", "Awaiting Services CLEAR for shard 4 of 18. HAB shard 4 of 18 retry: Evals launching shard 4 of 18."],
+    ["HAB 3/18 independently verified. CLEAR sent for 4/18.", "HAB shard 3 of 18 independently verified. CLEAR sent for shard 4 of 18."],
+    ["`chrome/bb5e4c0d` PASS 8st; `multi_apps/deec51c9` ran 17st.", "`chrome/bb5e4c0d` PASS 8 steps; `multi_apps/deec51c9` ran 17 steps."],
+    ["Only 1/5 hit `window state changed`.", "Only 1 of 5 hit `window state changed`."],
+    ["| Passed | 0/9 | 2/9 |\n| Tasks with actions | 7/9 | 8/9 |", "| Passed | 0 of 9 | 2 of 9 |\n| Tasks with actions | 7 of 9 | 8 of 9 |"],
+    ["`64m 22s` of `90m`, Ev2 `63m 44s` vs `PT75M`.", "`64m 22s` of 90 minutes, Ev2 `63m 44s` vs 75 minutes."],
+    ["`3,750s` of `PT75M` left. `60m` K8s budget. Next 8m pace read.", "3,750 seconds of 75 minutes left. 60-minute Kubernetes budget. Next 8-minute pace read."],
+    ["Steady 60 s heartbeats. The `~10 s` stalls stopped.", "Steady 60-second heartbeats. The roughly 10-second stalls stopped."],
+    ["`364.4 steps/min` vs `≥285/min` conditional threshold. `351 steps/min` vs `≥151` needed.", "364.4 steps per minute vs at least 285 per minute conditional threshold. 351 steps per minute vs at least 151 per minute needed."],
+    ["All eight comparison clips across 08→09→10→01→02 matched.", "All eight comparison clips across 08, then 09, then 10, then 01, then 02 matched."],
+    ["Attack losses fell from **376 → 86 → 14** between pilots 1, 3 and 9.", "Attack losses fell from 376 to 86, then to 14 between pilots 1, 3 and 9."],
+    ["`valid 1/1, closed 0/0, reopened 0/0, during 1/0, new speech 1/1, clear 0/0`.", "valid 1 call, 1 sent, closed 0 calls, 0 sent, reopened 0 calls, 0 sent, during 1 call, 0 sent, new speech 1 call, 1 sent, clear 0 calls, 0 sent."],
     ["Standing by for `2/18`. Meeting on 3/18. Keep `/tmp/2/18`.", "Standing by for `2/18`. Meeting on 3/18. Keep `/tmp/2/18`."],
     ["| Date | Notes |\n|---|---|\n| 1/6 | 13 → 20 / 50 |", "| Date | Notes |\n|---|---|\n| 1/6 | 13 → 20 / 50 |"],
     ["Standing by for `2/18` (`b11`).", "Standing by for shard 2 of 18 (`b11`)."],
@@ -661,6 +675,11 @@ test("release jobs and queued patches keep numeric commit prefixes in real repor
     ["### Merged\n- **[apple-utils#738](https://example.org/pull/738)** (`84531256`, no version bump) auto-merged.", "84531256", "eight four five three"],
     ["Two changes ready for batch 145:\n- **Voice-choice accuracy (`552314734`):** Done. Both commits have been sent to the release owner.", "552314734", "five five two three"],
     ["**`telepath-batch-144`** (`538115605`, job `b122` — 6 consolidated commits: UX `bd-a7feb1`).", "538115605", "five three eight one"],
+    ["Paired main move `7922b5b14b` → **`1565170736`** (**PR `#15308`**, `62` files).", "1565170736", "one five six five"],
+    ["Main moved to `1565170736` (#15308, not ours).", "1565170736", "one five six five"],
+    ["Same `15651707` (`#15308`, `.pipelines/env-exceptions.json` unchanged).", "15651707", "one five six five"],
+    ["Independent run on #793 (`15362888`), no warnings.", "15362888", "one five three six"],
+    ["Integrated capabilities `bd-91dea9` (`758222926`, live AX geometry).", "758222926", "seven five eight two"],
     ["Only already-conflicting `p70-safe-roll` (`32897440`) added `synthesis/remotepop/main_test.go`.", "32897440", "three two eight nine"],
     ["Held local patch **`03980650`** would have eliminated 73.70 job-min. Held local patch `03980650`.", "03980650", "zero three nine eight"],
     ["Eliminated by held patch `03980650`. Held local patch `03980650`.", "03980650", "zero three nine eight"],
@@ -675,6 +694,15 @@ test("release jobs and queued patches keep numeric commit prefixes in real repor
       assert.equal(await w.rewrite(input, { priority: "p2" }), said === full ? full : "fallback " + input);
       assert.ok(sent.includes(prefix) && !sent.includes(hash));
     }
+  }
+});
+
+test("a pipeline run beside a shard and a dotted control path stay literal", async () => {
+  const input = "Standing by for `649/5434624` (`b1`). Keep `plan_chain._rect/controls`.";
+  const full = "Standing by for 649/5434624 (b1). Keep plan_chain._rect/controls.";
+  for (const said of [full, full.replace("/", " of "), full.replace("plan_chain", "plan chain")]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
   }
 });
 
