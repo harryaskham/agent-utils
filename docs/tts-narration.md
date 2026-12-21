@@ -379,6 +379,10 @@ Marked task identifiers (including grouped OSWorld paths), message IDs,
 checksum fragments and file globs stay literal. They are excluded from
 commit title lookups and checked in order after editing, so a task ID
 cannot turn into a four-character commit in a mixed evaluation report.
+A main-branch range with a commit count and PR list identifies both
+revisions, even when both are all digits. A bare numeric arrow is not
+enough. In evaluation reports, “1st” immediately after a marked task ID
+means one step; a normal ordinal stays unchanged.
 For all-digit main revisions, check each mention against its own branch,
 merge or paired-revision context. A job or record count elsewhere in the
 same report is still a number. A short UTC seconds range inherits the
