@@ -159,6 +159,7 @@ function literalReferences(text) {
       const after = text.slice(at + span.length);
       if (!(/^\s*\(\d+ steps?\)/.test(after) && !/\b(?:commit|revision|merged as) $/i.test(before))
         && !/\btasks \((?:`[a-f\d]{8}`, )*$/i.test(before)
+        && !/\b(?:active VLC video playback |typing\/launch in (?:`[a-f\d]{8}`\/)?)$/i.test(before)
         && !/(?:`?\bnext-turn`? note \(|\bthread |\bunblocked `[\w.-]+\/[\w.-]+` \()$/i.test(before)) return span;
     } else if (!/^(?:[\w.-]+\/(?:\{[a-f\d]{8}(?:, *[a-f\d]{8})+\}|[a-f\d]{8})|(?:libreoffice_\w+|multi_apps|vs_code)-[a-f\d]{8}|[a-f\d]{8}…[a-f\d]{4}|[\w.-]+\.py:[A-Za-z_]\w*|\*\.[\w-]+|[\w.-]+[-_]\*)$/i.test(name)) return span;
     refs.push(name);
@@ -210,6 +211,7 @@ function speechLabels(text) {
   text = text.replace(/\b3p vendor\b/gi, "third-party vendor")
     .replace(/(?<![\w./])(\d+)\/(\d+) → (\d+)\/(\d+)(?=`? on paired \d+-icon sample\b)/gi,
       (pair, a, b, c, d) => +a > +b && +c > +d ? a + " and " + b + " to " + c + " and " + d : pair);
+  text = text.replace(/`(window state changed)\.`(?=,| (?:tasks|stops)\b)/gi, "`$1`");
   // Keep the ratio's two terms together and distinguish the change from
   // the division. Expand compact UTC stamps only in standalone code spans.
   text = text.replace(/\b(gear ratio from) (\d+)\/([1-9]\d*) to (\d+)\/([1-9]\d*)\b(?![/.]\d|\/)/gi,
