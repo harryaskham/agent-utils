@@ -379,6 +379,10 @@ Marked task identifiers (including grouped OSWorld paths), message IDs,
 checksum fragments and file globs stay literal. They are excluded from
 commit title lookups and checked in order after editing, so a task ID
 cannot turn into a four-character commit in a mixed evaluation report.
+Morning-brief, not-found and chart-section 404s are responses. The editor
+checks for added durations without rejecting a genuine wait in the same
+report. A named batch with a job and commit count can identify an
+all-digit revision; a job or sample count alone cannot.
 For a measured HTTP burst, counted routes like `14 POST /make-eval/spec 502s`
 report responses, not time. Keep pipeline/build references together and
 use the accompanying runs to distinguish two pipeline IDs from a test total.

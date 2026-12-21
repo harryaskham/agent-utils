@@ -245,6 +245,13 @@ test("numeric queued contributions need corroboration, not just a possessive", a
   for (const [input, isCommit] of [
     ["**Merged:** **[repo#676](https://example.org/pull/676)** (`28228363`, no version bump).", true],
     ["Improved indirect label reading in `28228363`.", true],
+    ["Queued **`bd-443869`** (`28228363`, retain prior button) for `telepath-batch-143`.", true],
+    ["Queued `bd-443869` (`28228363` samples, 8 tests) for `telepath-batch-143`.", false],
+    ["**`telepath-batch-144`** (`28228363`, job `b122` — 6 consolidated commits: UX).", true],
+    ["`telepath-batch-144` (`28228363`, job `b122` — 6 commits).", true],
+    ["`telepath-batch-144` (`28228363`, job `b122` — 6 samples).", false],
+    ["Eliminated by held patch `28228363`.", true],
+    ["Eliminated by held patch `28228363` records.", false],
     ["The release owner is integrating `28228363` into batch 120 for combined validation.", true],
     ["Pulled the patch for **`bd-23f40c`** (`28228363`, 6.4× faster) cleanly into `telepath-batch-120`.", true],
     ["`28228363` passed **426/426 isolated Linux tests**.", true],
@@ -419,6 +426,7 @@ test("evaluation and message IDs survive intact next to a real commit", async ()
     ["Try `libreoffice_impress-550ce7e7`.", "Try libreoffice_impress-550ce7e7.", "libreoffice_impress-550ce7e7"],
     ["A `next-turn` note (`65012ee9`).", "A next-turn note (65012ee9).", "65012ee9"],
     ["Unblocked `ms-dev-8/telepath-linux` (`b1329ebd`).", "Unblocked ms-dev-8/telepath-linux (b1329ebd).", "b1329ebd"],
+    ["Use `actor.py:check_insert_focus`.", "Use actor.py:check_insert_focus.", "actor.py:check_insert_focus"],
     ["Thread `b1329ebd`.", "Thread b1329ebd.", "b1329ebd"],
     ["sha256 `a6eff9e0…8c35`.", "sha256 a6eff9e0…8c35.", "a6eff9e0…8c35"],
     ["**Files `*.go`, `*.bzl`, `choice_*`.**", "Files *.go, *.bzl, choice_*.", "*.go"],
@@ -445,6 +453,9 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["26/26 R2 grid exits (vs 8/26 before).", "26 of 26 R2 grid exits (vs 8 of 26 before)."],
     ["Tests (`check1097`–`1100`).", "Tests (check1097 to check1100)."],
     ["39-vs-39 head-to-head; task completion unchanged at 1/9.", "39 versus 39 head-to-head; task completion unchanged at 1 of 9."],
+    ["8.98 job-min. Triggered `synthesis/test-data` again (`5396219`, `3.73 m`) — `7.61 m` (`49.7%` of total 6 h spend).", "8.98 job-min. Triggered `synthesis/test-data` again (run 5396219, 3.73 minutes) — 7.61 minutes (`49.7%` of total 6 h spend)."],
+    ["Low-frequency attacks fall from 80 to 57/96.", "Low-frequency attacks fall from 80 of 96 to 57 of 96."],
+    ["Attacks fell from 80 to 57/60.", "Attacks fell from 80 to 57/60."],
     ["HTTP 502/503 bursts. Waited 502s.", "HTTP 502 and 503 bursts. Waited 502s."],
     ["Official evals (`541`/`547`).", "Official evals (541 and 547)."],
     ["`541/547` settled: `541/5391109` and `547/5391742`.", "`541 and 547` settled: `541/5391109` and `547/5391742`."],
@@ -465,6 +476,36 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
       } });
       assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
       assert.ok(sent.endsWith("<original>" + full + "</original>"));
+    }
+  }
+});
+
+test("release jobs and queued patches keep numeric commit prefixes in real reports", async () => {
+  for (const [input, hash, prefix] of [
+    ["Queued `telepath-capabilities`’s **`bd-443869`** (`474915940`, `\"What’ll happen if I click it?\"` / `\"What's it going to do?\"` retain prior button: `1/18 → 18/18` correct, `18 → 0` screenshots, 2.6× faster `1,914 → 742 ms`) for `telepath-batch-143`.", "474915940", "four seven four nine"],
+    ["**`telepath-batch-144`** (`538115605`, job `b122` — 6 consolidated commits: UX `bd-a7feb1`).", "538115605", "five three eight one"],
+    ["Eliminated by held patch `03980650`. Held local patch `03980650`.", "03980650", "zero three nine eight"],
+  ]) {
+    const full = input.replaceAll(hash, prefix);
+    for (const said of [full, full.replace(prefix, "")]) {
+      let sent;
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+        sent = JSON.parse(options.body).input;
+        return reply({ rewritten_text: said });
+      } });
+      assert.equal(await w.rewrite(input, { priority: "p2" }), said === full ? full : "fallback " + input);
+      assert.ok(sent.includes(prefix) && !sent.includes(hash));
+    }
+  }
+});
+
+test("brief and chart errors must not turn into extra seconds", async () => {
+  for (const label of ["morning brief", "morning brief `VerifyPatient`", "individual section/resource", "individual chart-section", "interactive", "`not_found`"]) {
+    const input = label + " `404`s. Waited 404s.";
+    const correct = label + " 404 responses. Waited 404 seconds.";
+    for (const said of [correct, correct.replace("responses", "seconds")]) {
+      const w = createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) });
+      assert.equal(await w.rewrite(input, { priority: "p1" }), said === correct ? correct : "fallback " + input);
     }
   }
 });

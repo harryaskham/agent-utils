@@ -53,7 +53,12 @@ function markedCommit(text, offset) {
   if (/\brelease owner is integrating `$/i.test(before)
     && /^\d+` into batch \d+ for (?:combined )?validation\b/i.test(after)) return true;
   if (/\b`?bd-[a-f\d]+`?(?:\*\*)? \(`$/i.test(before)
-    && /^\d+`, [^()\r\n]{1,180}\) (?:cleanly )?into `[\w.-]+-batch-\d+`/i.test(after)) return true;
+    && /^\d+`, [^()\r\n]{1,256}\) (?:(?:cleanly )?into|for) `[\w.-]+-batch-\d+`/i.test(after)) return true;
+  // The revision precedes the build job. Never use the job number,
+  // sample count or the batch suffix itself as a commit.
+  if (/`[\w.-]+-batch-\d+`(?:\*\*)? \(`$/i.test(before)
+    && /^\d+`, job `b\d+` — \d+ (?:consolidated )?commits?[:)]/i.test(after)) return true;
+  if (/\beliminated by held patch `$/i.test(before) && /^\d+`(?:[.,;)]|$)/.test(after)) return true;
   // Lookups see the original PR link, validation sees just its label.
   // Both must agree, including a repeated revision in the status table.
   if (/\bmerged as `$/i.test(before) && /^\d+`(?:$|[.,;)]|\*\*)/.test(after)) return true;
@@ -123,7 +128,7 @@ function literalReferences(text) {
       if (!(/^\s*\(\d+ steps?\)/.test(after) && !/\b(?:commit|revision|merged as) $/i.test(before))
         && !/\btasks \((?:`[a-f\d]{8}`, )*$/i.test(before)
         && !/(?:`?\bnext-turn`? note \(|\bthread |\bunblocked `[\w.-]+\/[\w.-]+` \()$/i.test(before)) return span;
-    } else if (!/^(?:[\w.-]+\/(?:\{[a-f\d]{8}(?:, *[a-f\d]{8})+\}|[a-f\d]{8})|(?:libreoffice_\w+|multi_apps|vs_code)-[a-f\d]{8}|[a-f\d]{8}…[a-f\d]{4}|\*\.[\w-]+|[\w.-]+[-_]\*)$/i.test(name)) return span;
+    } else if (!/^(?:[\w.-]+\/(?:\{[a-f\d]{8}(?:, *[a-f\d]{8})+\}|[a-f\d]{8})|(?:libreoffice_\w+|multi_apps|vs_code)-[a-f\d]{8}|[a-f\d]{8}…[a-f\d]{4}|[\w.-]+\.py:[A-Za-z_]\w*|\*\.[\w-]+|[\w.-]+[-_]\*)$/i.test(name)) return span;
     refs.push(name);
     return "literal";
   });
@@ -214,6 +219,8 @@ function speechLabels(text) {
   text = text.replace(/(\b(?:scheduled|pin-matched) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3");
   // Read a counted HTTP route's status as a response, not elapsed seconds.
   text = text.replace(/(\b\d+`? `?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/[^\s`]*`? )([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b))/g, "$1$2 responses")
+    .replace(/(\b(?:morning brief(?: `?VerifyPatient`?)?|individual (?:section\/resource|chart-section)|interactive|not[_ ]found`?) )`?404`?s\b(?! (?:to finish|elapsed|per )|\/)/gi,
+      (_, label) => label + "404 responses")
     .replace(/\bHTTP ([45]\d\d)\/([45]\d\d) (bursts?|errors?|responses?)\b/gi, "HTTP $1 and $2 $3")
     .replace(/\b(tap|then) \*\*← ([\w -]+)\*\*/gi, "$1 left arrow $2")
     .replace(/\b(tap|then) \*\*([\w -]+) →\*\*/gi, "$1 $2 right arrow")
@@ -222,6 +229,8 @@ function speechLabels(text) {
   if (/\bjob-min\b/.test(text)) {
     text = text.replace(/\bran (`[\w.-]+\/[\w./-]+`) \(`(\d{7,})`, (?=(?:\*\*)?`\d+\.\d+ m`)/g, "ran $1 (run $2, ")
       .replace(/(`\d+\.\d+) m`(?= = `\d+(?:\.\d+)?%`)/g, "$1 minutes`")
+      .replace(/\b(triggered `[\w.-]+\/[\w./-]+`(?: again)?) \(`(\d{7,})`, `(\d+\.\d+) m`\)/gi, "$1 (run $2, $3 minutes)")
+      .replace(/`(\d+\.\d+) m`(?= \(`?\d+(?:\.\d+)?%`? of total \d+ h spend\))/g, "$1 minutes")
       .replace(/\bquick-passed \(mean `(\d+\.\d+) m`\)/g, "quick-passed (mean $1 minutes)");
   }
   text = text.replace(/`check(\d+)`–`(\d+)`/g, "check$1 to check$2")
@@ -230,6 +239,10 @@ function speechLabels(text) {
     .replace(/\b(\d+)\/(\d+) R2 grid exits \(vs (\d+)\/(\d+) before\)/g,
       (span, n, total, old, base) => total === base && +total > 0 && +n <= +total && +old <= +total
         ? n + " of " + total + " R2 grid exits (vs " + old + " of " + base + " before)" : span);
+  // An earlier count shares the stated maximum, not a raw measurement.
+  text = text.replace(/\b(attacks (?:fall|fell) from) (\d+) to (\d+)\/(\d+)\b(?![./]\d|\/)/gi,
+    (span, label, a, b, total) => +total > 0 && +a <= +total && +b <= +total
+      ? label + " " + a + " of " + total + " to " + b + " of " + total : span);
   // Separate source lines before the number check strips thousands commas.
   // A source location has a file extension and colon; bare 106,124 stays a count.
   return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:–\d+)?(?:,\d+(?:–\d+)?)+)`/g, (_, file, lines) => {
@@ -351,6 +364,10 @@ function preservesValues(original, said, commits) {
   for (const [, path, code] of original.matchAll(/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/[^\s`]*)`? ([45]\d\d) responses\b/g)) {
     if (!said.includes(path) || said.includes(path + " " + code + " seconds")) return false;
   }
+  // A report may also include a genuine wait of 404 seconds. Don't
+  // accept additional durations in place of explicitly labelled responses.
+  if (original.includes("404 responses") && (said.match(/\b404 seconds?\b/gi)?.length ?? 0)
+    > (original.match(/\b404(?:s| seconds?)\b/gi)?.length ?? 0)) return false;
   // The two parts identify a single pipeline run, not two independent measurements.
   for (const [, pipeline, build] of original.matchAll(/\b(\d{3,5}) slash (\d{7,})\b/g)) {
     if (!new RegExp("\\b" + pipeline + " *(?:/|slash) *" + build + "\\b", "i").test(said)) return false;
