@@ -45,6 +45,8 @@ function numericMain(before, after) {
     && /^\d+ → [a-f\d]{7,40}` \(`#\d+`/i.test(after)) return true;
   if (/\bmain`? advanced \d+ commits `[a-f\d]{7,40} → $/i.test(before)
     && /^\d+` \(`#\d+`/i.test(after)) return true;
+  if (/\bmain`? advanced \d+ commits `[a-f\d]{7,40} → $/i.test(before)
+    && /^\d+`, including \d+ `[^`\n]+` landings?\b/i.test(after)) return true;
   const prior = before.match(/`([a-f\d]{7,40})`? → (?:\*\*)?`?$/i)?.[1];
   const next = after.match(/^\d+` → (?:\*\*)?`([a-f\d]{7,40})`/i)?.[1];
   const mixed = id => id && /\d/.test(id) && /[a-f]/i.test(id);
@@ -60,8 +62,8 @@ function numericMain(before, after) {
     && /^\d+`(?:\*\*)? \(pairing at /i.test(after)) return true;
   if (/\bmoved main to `$/i.test(before) && /^\d+` with (?:\*\*)?\d+ new conflicts?\b/i.test(after)) return true;
   if (/\bpass \(`$/i.test(before) && /^\d+` paired `\d+\/\d+ EQUAL`/i.test(after)) return true;
-  if (/\bmain `\d+` on `$/i.test(before) && /^\d+` `(?:inProgress|succeeded|failed)`/i.test(after)) return true;
-  if (/\bmain `$/i.test(before) && /^\d+`(?:; runtime (?:deploy|`?\d{8}\.\d+`? rolling)\b| \(\+\d+, none in )/i.test(after)) return true;
+  if (/\bmain (?:build )?`\d+` on `$/i.test(before) && /^\d+` (?:`(?:inProgress|succeeded|failed)`|also succeeded\b)/i.test(after)) return true;
+  if (/\bmain `$/i.test(before) && /^\d+`(?:; no newer \d+ queued\b|; runtime (?:deploy|`?\d{8}\.\d+`? rolling)\b| \(\+\d+, none in )/i.test(after)) return true;
   if (/\bon `main` \(`$/i.test(before) && /^\d+`\)/.test(after)) return true;
   if (/#\d+`\) landed to `$/i.test(before) && /^\d+` with zero\b/i.test(after)) return true;
   if (/`\.last-main` updated to `$/i.test(before) && /^\d+` \(`main-\d+`\)/.test(after)) return true;
@@ -78,6 +80,17 @@ function markedCommit(text, offset) {
   if (/\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged (?:in)?to `?[\w.-]+`? at|commit) `$/i.test(before)) return true;
   if (/\bcommitted (?:[\w.-]+ ){1,8}as `$/i.test(before) && /^\d+`(?:$|[.,;)]| and (?:handed|sent|pushed)\b)/i.test(after)) return true;
   if (/\bat `$/i.test(before) && /^\d+`[.,] (?:local )?commit\b/i.test(after)) return true;
+  // Keep a revision through the initial commit, offline checks and
+  // release queue. A batch number or an unlabelled count isn't enough.
+  if (/\bcommitted `$/i.test(before) && /^\d+` to (?:improve|fix|reduce|add|remove|prevent)\b/i.test(after)) return true;
+  if (/\bcompatibility passed for `$/i.test(before) && /^\d+`: (?:\*\*)?[\d,]+ offline tests\b/i.test(after)) return true;
+  if (/^(?:: )?`$/.test(before) && /^\d+` is queued for batch \d+ once batch \d+ finishes\b/i.test(after)) return true;
+  if (/`bd-[a-f\d]+`(?:\*\*)? \(`$/i.test(before)
+    && /^\d+`: `\d+\/\d+ → \d+` [^)\n]{1,240}[\d,]+ CLI tests\b/i.test(after)) return true;
+  if (/\bbatch \d+ (?:now )?includes both fixes: `$/i.test(before)
+    && /^\d+` for [^`\n]{1,100} and `[a-f\d]{7,40}` for /i.test(after)) return true;
+  if (/\bmerged (?:\*\*)?PR #\d+(?:\*\*)? \(`$/i.test(before) && /^\d+`, [A-Za-z]/.test(after)) return true;
+  if (/\balongside held patch `$/i.test(before) && /^\d+` eliminating\b/i.test(after)) return true;
   // A quoted feature or a leading revision corroborated by a test run
   // or release validation. Don't shorten a thread or a raw batch number.
   if (/\boptimi[sz]ed (?:\*\*)?(?:“[^”\r\n]{1,120}”|"[^"\r\n]{1,120}")(?:\*\*)? in `$/i.test(before)
@@ -176,7 +189,7 @@ function literalReferences(text) {
         && !/\btasks \((?:`[a-f\d]{8}`, )*$/i.test(before)
         && !/\b(?:active VLC video playback |typing\/launch in (?:`[a-f\d]{8}`\/)?)$/i.test(before)
         && !/(?:`?\bnext-turn`? note \(|\bthread |\bunblocked `[\w.-]+\/[\w.-]+` \()$/i.test(before)) return span;
-    } else if (!/^(?:[\w.-]+\/(?:\{[a-f\d]{8}(?:, *[a-f\d]{8})+\}|[a-f\d]{8})|(?:libreoffice_\w+|multi_apps|vs_code)-[a-f\d]{8}|[a-f\d]{8}…[a-f\d]{4}|[\w.-]+\.py:[A-Za-z_]\w*|\*\.[\w-]+|[\w.-]+[-_]\*)$/i.test(name)) return span;
+    } else if (!/^(?:(?:[\w.-]+\/)+\*\*|[\w.-]+\/(?:\{[a-f\d]{8}(?:, *[a-f\d]{8})+\}|[a-f\d]{8})|(?:libreoffice_\w+|multi_apps|vs_code)-[a-f\d]{8}|[a-f\d]{8}…[a-f\d]{4}|[\w.-]+\.py:[A-Za-z_]\w*|\*\.[\w-]+|[\w.-]+[-_]\*)$/i.test(name)) return span;
     refs.push(name);
     return "literal";
   });
@@ -286,6 +299,11 @@ function speechLabels(text) {
     .replace(/\b(tap|then) \*\*([\w -]+) →\*\*/gi, "$1 $2 right arrow")
     .replace(/\bin `\.`,(?= `\.\/)/g, "in the current directory,")
     .replace(/`([\w.-]+\/)`\/`([\w.-]+\/)`(?= files\b)/g, "$1 and $2");
+  // Mark the build number, not the adjacent Git tip. Neither a
+  // walking distance nor a duration inside a path is a CI measurement.
+  text = text.replace(/\b(main) (`\d+` on `[a-f\d]{7,40}`) (?=also succeeded\b)/gi, "$1 build $2 ")
+    .replace(/`(\d+(?:\.\d+)?) m`(?= PR `TestData` runs\b)/g, "$1 minutes")
+    .replace(/`Standalone ↗`/g, "Standalone, opens externally");
   if (/\bjob-min\b/.test(text)) {
     text = text.replace(/\bran (`[\w.-]+\/[\w./-]+`) \(`(\d{7,})`, (?=(?:\*\*)?`\d+\.\d+ m`)/g, "ran $1 (run $2, ")
       .replace(/(`\d+\.\d+) m`(?= = `\d+(?:\.\d+)?%`)/g, "$1 minutes`")
@@ -293,7 +311,7 @@ function speechLabels(text) {
       .replace(/`(\d+\.\d+) m`(?= \(`?\d+(?:\.\d+)?%`? of total \d+ h (?:CI )?spend\))/g, "$1 minutes")
       .replace(/\b(?:Merge-queue `?\d+\/\d+`? \()(?:`#\d+` `\d+\.\d+ m`(?:, )?)+\)/gi,
         group => group.replace(/`(\d+\.\d+) m`/g, "$1 minutes"))
-      .replace(/(`#\d+`, |scope-only runs \(|false positives = |(?:`\d+` )?main = |coverage loss \()`(~?\d+\.\d+) m`/gi, "$1$2 minutes")
+      .replace(/(`#\d+`, |scope-only (?:runs )?\(|`TestData` runs \(|`SynthScope` runs ate |targeted fetch saves |false positives = |(?:`\d+` )?main = |coverage loss \()`(~?\d+\.\d+) m`/gi, "$1$2 minutes")
       .replace(/\bquick-passed \(mean `(\d+\.\d+) m`\)/g, "quick-passed (mean $1 minutes)");
   }
   text = text.replace(/(`(?:[\w.-]+\/)+[a-f\d]{8}` \(?)(\d+)st\b/gi,
@@ -316,6 +334,22 @@ function speechLabels(text) {
   text = text.replace(/`(\d+)\/(\d+)` of the (`\d\d:\d\d–\d\d:\d\dZ`) (failed [\w-]+ visits)\b/g,
     (span, n, total, time, visits) => +total > 0 && +n <= +total
       ? n + " of the " + total + " " + visits + " from " + time : span);
+  // Keep the same build, line and score endpoints in the editor input
+  // and in validation. Don't treat arbitrary release paths as ranges.
+  text = text.replace(/\b(Merlin) `(20\d{6})\.(\d+)`–`\.(\d+)`/g, "$1 $2.$3 to $2.$4")
+    .replace(/`([\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:\/\d+){1,})`/g, (_, file, list) => {
+      const lines = list.split("/");
+      return file + " lines " + lines.slice(0, -1).join(", ") + " and " + lines.at(-1);
+    })
+    .replace(/\bacted `(\d+) → (\d+)\/(\d+)`/gi, (span, a, b, n) =>
+      +n > 0 && +a <= +n && +b <= +n ? "acted " + a + " of " + n + " to " + b + " of " + n : span)
+    .replace(/`peakTurnAvgTPM=(\d+(?:\.\d+)?)K`/g, "peak turn average $1 thousand tokens per minute")
+    .replace(/\bpeak turn average TPM `(\d+(?:\.\d+)?)K` \(`(\d+(?:\.\d+)?)K` uncached\)/gi,
+      "peak turn average $1 thousand tokens per minute ($2 thousand uncached)")
+    .replace(/\bRunning total on `(\d+)\/(\d+)`(?= \(`\d+` graded \/ `\d+` attempted\))/gi,
+      (span, i, n) => +i > 0 && +i <= +n ? "Running total on shard " + i + " of " + n : span)
+    .replace(/`([1-9]\d*)\/([1-9]\d*)-tail(\d*)`/g,
+      (span, i, n, part) => +i <= +n ? "shard " + i + " of " + n + " tail" + (part ? " " + part : "") : span);
   // Separate source lines before the number check strips thousands commas.
   // A source location has a file extension and colon; bare 106,124 stays a count.
   return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:–\d+)?(?:,\d+(?:–\d+)?)+)`/g, (_, file, lines) => {
@@ -431,7 +465,7 @@ function preservesValues(original, said, commits) {
   }
   // Recursive globs, Bazel labels and recording filenames can contain
   // Markdown punctuation and underscores that change their meaning.
-  for (const [, path] of original.matchAll(/`((?:[\w.-]+\/)+\*\*\/\*\.[\w-]+|\/\/[\w./-]+:[\w.-]+|[\w.-]+\.mp4)`/gi)) {
+  for (const [, path] of original.matchAll(/`((?:[\w.-]+\/)+\*\*(?:\/\*\.[\w-]+)?|\/\/[\w./-]+:[\w.-]+|[\w.-]+\.mp4)`/gi)) {
     if (!said.includes(path)) return false;
   }
   for (const [, path, code] of original.matchAll(/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/[^\s`]*)`? ([45]\d\d) responses\b/g)) {
