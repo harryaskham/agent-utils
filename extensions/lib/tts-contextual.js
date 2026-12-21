@@ -52,15 +52,23 @@ function numericMain(before, after) {
   const mixed = id => id && /\d/.test(id) && /[a-f]/i.test(id);
   if (mixed(prior) && /^\d+`(?:\*\*)? (?:\(`(?:\d+` commits?|#\d+`)|for `#\d+`)/i.test(after)) return true;
   if (mixed(prior) && /^\d+`(?:\*\*)? pair\b/i.test(after)) return true;
+  // The branch label and a mixed revision anchor the arrow in either
+  // direction. Require an endpoint, not a quantity like “12345678 records”.
+  if (mixed(prior) && /\bmain`? move(?:d)? `[a-f\d]+` → (?:\*\*)?`$/i.test(before)
+    && /^\d+`(?:\*\*)?(?:[.,;:]|$)/.test(after)) return true;
   if (mixed(next) && (/\bmain`? move(?:d)? `$/i.test(before)
-    || (/\b(?:checked|\d+-step) `$/i.test(before)
+    || (/\b(?:checked |\d+-step |main pair \(`[\w.-]+`, )`$/i.test(before)
       && /^\d+` → (?:\*\*)?`[a-f\d]+`(?:\*\*)? (?:\((?:PR `#|`\d+` commits?)|for `#)/i.test(after)))) return true;
   if (!before.endsWith("`")) return false;
   if (/\bmain`? (?:moved to|at) `$/i.test(before) && /^\d+`(?:[.,;]|$| with (?:\d+|one|two|three) (?:[\w-]+ ){0,3}merges?\b)/i.test(after)) return true;
   if (/\bpaired main (?:\*\*)?`$/i.test(before) && /^\d+`(?:\*\*)?[.;,]/.test(after)) return true;
   if (/\bpaired main (?:\*\*)?`[a-f\d]{7,40}`(?:\*\*)? \/ live (?:\*\*)?`$/i.test(before)
     && /^\d+`(?:\*\*)? \(pairing at /i.test(after)) return true;
-  if (/\bmoved main to `$/i.test(before) && /^\d+` with (?:\*\*)?\d+ new conflicts?\b/i.test(after)) return true;
+  if (/\bmain`? moved to `$/i.test(before) && /^\d+` with [\w.-]+['’]s #\d+\b/i.test(after)) return true;
+  if (/\bpaired main is `$/i.test(before) && mixed(after.match(/^\d+` \(live `([a-f\d]{7,40})`/i)?.[1])) return true;
+  if (/\bmov(?:ed|ing) main to `$/i.test(before)
+    && (/^\d+` with (?:\*\*)?\d+ new conflicts?\b/i.test(after)
+      || (/#\d+`\) mov(?:ed|ing) main to `$/i.test(before) && /^\d+`(?:[.,;]|$)/.test(after)))) return true;
   if (/\bpass \(`$/i.test(before) && /^\d+` paired `\d+\/\d+ EQUAL`/i.test(after)) return true;
   if (/\bmain (?:build )?`\d+` on `$/i.test(before) && /^\d+` (?:`(?:inProgress|succeeded|failed)`|also succeeded\b)/i.test(after)) return true;
   if (/\bmain `$/i.test(before) && /^\d+`(?:; no newer \d+ queued\b|; runtime (?:deploy|`?\d{8}\.\d+`? rolling)\b| \(\+\d+, none in )/i.test(after)) return true;
@@ -82,11 +90,12 @@ function markedCommit(text, offset) {
   if (/\bat `$/i.test(before) && /^\d+`[.,] (?:local )?commit\b/i.test(after)) return true;
   // Keep a revision through the initial commit, offline checks and
   // release queue. A batch number or an unlabelled count isn't enough.
-  if (/\bcommitted `$/i.test(before) && /^\d+` to (?:improve|fix|reduce|add|remove|prevent)\b/i.test(after)) return true;
+  if (/\bcommitted `$/i.test(before) && /^\d+`(?: [—–] |[.,:;]|$| to (?:improve|fix|reduce|add|remove|prevent)\b)/i.test(after)) return true;
   if (/\bcompatibility passed for `$/i.test(before) && /^\d+`: (?:\*\*)?[\d,]+ offline tests\b/i.test(after)) return true;
-  if (/^(?:: )?`$/.test(before) && /^\d+` is queued for batch \d+ once batch \d+ finishes\b/i.test(after)) return true;
+  if (/^(?:: )?`$/.test(before)
+    && /^\d+` (?:is queued for batch \d+(?:, pending batch \d+| once batch \d+ finishes)\b|passed (?:unified )?[\w-]+ check \d+: (?:\*\*)?[\d,]+ offline tests\b)/i.test(after)) return true;
   if (/`bd-[a-f\d]+`(?:\*\*)? \(`$/i.test(before)
-    && /^\d+`: `\d+\/\d+ → \d+` [^)\n]{1,240}[\d,]+ CLI tests\b/i.test(after)) return true;
+    && /^\d+`[:,] [^)\n]{1,240}[\d,]+ CLI tests\b/i.test(after)) return true;
   if (/\bbatch \d+ (?:now )?includes both fixes: `$/i.test(before)
     && /^\d+` for [^`\n]{1,100} and `[a-f\d]{7,40}` for /i.test(after)) return true;
   if (/\bmerged (?:\*\*)?PR #\d+(?:\*\*)? \(`$/i.test(before) && /^\d+`, [A-Za-z]/.test(after)) return true;
@@ -314,7 +323,7 @@ function speechLabels(text) {
       .replace(/(`#\d+`, |scope-only (?:runs )?\(|`TestData` runs \(|`SynthScope` runs ate |targeted fetch saves |false positives = |(?:`\d+` )?main = |coverage loss \()`(~?\d+\.\d+) m`/gi, "$1$2 minutes")
       .replace(/\bquick-passed \(mean `(\d+\.\d+) m`\)/g, "quick-passed (mean $1 minutes)");
   }
-  text = text.replace(/(`(?:[\w.-]+\/)+[a-f\d]{8}` \(?)(\d+)st\b/gi,
+  text = text.replace(/(`(?:[\w.-]+\/)+[a-f\d]{8}`(?:\*\*)? \(?)(\d+)st\b/gi,
     (_, label, n) => label + n + (n === "1" ? " step" : " steps"))
     .replace(/\b(\d+(?:\.\d+)?)s\/(\d+(?:\.\d+)?)s(?=`?\)(?:\*\*)? of Route calls\b)/gi, "$1 seconds of $2 seconds")
     .replace(/`check(\d+)`–`(\d+)`/g, "check$1 to check$2")
@@ -348,8 +357,20 @@ function speechLabels(text) {
       "peak turn average $1 thousand tokens per minute ($2 thousand uncached)")
     .replace(/\bRunning total on `(\d+)\/(\d+)`(?= \(`\d+` graded \/ `\d+` attempted\))/gi,
       (span, i, n) => +i > 0 && +i <= +n ? "Running total on shard " + i + " of " + n : span)
-    .replace(/`([1-9]\d*)\/([1-9]\d*)-tail(\d*)`/g,
-      (span, i, n, part) => +i <= +n ? "shard " + i + " of " + n + " tail" + (part ? " " + part : "") : span);
+    .replace(/(?<![\w./`-])([1-9]\d*\/[1-9]\d*-tail\d*)(?= sign-in\b)/g, "`$1`")
+    .replace(/(\bshard )?`([1-9]\d*)\/([1-9]\d*)-tail(\d*)`/gi,
+      (span, label, i, n, part) => +i <= +n ? (label || "shard ") + i + " of " + n + " tail" + (part ? " " + part : "") : span);
+  // A memory reading is not a population of threads. A score in the
+  // first suites is not a count of suites.
+  text = text.replace(/\bthreads at ([\d,]+) *\/ *([\d,.]+) (MiB|GiB|MB|GB)\b/g, "$1 threads, $2 $3")
+    .replace(/\b(\d+)\/(\d+) of the first (\d+) live Studio suites\b/g,
+      (span, hits, total, suites) => +hits <= +total && +total > 0 ? hits + " of " + total + " across the first " + suites + " live Studio suites" : span)
+    .replace(/(?<![\w./:])((?:[01]\d|2[0-3]):[0-5]\d:)([0-5]\d)–([0-5]\d)(Z?)\b(?!\/)/g,
+      (span, minute, start, end, zone) => end > start ? minute + start + " to " + minute + end + (zone ? " UTC" : "") : span)
+    .replace(/\b([Ww]aiting for) `\d{10,}` green(?= and the `\d\d:\d\dZ` tick)/g, "$1 the run to go green")
+    .replace(/(`\d\d:\d\dZ` tick and )`\d{10,}` green\b/gi, "$1the run to go green")
+    .replace(/\bknow `\d{10,}` is a post-release `workflow_dispatch`/gi, "know the run is a post-release workflow dispatch")
+    .replace(/\bmain run `\d{10,}` \/ (`[a-f\d]{7,40}`) uninterrupted/gi, "main run on $1 uninterrupted");
   // Separate source lines before the number check strips thousands commas.
   // A source location has a file extension and colon; bare 106,124 stays a count.
   return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:–\d+)?(?:,\d+(?:–\d+)?)+)`/g, (_, file, lines) => {
@@ -475,6 +496,11 @@ function preservesValues(original, said, commits) {
   // accept additional durations in place of explicitly labelled responses.
   if (original.includes("404 responses") && (said.match(/\b404 seconds?\b/gi)?.length ?? 0)
     > (original.match(/\b404(?:s| seconds?)\b/gi)?.length ?? 0)) return false;
+  // An edit can retain both numbers while turning a memory reading
+  // into a denominator for a thread count.
+  for (const [, threads, size] of original.matchAll(/\b(\d+) threads, (\d+) (?:MiB|GiB|MB|GB)\b/g)) {
+    if (new RegExp("\\b" + threads + " (?:out )?of " + size + "\\b", "i").test(said)) return false;
+  }
   // The two parts identify a single pipeline run, not two independent measurements.
   for (const [, pipeline, build] of original.matchAll(/\b(\d{3,5}) slash (\d{7,})\b/g)) {
     if (!new RegExp("\\b" + pipeline + " *(?:/|slash) *" + build + "\\b", "i").test(said)) return false;

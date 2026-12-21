@@ -240,6 +240,14 @@ test("unmapped numeric patches and landed commits need one correctly spelled pre
   assert.deepEqual(await lookup("/repo", "Rev `03980650`."), {});
 });
 
+test("a memory reading can't become a thread count denominator", async () => {
+  const input = "Tailscale threads at 294 / 162 MiB.";
+  for (const said of ["Tailscale 294 threads, 162 mebibytes.", "Tailscale 294 of 162 megs."]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(input, { priority: "p3" }), said.includes(" of ") ? "fallback " + input : said);
+  }
+});
+
 test("a PR-backed main advance identifies both endpoints without a mixed hash", async () => {
   const input = "`main` advanced 6 commits `4714493047 → 3357015888` (`#15813`). Leak audit (`3357015888`, 27,827 paths).";
   const lookup = createCommitLookup(async () => [["47144930471abc", "47144", "Older"], ["33570158889fff", "33570", "Newer"]]);
@@ -282,6 +290,12 @@ test("numeric main revisions keep every prefix, including repeated audit referen
     ["`main` advanced 9 commits `657646157c → 4714493047`, including 1 `synth/` landing.", 1],
     ["Test green; main `4714493047`; no newer 649 queued.", 1],
     ["Carryover main `5408161` on `4714493047` also succeeded.", 1],
+    ["`main` moved `799fd2bc9e` → `4714493047`, all 21 PRs green.", 1],
+    ["PRs (`#15386`, `#13378`) moving main to `4714493047`.", 1],
+    ["Main moved to `4714493047` with someone's #13378.", 1],
+    ["Paired main is `4714493047` (live `43328f92dd`, running).", 1],
+    ["Main pair (`pair-13083.sh`, `4714493047` → `43328f92dd` for `#13083`).", 1],
+    ["Main moved `799fd2bc9e` → `4714493047` records. Paired main is `4714493047` items.", 0],
     ["Thread `4714493047`. Main moved to `4714493047` records. Main `4714493047` items. Build `4714493047`. Live `4714493047`.", 0],
     ["`1234567890` → `4714493047` (`2` commits: `#123`). `main` moved `4714493047` → `1234567890`.", 0],
   ]) {
@@ -317,6 +331,11 @@ test("numeric queued contributions need corroboration, not just a possessive", a
     ["**`telepath-batch-156`** (`28228363`: `bd-8268e0` Turn-1 overlap).", true],
     ["One combined slim check off `28228363` for all 3 independent UX commits.", true],
     ["One combined slim check off `28228363` for all 3 independent samples.", false],
+    ["Committed `28228363` — improved search verification.", true],
+    ["`28228363` is queued for batch 163, pending batch 162’s live results.", true],
+    ["`28228363` passed unified Linux check 1215: **542 offline tests**.", true],
+    ["`28228363` passed unified Linux check 1215: **542 samples**.", false],
+    ["Staged with `bd-33d503` (`28228363`, `SearchChange` verification, **1,685 CLI tests**).", true],
     ["Committed `28228363` to improve placement.", true],
     ["Committed `28228363` records to storage.", false],
     ["Linux compatibility passed for `28228363`: **524 offline tests**.", true],
@@ -566,6 +585,15 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["Carryover main `5408161` on `33570158` also succeeded.", "Carryover main build `5408161` on `three three five seven` also succeeded."],
     ["Drop false-positive `4.1 m` PR `TestData` runs. Walked 4.1 m.", "Drop false-positive 4.1 minutes PR `TestData` runs. Walked 4.1 m."],
     ["Open `Standalone ↗`.", "Open Standalone, opens externally."],
+    ["Tailscale threads at 294 / 162 MiB, swap 0.", "Tailscale 294 threads, 162 MiB, swap 0."],
+    ["28/28 of the first 4 live Studio suites.", "28 of 28 across the first 4 live Studio suites."],
+    ["Shard `1/6-tail` scored 36%. 1/6-tail2 sign-in cleanup. `/tmp/1/6-tail2`.", "Shard 1 of 6 tail scored 36%. shard 1 of 6 tail 2 sign-in cleanup. `/tmp/1/6-tail2`."],
+    ["**`multi_apps/2b9493d7`** (4st, 58.9 seconds).", "**`multi_apps/2b9493d7`** (4 steps, 58.9 seconds)."],
+    ["At 13:03:25–41 and 13:12:13–19. Keep `/logs/13:03:25–41`.", "At 13:03:25 to 13:03:41 and 13:12:13 to 13:12:19. Keep `/logs/13:03:25–41`."],
+    ["Waiting for `50833937385` green and the `15:57Z` tick.", "Waiting for the run to go green and the `15:57Z` tick."],
+    ["Waiting for the `17:17Z` tick and `50851581108` green.", "Waiting for the `17:17Z` tick and the run to go green."],
+    ["Let Devices know `50844596070` is a post-release `workflow_dispatch` on .1158.", "Let Devices know the run is a post-release workflow dispatch on .1158."],
+    ["For PR 5282 keep main run `50851581108` / `e1f3fa86a4` uninterrupted.", "For PR 5282 keep main run on `e1f3fa86a4` uninterrupted."],
     ["8.98 job-min. Triggered `synthesis/test-data` again (`5396219`, `3.73 m`) — `7.61 m` (`49.7%` of total 6 h spend).", "8.98 job-min. Triggered `synthesis/test-data` again (run 5396219, 3.73 minutes) — 7.61 minutes (`49.7%` of total 6 h spend)."],
     ["Low-frequency attacks fall from 80 to 57/96.", "Low-frequency attacks fall from 80 of 96 to 57 of 96."],
     ["Attacks fell from 80 to 57/60.", "Attacks fell from 80 to 57/60."],
