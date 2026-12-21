@@ -308,6 +308,8 @@ function speechLabels(text) {
   text = text.replace(/(\b(?:scheduled|pin-matched|resourceTrigger`?) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3");
   // Read a counted HTTP route's status as a response, not elapsed seconds.
   text = text.replace(/(\b\d+`? `?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/[^\s`]*`? )([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b))/g, "$1$2 responses")
+    .replace(/(?<![\w./])(\d+)\/(\d+)(?= hosted Web `?\/[\w./-]+)/gi,
+      (span, part, total) => +total > 0 && +part <= +total ? part + " of " + total : span)
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )([45]\d\d)s\b(?= (?:to finish|per loop|elapsed\b))/gi, "$1$2 seconds")
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )`?([45]\d\d)`?s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1$2 responses")
     .replace(/(\b(?:morning brief(?: `?VerifyPatient`?)?|individual (?:section\/resource|chart-section)|interactive|not[_ ]found`?) )`?404`?s\b(?! (?:to finish|elapsed|per )|\/)/gi,
@@ -405,7 +407,7 @@ function speechLabels(text) {
     .replace(/\b(from \d+) to (\d+)–(\d+) seconds\b/g, "$1 to between $2 and $3 seconds")
     .replace(/\b(sub-shards, starting with )(\d+)\/(\d+)\b(?!\/)/gi,
       (span, label, i, n) => +i > 0 && +i <= +n ? label + i + " of " + n : span)
-    .replace(/(\b\d+)\/(\d+) of (`?b\d+`? `?window state changed`? stops)\b/gi,
+    .replace(/(?<![\w./])`?(\d+)\/(\d+)`? of (`?b\d+`? `?window state changed`? stops)\b/gi,
       (span, part, n, label) => +n && +part <= +n ? part + " of " + n + " " + label : span)
     .replace(/\b(the (?:six|\d+) clips across )(\d\d(?:→\d\d){2,})\b/gi, (_, lead, tracks) =>
       lead + tracks.replaceAll("→", ", then "));
