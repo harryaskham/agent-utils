@@ -386,6 +386,9 @@ means one step; a normal ordinal stays unchanged.
 Keep recursive directory globs such as `harbour/**` intact. Distinguish
 shard labels from paths and dates, and repeat the build prefix when a
 Merlin report shortens the second endpoint.
+A thread count paired with memory is two measurements, not a fraction.
+Shard labels take only one “shard”, and shortened clock windows repeat
+the minute without inventing a time zone.
 For all-digit main revisions, check each mention against its own branch,
 merge or paired-revision context. A job or record count elsewhere in the
 same report is still a number. A short UTC seconds range inherits the
