@@ -240,6 +240,36 @@ test("unmapped numeric patches and landed commits need one correctly spelled pre
   assert.deepEqual(await lookup("/repo", "Rev `03980650`."), {});
 });
 
+test("numeric main revisions keep every prefix, including repeated audit references", async () => {
+  const lookup = createCommitLookup(async () => [["47144930471abc", "47144", "Merged changes"]]);
+  for (const [input, count] of [
+    ["Checked `09fd2af083` → **`4714493047`** (`2` commits: `#15656`).", 1],
+    ["`main` moved to `4714493047`, resuming. Main moved to `4714493047` with three merges.", 2],
+    ["Paired main **`09fd2af083`** / live **`4714493047`** (pairing at `10:34Z`).", 1],
+    ["(`#15656`, `#15379`) landed to `4714493047` with zero changes.", 1],
+    ["Main `47144930471` (+10, none in synthesis). `main` at `4714493047`, all 22 tracked PRs green.", 2],
+    ["`main` advanced 8 commits `cd5edec3ff → 4714493047` (`#15778`). Leak audit (`4714493047`, 27,758 paths). PRs merge cleanly with `4714493047` (11 with auto-merge armed).", 3],
+    ["2-step `09fd2af083` → `4714493047` for `#15656`. `.last-main` updated to `4714493047` (`main-4714`). Live = paired main **`4714493047`**. `main 4714493047 OK`.", 4],
+    ["Main `4714493047`; runtime deploy started. On `main` (`4714493047`). PRs remain clean against `4714493047` (11 with auto-merge armed).", 3],
+    ["Main move `4714493047` → `cd163a02e0`. `main` moved `4714493047` → `cd163a02e0`.", 2],
+    ["`resourceTrigger` `541/5405975` (`4714493047`, finished `10:52:48Z`).", 1],
+    ["Thread `4714493047`. Main moved to `4714493047` records. Main `4714493047` items. Build `4714493047`. Live `4714493047`.", 0],
+    ["`1234567890` → `4714493047` (`2` commits: `#123`). `main` moved `4714493047` → `1234567890`.", 0],
+  ]) {
+    assert.equal(Object.keys(await lookup("/repo", input)).length > 0, count > 0, input);
+    const full = count ? input.replace(/47144930471?/g, "four seven one four") : input;
+    for (const said of [full, count ? full.replace("four seven one four", "") : full.replace("4714493047", "four seven one four")]) {
+      let sent;
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+        sent = JSON.parse(options.body).input;
+        return reply({ rewritten_text: said });
+      } });
+      assert.equal(await w.rewrite(input, { priority: "p2" }), said === full ? full : "fallback " + input);
+      assert.equal(sent.split("four seven one four").length - 1, count, input);
+    }
+  }
+});
+
 test("numeric queued contributions need corroboration, not just a possessive", async () => {
   const lookup = createCommitLookup(async () => [["28228363fa", "28228", "Follow the spoken phrase"]]);
   for (const [input, isCommit] of [
@@ -465,6 +495,14 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["Kick detection improves from 75 to 84/84.", "Kick detection improves from 75 of 84 to 84 of 84."],
     ["Relative group layouts `0 → 144/144`.", "Relative group layouts `0 of 144 to 144 of 144`."],
     ["Relative group layout anchoring 0 → 144/144.", "Relative group layout anchoring 0 of 144 to 144 of 144."],
+    ["`POST /make-eval/spec` `502`s after `08:44:35Z`.", "`POST /make-eval/spec` 502 responses after `08:44:35Z`."],
+    ["Evaluation-spec 502s stopped. Waited 502s.", "Evaluation-spec 502 responses stopped. Waited 502s."],
+    ["`00:39:16–23Z` non-70 502/503 burst.", "00:39:16 to 00:39:23 UTC non-70 502 and 503 burst."],
+    ["At `Routines.kt:37/85`, one extra **← Studio**.", "At Routines.kt lines 37 and 85, one extra left arrow Studio."],
+    ["Nearby choices `432 → 720/720`.", "Nearby choices `432 of 720 to 720 of 720`."],
+    ["Mono quarter-note rises: 25 → 28 of 28.", "Mono quarter-note rises: 25 of 28 to 28 of 28."],
+    ["3 tests. Tree `f5e94bd8a1b5` run `50761256825` job `156640964379`; log `/tmp/h.log`.", "3 tests. Tree `f5e94bd8a1b5`; log `/tmp/h.log`."],
+    ["A newer `FlakeHub Darwin` `50780634317` passed after the `10:10Z` `ms-mac` blip tripped older `50750349460`.", "A newer FlakeHub Darwin run passed after the `10:10Z` `ms-mac` blip tripped the older run."],
     ["8.98 job-min. Triggered `synthesis/test-data` again (`5396219`, `3.73 m`) — `7.61 m` (`49.7%` of total 6 h spend).", "8.98 job-min. Triggered `synthesis/test-data` again (run 5396219, 3.73 minutes) — 7.61 minutes (`49.7%` of total 6 h spend)."],
     ["Low-frequency attacks fall from 80 to 57/96.", "Low-frequency attacks fall from 80 of 96 to 57 of 96."],
     ["Attacks fell from 80 to 57/60.", "Attacks fell from 80 to 57/60."],
@@ -487,7 +525,7 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
         return reply({ rewritten_text: said });
       } });
       assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
-      assert.ok(sent.endsWith("<original>" + full + "</original>"));
+      assert.ok(sent.endsWith("<original>" + full + "</original>"), sent.slice(-230));
     }
   }
 });

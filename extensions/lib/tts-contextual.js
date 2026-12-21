@@ -33,9 +33,35 @@ async function recentCommits(cwd) {
 
 // Numeric Git abbreviations need an explicit cue. Check each occurrence:
 // a revision counter can have the very same digits as a mapped commit.
+// Numeric main tips overlap CI run numbers. Require a branch, merge,
+// PR or mixed-revision cue and a matching right edge. Never classify
+// every copy of an ID just because one occurrence is a revision.
+function numericMain(before, after) {
+  if (/\bmain $/i.test(before) && /^\d{7,40} OK`/.test(after)) return true;
+  if (!/^\d{7,40}`/.test(after)) return false;
+  const prior = before.match(/`([a-f\d]{7,40})`? → (?:\*\*)?`?$/i)?.[1];
+  const next = after.match(/^\d+` → `([a-f\d]{7,40})`/i)?.[1];
+  const mixed = id => id && /\d/.test(id) && /[a-f]/i.test(id);
+  if (mixed(prior) && /^\d+`(?:\*\*)? (?:\(`(?:\d+` commits?|#\d+`)|for `#\d+`)/i.test(after)) return true;
+  if (mixed(next) && /\bmain`? move(?:d)? `$/i.test(before)) return true;
+  if (!before.endsWith("`")) return false;
+  if (/\bmain`? (?:moved to|at) `$/i.test(before) && /^\d+`(?:[.,;]|$| with (?:\d+|one|two|three) merges?\b)/i.test(after)) return true;
+  if (/\bpaired main (?:\*\*)?`$/i.test(before) && /^\d+`(?:\*\*)?[.;,]/.test(after)) return true;
+  if (/\bpaired main (?:\*\*)?`[a-f\d]{7,40}`(?:\*\*)? \/ live (?:\*\*)?`$/i.test(before)
+    && /^\d+`(?:\*\*)? \(pairing at /i.test(after)) return true;
+  if (/\bmain `$/i.test(before) && /^\d+`(?:; runtime deploy| \(\+\d+, none in )/i.test(after)) return true;
+  if (/\bon `main` \(`$/i.test(before) && /^\d+`\)/.test(after)) return true;
+  if (/#\d+`\) landed to `$/i.test(before) && /^\d+` with zero\b/i.test(after)) return true;
+  if (/`\.last-main` updated to `$/i.test(before) && /^\d+` \(`main-\d+`\)/.test(after)) return true;
+  if (/\bLeak audit \(`$/i.test(before) && /^\d+`, [\d,]+ paths\)/.test(after)) return true;
+  if (/\bPRs (?:merge cleanly with|remain clean against) `$/i.test(before) && /^\d+` \(\d+ with auto-merge\b/i.test(after)) return true;
+  return /\bresourceTrigger` `\d+(?:\/| slash )\d+` \(`$/i.test(before) && /^\d+`, finished `\d\d:\d\d:\d\dZ`/i.test(after);
+}
+
 function markedCommit(text, offset) {
   const before = text.slice(0, offset);
   const after = text.slice(offset);
+  if (numericMain(before, after)) return true;
   if (!/^\d{7,40}`/.test(after)) return false;
   if (/\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged (?:in)?to `?[\w.-]+`? at|commit) `$/i.test(before)) return true;
   if (/\bcommitted (?:[\w.-]+ ){1,8}as `$/i.test(before) && /^\d+`(?:$|[.,;)]| and (?:handed|sent|pushed)\b)/i.test(after)) return true;
@@ -193,6 +219,9 @@ function speechLabels(text) {
   // the user-facing PR numbers, check names and test counts around them.
   text = text.replace(/(\bPR check since `?#\d+`?) \(`\d{10,}`(?:, `\d{10,}`)+\)/gi, "$1")
     .replace(/\(run `\d{10,}` (?:\/ )?job `\d{10,}`, /gi, "(")
+    .replace(/(?<!,) run `\d{10,}` job `\d{10,}`(?=; log `\/)/gi, "")
+    .replace(/\b(newer) `FlakeHub Darwin` `\d{10,}`([^.\n]{1,120}?)tripped older `\d{10,}`/gi,
+      "$1 FlakeHub Darwin run$2tripped the older run")
     .replace(/\b(lint|tests?|build|checks?) run `\d{10,}` (?:\/ )?job `\d{10,}`, /gi, "$1, ")
     .replace(/\(`run \d{10,}`, (?=\d+\/\d+ passed\))/gi, "(")
     .replace(/\bonce `(\d{10,})` finishes (?=\*\*GREEN\*\*)/gi, (phrase, id, at) =>
@@ -225,13 +254,17 @@ function speechLabels(text) {
       a !== b && pipelines.has(a) && pipelines.has(b) ? a + " and " + b : pair);
   }
   // Keep each pipeline/build reference together, including linked labels.
-  text = text.replace(/(\b(?:scheduled|pin-matched) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3");
+  text = text.replace(/(\b(?:scheduled|pin-matched|resourceTrigger`?) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3");
   // Read a counted HTTP route's status as a response, not elapsed seconds.
   text = text.replace(/(\b\d+`? `?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/[^\s`]*`? )([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b))/g, "$1$2 responses")
     .replace(/(\b(?:morning brief(?: `?VerifyPatient`?)?|individual (?:section\/resource|chart-section)|interactive|not[_ ]found`?) )`?404`?s\b(?! (?:to finish|elapsed|per )|\/)/gi,
       (_, label) => label + "404 responses")
-    .replace(/\bHTTP ([45]\d\d)\/([45]\d\d) (bursts?|errors?|responses?)\b/gi, "HTTP $1 and $2 $3")
-    .replace(/\b(tap|then) \*\*← ([\w -]+)\*\*/gi, "$1 left arrow $2")
+    .replace(/(\b(?:POST|GET|PUT|DELETE|PATCH|HEAD|OPTIONS) \/[^\s`]+`? |evaluation-spec )`?([45]\d\d)`?s\b(?= (?:after `?\d\d:|stopped\b|\+ ))/gi, "$1$2 responses")
+    .replace(/(?<![\w/])([45]\d\d)\/([45]\d\d) (bursts?|errors?|responses?)\b/gi, "$1 and $2 $3")
+    .replace(/`([01]\d|2[0-3]):([0-5]\d):([0-5]\d)–([0-5]\d)Z`/g,
+      (span, h, m, s, end) => end > s ? h + ":" + m + ":" + s + " to " + h + ":" + m + ":" + end + " UTC" : span)
+    .replace(/`([a-zA-Z0-9_.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+)\/(\d+)`/g, "$1 lines $2 and $3")
+    .replace(/\b(tap|then|one extra) \*\*← ([\w -]+)\*\*/gi, "$1 left arrow $2")
     .replace(/\b(tap|then) \*\*([\w -]+) →\*\*/gi, "$1 $2 right arrow")
     .replace(/\bin `\.`,(?= `\.\/)/g, "in the current directory,")
     .replace(/`([\w.-]+\/)`\/`([\w.-]+\/)`(?= files\b)/g, "$1 and $2");
@@ -252,6 +285,9 @@ function speechLabels(text) {
         ? n + " of " + total + " R2 grid exits (vs " + old + " of " + base + " before)" : span);
   // An earlier count shares the stated maximum, not a raw measurement.
   text = text.replace(/\b((?:attacks (?:fall|fell|improve|improved)|kick detection improves?) from) (\d+) to (\d+)\/(\d+)\b(?![./]\d|\/)/gi,
+    (span, label, a, b, total) => +total > 0 && +a <= +total && +b <= +total
+      ? label + " " + a + " of " + total + " to " + b + " of " + total : span);
+  text = text.replace(/\b(quarter-note rises:|synth rises up from|backbeat rises from) (\d+) (?:→|to) (\d+) of (\d+)\b(?![./]\d|\/)/gi,
     (span, label, a, b, total) => +total > 0 && +a <= +total && +b <= +total
       ? label + " " + a + " of " + total + " to " + b + " of " + total : span);
   // Put the count next to the population, not next to a clock reading.
@@ -293,7 +329,7 @@ function comparisonCounts(text) {
     const after = text.slice(at + span.length);
     const prior = before.match(/(\d+)→(\d+)\/(\d+(?:,\d{3})*)`? & `?$/);
     if (clickTests.test(before)
-      || /\b(?:connector capture:|relative group layout(?:s| anchoring)|readback across gaze drift:|verbatim|drifted-gaze `?"[^"\n]{1,80}"`?(?: \/ `?"[^"\n]{1,80}"`?)?) `?$/i.test(before)
+      || /\b(?:connector capture:|nearby choices|relative group layout(?:s| anchoring)|readback across gaze drift:|verbatim|drifted-gaze `?"[^"\n]{1,80}"`?(?: \/ `?"[^"\n]{1,80}"`?)?) `?$/i.test(before)
       || /\b(?:live correct clicks|physical keys —|malformed local bindings|AX tab-role binding —|physical key chords|visual drag grounding|click binding|partial-word search|blocks dropped(?: from)?|UI-Vision (?:Basic|Functional)|ScreenSpot-(?:Pro|v2)|OSWorld-G) (?:\*\*)?`?$/i.test(before)
       || /\bcheck_click_scope`? fix \(`?[a-f\d]{7,40}`?, `?$/i.test(before)
       || /\bquestions from fresh identity — `?[\d,]+→[\d,]+ ms`?, `?$/i.test(before)
