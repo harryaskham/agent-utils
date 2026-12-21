@@ -375,7 +375,10 @@ An explicit release-owner integration, a bead-linked patch going into
 a named batch, or a leading revision with isolated test results can
 identify a numeric commit. Keep recursive globs, Bazel targets and MP4
 filenames literal. Expand standalone six-digit UTC tags before validation.
-The editor keeps paired Fn arrows in order and compact model-size lists
+The editor keeps both keys in horizontal arrow pairs and repeats Alt for
+both bracket shortcuts. Named benchmark case scores keep the maximum,
+while independent seed readings remain separate. It keeps paired Fn
+arrows in order and compact model-size lists
 such as `Jedi-7B/3B` whole. A MIDI report ending in `stk` gives a stuck-note
 count, not a clock-tick count.
 

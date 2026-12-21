@@ -408,6 +408,29 @@ test("grouped and paired benchmark totals stay attached to the correct metric", 
   }
 });
 
+test("benchmark case scores and deltas keep their denominators", async () => {
+  for (const [input, full] of [
+    ["`appeals_denials/denial-hard-17` at `11.0/13.0`.", "`appeals_denials/denial-hard-17` at `11.0 of 13.0`."],
+    ["Drifted-gaze `\"Explain how it works\"` `1 → 6/6`.", "Drifted-gaze `\"Explain how it works\"` `1 of 6 to 6 of 6`."],
+    ["Connector capture: `240 → 300/300` fresh candidates.", "Connector capture: `240 of 300 to 300 of 300` fresh candidates."],
+    ["3 → 12/12 correct prior button.", "3 of 12 to 12 of 12 correct prior button."],
+    ["3 → 12/12 correct prior acronym.", "3 of 12 to 12 of 12 correct prior acronym."],
+    ["Verified on GitHub Pages run `50694550720`; 3 clean.", "Verified on GitHub Pages; 3 clean."],
+    ["Readback (job `156447061815`, tag `vharbour-0.12.1154`).", "Readback (tag `vharbour-0.12.1154`)."],
+    ["Two seeds 91.695/91.403. On 1/5. 240 → 30/300.", "Two seeds 91.695/91.403. On 1/5. 240 → 30/300."],
+  ]) {
+    for (const said of [full, full.replace(/\d+(?:\.\d+)*/, "")]) {
+      let sent;
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+        sent = JSON.parse(options.body).input;
+        return reply({ rewritten_text: said });
+      } });
+      assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
+      assert.ok(sent.endsWith("<original>" + full + "</original>"));
+    }
+  }
+});
+
 test("spoken hardware fractions keep the correct numerator and denominator together", async () => {
   const original = '32×14×20 mm, 1/4" + 3/8" base.';
   const full = "32 by 14 by 20 millimeters, 1 quarter inch plus 3 eighths inch base.";
@@ -419,6 +442,8 @@ test("spoken hardware fractions keep the correct numerator and denominator toget
 
 test("Fn pairs, hardware units and compact QA reports survive the contextual edit", async () => {
   for (const [original, full, broken] of [
+    ["Step with `←`/`→`, `Alt+[`/`]`.", "Step with left arrow or right arrow, Alt plus left bracket or Alt plus right bracket.", "Step with left arrow or right arrow, Alt plus left bracket or right bracket."],
+    ["Step with ←/→.", "Step with left arrow or right arrow.", "Step with right arrow or left arrow."],
     ["Home/End (`Fn ←`/`→`).", "Home/End (Fn plus left arrow or Fn plus right arrow).", "Home/End (Fn left)."],
     ["Fn ←/→", "Fn plus left arrow or Fn plus right arrow", "Fn plus right arrow or Fn plus left arrow"],
     ["Clamp 32×14×20 mm, 1/4\" + 3/8\" base.", "Clamp 32 by 14 by 20 mm, 1/4 inch + 3/8 inch base.", "Clamp 32 by 14 mm, 1/4 inch + 3/8 inch base."],
