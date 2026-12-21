@@ -99,6 +99,8 @@ function markedCommit(text, offset) {
   if (/\bbatch \d+ (?:now )?includes both fixes: `$/i.test(before)
     && /^\d+` for [^`\n]{1,100} and `[a-f\d]{7,40}` for /i.test(after)) return true;
   if (/\bmerged (?:\*\*)?PR #\d+(?:\*\*)? \(`$/i.test(before) && /^\d+`, [A-Za-z]/.test(after)) return true;
+  if (/\bconflicting `[\w./-]+` \(`$/i.test(before)
+    && /^\d+`\) (?:added|changed|removed) `[\w.-]+\//i.test(after)) return true;
   if (/\balongside held patch `$/i.test(before) && /^\d+` eliminating\b/i.test(after)) return true;
   // A quoted feature or a leading revision corroborated by a test run
   // or release validation. Don't shorten a thread or a raw batch number.
@@ -198,7 +200,7 @@ function literalReferences(text) {
     // A route parameter is an identifier, not prose. Preserve its
     // underscores, braces and slashes, including repeated parameters.
     const route = name.match(/^(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) )?(\/[\w./-]*\{\w+\}[\w./{}-]*)$/);
-    if (route || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
+    if (route || /^[\w.-]+-\d+\/\d+$/.test(name) || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
       refs.push(route?.[1] ?? name);
       return "literal";
     }
@@ -207,6 +209,7 @@ function literalReferences(text) {
       const after = text.slice(at + span.length);
       if (!(/^\s*\(\d+ steps?\)/.test(after) && !/\b(?:commit|revision|merged as) $/i.test(before))
         && !/\btasks \((?:`[a-f\d]{8}`, )*$/i.test(before)
+        && !/\b\d+(?:st|nd|rd|th) (?:Writer|Calc|Chrome|VS Code) pass $/i.test(before)
         && !/\b(?:active VLC video playback |typing\/launch in (?:`[a-f\d]{8}`\/)?)$/i.test(before)
         && !/(?:`?\bnext-turn`? note \(|\bthread |\bunblocked `[\w.-]+\/[\w.-]+` \()$/i.test(before)) return span;
     } else if (!/^(?:(?:[\w.-]+\/)+\*\*|[\w.-]+\/(?:\{[a-f\d]{8}(?:, *[a-f\d]{8})+\}|[a-f\d]{8})|(?:libreoffice_\w+|multi_apps|vs_code)-[a-f\d]{8}|[a-f\d]{8}…[a-f\d]{4}|[\w.-]+\.py:[A-Za-z_]\w*|\*\.[\w-]+|[\w.-]+[-_]\*)$/i.test(name)) return span;
@@ -250,10 +253,29 @@ function expandReferenceSpans(text) {
     });
 }
 
+// Score and shard shorthand often looks like dates or two independent
+// measurements. Expand only when a label or adjacent result identifies it.
+function evaluationLabels(text) {
+  const tally = (span, part, total) => +total > 0 && +part <= +total ? part + " of " + total : span;
+  const shard = (span, part, total) => +part > 0 && +part <= +total ? "shard " + part + " of " + total : span;
+  return text
+    .replace(/`(\d+\.\d+)\/(\d+\.\d+)`(?= points\b| \(`?\d+(?:\.\d+)?%`? weighted\b)/gi, tally)
+    .replace(/`(\d+)\/(\d+)`(?= interactive on `\d{8}\.| baseline\b| \/ `\d+` steps\b)/gi, tally)
+    .replace(/(?<=\bfaster on )`(\d+)\/(\d+)`/gi, tally)
+    .replace(/(?<=\bon task )(\d+)\/(\d+)(?= \(`[\w.-]+\/[a-f\d]{8}`\))/gi, tally)
+    .replace(/(?<=\bstanding by for )`(\d+)\/(\d+)`(?= \(`b\d+`\))/gi, shard)
+    .replace(/(?<=\bEvals proceeding to )`(\d+)\/(\d+)`(?=[).,;]|$)/gi, shard)
+    .replace(/(?<!\bshard )`(\d+)\/(\d+)`(?= \(`hab-[\w-]+`| also shows `no_executor`| \+ `\d+\/\d+-tail)/gi, shard)
+    .replace(/(?<=\bHAB )(\d+)\/(\d+)(?=:)/g, shard)
+    .replace(/(\btranscription errors fell from )(\d+) to (\d+) out of (\d+) words\b/gi,
+      (span, lead, a, b, n) => +n && +a <= +n && +b <= +n ? lead + a + " of " + n + " to " + b + " of " + n + " words" : span);
+}
+
 // Marked CLI options are names, not negative values. A generated choice
 // handle following its label is opaque, not another "choice" or a quantity.
 // Only collapse a complete standalone handle, never a path component.
 function speechLabels(text) {
+  text = evaluationLabels(text);
   // Keep the same values in the editor and validation when spelling out
   // abbreviations and independent measurements rather than scores.
   text = text.replace(/\b3p vendor\b/gi, "third-party vendor")
@@ -310,6 +332,8 @@ function speechLabels(text) {
   text = text.replace(/(\b\d+`? `?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/[^\s`]*`? )([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b))/g, "$1$2 responses")
     .replace(/(?<![\w./])(\d+)\/(\d+)(?= hosted Web `?\/[\w./-]+)/gi,
       (span, part, total) => +total > 0 && +part <= +total ? part + " of " + total : span)
+    .replace(/\b(API) ([45]\d\d)s\b(?= (?:to finish|per loop|elapsed\b))/gi, "$1 $2 seconds")
+    .replace(/\b(API) ([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1 $2 responses")
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )([45]\d\d)s\b(?= (?:to finish|per loop|elapsed\b))/gi, "$1$2 seconds")
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )`?([45]\d\d)`?s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1$2 responses")
     .replace(/(\b(?:morning brief(?: `?VerifyPatient`?)?|individual (?:section\/resource|chart-section)|interactive|not[_ ]found`?) )`?404`?s\b(?! (?:to finish|elapsed|per )|\/)/gi,
@@ -336,6 +360,12 @@ function speechLabels(text) {
       .replace(/\b(?:Merge-queue `?\d+\/\d+`? \()(?:`#\d+` `\d+\.\d+ m`(?:, )?)+\)/gi,
         group => group.replace(/`(\d+\.\d+) m`/g, "$1 minutes"))
       .replace(/(`#\d+`, |scope-only (?:runs )?\(|`TestData` runs \(|`SynthScope` runs ate |targeted fetch saves |false positives = |(?:`\d+` )?main = |coverage loss \()`(~?\d+\.\d+) m`/gi, "$1$2 minutes")
+      .replace(/`(\d+\.\d+) m`(?= wall-clock\b)/g, "$1 minutes")
+      .replace(/(\bScope-only \()`(\d+)` × `~(\d+\.\d+) m`/gi, "$1$2 times about $3 minutes")
+      .replace(/`(\d+)\/(\d+)` \(`(\d+\.\d+) (?:m|minutes)` = `(\d+(?:\.\d+)?)%` of window spend\)/gi,
+        (span, a, b, time, pct) => +a <= +b && +b > 0 ? a + " of " + b + " (" + time + " minutes = " + pct + "% of window spend)" : span)
+      .replace(/(\[\d+(?:st|nd|rd|th) hit\] = )`(\d+\.\d+) m`/gi, "$1$2 minutes")
+      .replace(/(\bduplicates )`(\d{7,})`\/`(\d{7,})` = `(\d+\.\d+) m`/gi, "$1$2 and $3 = $4 minutes")
       .replace(/`(\d+\.\d+) m`(?= PR supersedence cancel\b| in this window from `#\d+)/gi, "$1 minutes")
       .replace(/(\bDay \d+ (?:weekend )?)`(\d+\.\d+) m`/gi, "$1$2 minutes")
       .replace(/\bquick-passed \(mean `(\d+\.\d+) m`\)/g, "quick-passed (mean $1 minutes)");
@@ -403,6 +433,9 @@ function speechLabels(text) {
       (span, lead, score, total, percent) => +total > 0 && +score <= +total
         ? lead.replace(/`$/, "") + score + " of " + total + ", " + percent + "% weighted" : span)
     .replace(/(\b(?:the )?voice input picker \()([^()\n]+) ↔ ([^()\n]+)\)/gi, "$1$2 or $3)")
+    .replace(/\b(\d+)s tail vs historical (\d+)–(\d+)\b/g, "$1-second tail versus a historical range of $2 to $3")
+    .replace(/\brepeating `(\d+) s` (timers?)\b/g, "repeating $1-second $2")
+    .replace(/(?:\*\*)?`(\d+)m`(?:\*\*)? monitor loop\b/g, "$1-minute monitor loop")
     .replace(/\bhung (\d+)m since (?=`?\d\d:\d\d)/gi, "hung $1 minutes since ")
     .replace(/\b(from \d+) to (\d+)–(\d+) seconds\b/g, "$1 to between $2 and $3 seconds")
     .replace(/\b(sub-shards, starting with )(\d+)\/(\d+)\b(?!\/)/gi,
@@ -445,7 +478,13 @@ function comparisonCounts(text) {
     const before = text.slice(0, at);
     const after = text.slice(at + span.length);
     const prior = before.match(/(\d+)→(\d+)\/(\d+(?:,\d{3})*)`? & `?$/);
-    if (clickTests.test(before)
+    // Only inherit a heading from the same table, in the same column.
+    const lines = before.split("\n");
+    let header = lines.length - 1;
+    while (header > 0 && lines[header - 1].trimStart().startsWith("|")) header--;
+    const column = lines.at(-1).split("|").length - 1;
+    if ((column > 0 && lines[header].split("|")[column]?.trim().toLowerCase() === "transcription errors")
+      || clickTests.test(before)
       || /\b(?:connector capture:|nearby choices|relative group layout(?:s| anchoring)|readback across gaze drift:|verbatim|drifted-gaze `?"[^"\n]{1,80}"`?(?: \/ `?"[^"\n]{1,80}"`?)?) `?$/i.test(before)
       || /\b(?:live correct clicks|physical keys —|malformed local bindings|AX tab-role binding —|physical key chords|visual drag grounding|click binding|partial-word search|blocks dropped(?: from)?|UI-Vision (?:Basic|Functional)|ScreenSpot-(?:Pro|v2)|OSWorld-G) (?:\*\*)?`?$/i.test(before)
       || /\bcheck_click_scope`? fix \(`?[a-f\d]{7,40}`?, `?$/i.test(before)

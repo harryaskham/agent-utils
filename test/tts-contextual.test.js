@@ -296,6 +296,7 @@ test("numeric main revisions keep every prefix, including repeated audit referen
     ["Paired main is `4714493047` (live `43328f92dd`, running).", 1],
     ["Main pair (`pair-13083.sh`, `4714493047` → `43328f92dd` for `#13083`).", 1],
     ["Main moved `799fd2bc9e` → `4714493047` records. Paired main is `4714493047` items.", 0],
+    ["Only already-conflicting `p70-safe-roll` (`4714493047` records) added `synthesis/plan/main.go`.", 0],
     ["Thread `4714493047`. Main moved to `4714493047` records. Main `4714493047` items. Build `4714493047`. Live `4714493047`.", 0],
     ["`1234567890` → `4714493047` (`2` commits: `#123`). `main` moved `4714493047` → `1234567890`.", 0],
   ]) {
@@ -599,6 +600,24 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["Low-frequency gaps fell from 61 to 4 of 399 windows.", "Low-frequency gaps fell from 61 of 399 to 4 of 399 windows."],
     ["`21` graded = `82.0/258.0` / `31.78%` weighted.", "`21` graded = 82.0 of 258.0, 31.78% weighted."],
     ["Test times fell from 425 to 87–104 seconds.", "Test times fell from 425 to between 87 and 104 seconds."],
+    ["Distinguish auth API 429 from inference API 403s.", "Distinguish auth API 429 from inference API 403 responses."],
+    ["API 403s per loop. Waited 403s.", "API 403 seconds per loop. Waited 403s."],
+    ["The `3.0/56.0` points were passive.", "The 3.0 of 56.0 points were passive."],
+    ["Scores: **`40.0/94.0` (`42.55%` weighted)**.", "Scores: **40.0 of 94.0 (`42.55%` weighted)**."],
+    ["`29` graded = **`122.0/352.0` (`34.66%` weighted all-graded)**.", "`29` graded = **122.0 of 352.0 (`34.66%` weighted all-graded)**."],
+    ["Standing by for `2/18`. Meeting on 3/18. Keep `/tmp/2/18`.", "Standing by for `2/18`. Meeting on 3/18. Keep `/tmp/2/18`."],
+    ["| Date | Notes |\n|---|---|\n| 1/6 | 13 → 20 / 50 |", "| Date | Notes |\n|---|---|\n| 1/6 | 13 → 20 / 50 |"],
+    ["Standing by for `2/18` (`b11`).", "Standing by for shard 2 of 18 (`b11`)."],
+    ["Evals proceeding to `3/18`. HAB 2/18:", "Evals proceeding to shard 3 of 18. HAB shard 2 of 18:"],
+    ["Shard `2/18` is running; pause if `2/18` also shows `no_executor`.", "Shard `2/18` is running; pause if shard 2 of 18 also shows `no_executor`."],
+    ["`19/19` true on `1/6` + `1/6-tail`.", "`19/19` true on shard 1 of 6 + shard 1 of 6 tail."],
+    ["Needs 297 steps/min on 10,349 steps for a 900s tail vs historical 259–331.", "Needs 297 steps/min on 10,349 steps for a 900-second tail versus a historical range of 259 to 331."],
+    ["Started **`8m`** monitor loop. No repeating `10 s` timer.", "Started 8-minute monitor loop. No repeating 10-second timer."],
+    ["114.30 job-min. `14.7 m` wall-clock. Scope-only (`5` × `~2.05 m`). Walked 3.5 m.", "114.30 job-min. 14.7 minutes wall-clock. Scope-only (5 times about 2.05 minutes). Walked 3.5 m."],
+    ["114.30 job-min. `5/6` (`20.49 m` = `17.9%` of window spend).", "114.30 job-min. 5 of 6 (20.49 minutes = 17.9% of window spend)."],
+    ["114.30 job-min. [9th hit] = `11.37 m` + 2 main strict duplicates `5431213`/`5432431` = `9.12 m`.", "114.30 job-min. [9th hit] = 11.37 minutes + 2 main strict duplicates 5431213 and 5432431 = 9.12 minutes."],
+    ["| Experiment | Transcription errors |\n|---|---|\n| Softer | 13 → 20 / 50 |", "| Experiment | Transcription errors |\n|---|---|\n| Softer | 13 of 50 to 20 of 50 |"],
+    ["Transcription errors fell from 22 to 16 out of 49 words.", "Transcription errors fell from 22 of 49 to 16 of 49 words."],
     ["Tailscale threads at 294 / 162 MiB, swap 0.", "Tailscale 294 threads, 162 MiB, swap 0."],
     ["28/28 of the first 4 live Studio suites.", "28 of 28 across the first 4 live Studio suites."],
     ["Shard `1/6-tail` scored 36%. 1/6-tail2 sign-in cleanup. `/tmp/1/6-tail2`.", "Shard 1 of 6 tail scored 36%. shard 1 of 6 tail 2 sign-in cleanup. `/tmp/1/6-tail2`."],
@@ -642,6 +661,7 @@ test("release jobs and queued patches keep numeric commit prefixes in real repor
     ["### Merged\n- **[apple-utils#738](https://example.org/pull/738)** (`84531256`, no version bump) auto-merged.", "84531256", "eight four five three"],
     ["Two changes ready for batch 145:\n- **Voice-choice accuracy (`552314734`):** Done. Both commits have been sent to the release owner.", "552314734", "five five two three"],
     ["**`telepath-batch-144`** (`538115605`, job `b122` — 6 consolidated commits: UX `bd-a7feb1`).", "538115605", "five three eight one"],
+    ["Only already-conflicting `p70-safe-roll` (`32897440`) added `synthesis/remotepop/main_test.go`.", "32897440", "three two eight nine"],
     ["Held local patch **`03980650`** would have eliminated 73.70 job-min. Held local patch `03980650`.", "03980650", "zero three nine eight"],
     ["Eliminated by held patch `03980650`. Held local patch `03980650`.", "03980650", "zero three nine eight"],
   ]) {
@@ -655,6 +675,15 @@ test("release jobs and queued patches keep numeric commit prefixes in real repor
       assert.equal(await w.rewrite(input, { priority: "p2" }), said === full ? full : "fallback " + input);
       assert.ok(sent.includes(prefix) && !sent.includes(hash));
     }
+  }
+});
+
+test("a service reference and Writer task ID are not a tally or commit", async () => {
+  const input = "CLEAR (`svc-hab-151/152`). 1st Writer pass `0810415c`.";
+  const full = "CLEAR (svc-hab-151/152). 1st Writer pass 0810415c.";
+  for (const said of [full, full.replace("/", " of "), full.replace("0810415c", "zero eight one zero")]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
   }
 });
 

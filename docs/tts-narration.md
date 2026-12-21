@@ -389,6 +389,10 @@ Merlin report shortens the second endpoint.
 Preserve route placeholders such as `/visits/{visit_id}/brief` and
 slash-separated pipeline lists literally. A GET brief or hosted Web status
 plural means responses, not seconds; an explicit wait remains a duration.
+Treat explicit point totals and weighted scores as fractions, but not build
+IDs or service references like `svc-hab-151/152`. A shard position is
+not a calendar date. In a transcription-error column, `13 → 20 / 50`
+shares its denominator: 13 of 50 to 20 of 50.
 A thread count paired with memory is two measurements, not a fraction.
 Shard labels take only one “shard”, and shortened clock windows repeat
 the minute without inventing a time zone.
