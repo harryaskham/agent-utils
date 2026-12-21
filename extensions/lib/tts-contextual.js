@@ -38,18 +38,30 @@ async function recentCommits(cwd) {
 // every copy of an ID just because one occurrence is a revision.
 function numericMain(before, after) {
   if (/\bmain $/i.test(before) && /^\d{7,40} OK`/.test(after)) return true;
-  if (!/^\d{7,40}`/.test(after)) return false;
+  if (!/^\d{7,40}(?:`| → )/.test(after)) return false;
+  // A PR-backed main advance explicitly identifies both endpoints,
+  // even when neither has a hex letter. A bare numeric arrow doesn't.
+  if (/\bmain`? advanced \d+ commits `$/i.test(before)
+    && /^\d+ → [a-f\d]{7,40}` \(`#\d+`/i.test(after)) return true;
+  if (/\bmain`? advanced \d+ commits `[a-f\d]{7,40} → $/i.test(before)
+    && /^\d+` \(`#\d+`/i.test(after)) return true;
   const prior = before.match(/`([a-f\d]{7,40})`? → (?:\*\*)?`?$/i)?.[1];
-  const next = after.match(/^\d+` → `([a-f\d]{7,40})`/i)?.[1];
+  const next = after.match(/^\d+` → (?:\*\*)?`([a-f\d]{7,40})`/i)?.[1];
   const mixed = id => id && /\d/.test(id) && /[a-f]/i.test(id);
   if (mixed(prior) && /^\d+`(?:\*\*)? (?:\(`(?:\d+` commits?|#\d+`)|for `#\d+`)/i.test(after)) return true;
-  if (mixed(next) && /\bmain`? move(?:d)? `$/i.test(before)) return true;
+  if (mixed(prior) && /^\d+`(?:\*\*)? pair\b/i.test(after)) return true;
+  if (mixed(next) && (/\bmain`? move(?:d)? `$/i.test(before)
+    || (/\b(?:checked|\d+-step) `$/i.test(before)
+      && /^\d+` → (?:\*\*)?`[a-f\d]+`(?:\*\*)? (?:\((?:PR `#|`\d+` commits?)|for `#)/i.test(after)))) return true;
   if (!before.endsWith("`")) return false;
-  if (/\bmain`? (?:moved to|at) `$/i.test(before) && /^\d+`(?:[.,;]|$| with (?:\d+|one|two|three) merges?\b)/i.test(after)) return true;
+  if (/\bmain`? (?:moved to|at) `$/i.test(before) && /^\d+`(?:[.,;]|$| with (?:\d+|one|two|three) (?:[\w-]+ ){0,3}merges?\b)/i.test(after)) return true;
   if (/\bpaired main (?:\*\*)?`$/i.test(before) && /^\d+`(?:\*\*)?[.;,]/.test(after)) return true;
   if (/\bpaired main (?:\*\*)?`[a-f\d]{7,40}`(?:\*\*)? \/ live (?:\*\*)?`$/i.test(before)
     && /^\d+`(?:\*\*)? \(pairing at /i.test(after)) return true;
-  if (/\bmain `$/i.test(before) && /^\d+`(?:; runtime deploy| \(\+\d+, none in )/i.test(after)) return true;
+  if (/\bmoved main to `$/i.test(before) && /^\d+` with (?:\*\*)?\d+ new conflicts?\b/i.test(after)) return true;
+  if (/\bpass \(`$/i.test(before) && /^\d+` paired `\d+\/\d+ EQUAL`/i.test(after)) return true;
+  if (/\bmain `\d+` on `$/i.test(before) && /^\d+` `(?:inProgress|succeeded|failed)`/i.test(after)) return true;
+  if (/\bmain `$/i.test(before) && /^\d+`(?:; runtime (?:deploy|`?\d{8}\.\d+`? rolling)\b| \(\+\d+, none in )/i.test(after)) return true;
   if (/\bon `main` \(`$/i.test(before) && /^\d+`\)/.test(after)) return true;
   if (/#\d+`\) landed to `$/i.test(before) && /^\d+` with zero\b/i.test(after)) return true;
   if (/`\.last-main` updated to `$/i.test(before) && /^\d+` \(`main-\d+`\)/.test(after)) return true;
@@ -83,7 +95,10 @@ function markedCommit(text, offset) {
   // The revision precedes the build job. Never use the job number,
   // sample count or the batch suffix itself as a commit.
   if (/`[\w.-]+-batch-\d+`(?:\*\*)? \(`$/i.test(before)
-    && /^\d+`, job `b\d+` — \d+ (?:consolidated )?commits?[:)]/i.test(after)) return true;
+    && /^\d+`(?:, job `b\d+` — \d+ (?:consolidated )?commits?[:)]|(?::|\) alongside) `bd-[a-f\d]+`)/i.test(after)) return true;
+  if (/\bcheck off `$/i.test(before) && /^\d+` for all \d+ (?:[\w-]+ ){0,3}commits?\b/i.test(after)) return true;
+  if (/`[a-f\d]{7,40}` \(`#\d+`, `[^`\n]+`\) in batch `$/i.test(before) && /^\d+`:/.test(after)) return true;
+  if (/\blocal patch \*\*`$/i.test(before) && /^\d+`\*\*(?:[.,;]|$| with | \()/i.test(after)) return true;
   if (/\beliminated by held patch `$/i.test(before) && /^\d+`(?:[.,;)]|$)/.test(after)) return true;
   // Lookups see the original PR link, validation sees just its label.
   // Both must agree, including a repeated revision in the status table.
@@ -226,8 +241,9 @@ function speechLabels(text) {
       "$1 FlakeHub Darwin run$2tripped the older run")
     .replace(/\b(lint|tests?|build|checks?) run `\d{10,}` (?:\/ )?job `\d{10,}`, /gi, "$1, ")
     .replace(/\(`run \d{10,}`, (?=\d+\/\d+ passed\))/gi, "(")
-    .replace(/\bonce `(\d{10,})` finishes (?=\*\*GREEN\*\*)/gi, (phrase, id, at) =>
-      text.slice(0, at).includes("checks` (`" + id + "` on ") ? "once that run finishes " : phrase)
+    .replace(/\bbehind `\d{10,}`(?= \(`bd-[a-f\d]+`, running since )/gi, "behind the run")
+    .replace(/\bonce `(\d{10,})` (finishes|turns) (?=\*\*GREEN\*\*)/gi, (phrase, id, verb, at, source) =>
+      source.slice(0, at).includes("checks` (`" + id + "` on ") ? "once that run " + verb + " " : phrase)
     .replace(/\b(job) \(run `\d{10,}`, /gi, "$1 (")
     .replace(/, run `\d{10,}` job `\d{10,}`(?=; log )/gi, "")
     .replace(/\(job `\d{10,}`, (?=tag `v[\w.-]+`)/gi, "(")
@@ -277,9 +293,13 @@ function speechLabels(text) {
       .replace(/`(\d+\.\d+) m`(?= \(`?\d+(?:\.\d+)?%`? of total \d+ h (?:CI )?spend\))/g, "$1 minutes")
       .replace(/\b(?:Merge-queue `?\d+\/\d+`? \()(?:`#\d+` `\d+\.\d+ m`(?:, )?)+\)/gi,
         group => group.replace(/`(\d+\.\d+) m`/g, "$1 minutes"))
+      .replace(/(`#\d+`, |scope-only runs \(|false positives = |(?:`\d+` )?main = |coverage loss \()`(~?\d+\.\d+) m`/gi, "$1$2 minutes")
       .replace(/\bquick-passed \(mean `(\d+\.\d+) m`\)/g, "quick-passed (mean $1 minutes)");
   }
-  text = text.replace(/`check(\d+)`–`(\d+)`/g, "check$1 to check$2")
+  text = text.replace(/(`(?:[\w.-]+\/)+[a-f\d]{8}` \(?)(\d+)st\b/gi,
+    (_, label, n) => label + n + (n === "1" ? " step" : " steps"))
+    .replace(/\b(\d+(?:\.\d+)?)s\/(\d+(?:\.\d+)?)s(?=`?\)(?:\*\*)? of Route calls\b)/gi, "$1 seconds of $2 seconds")
+    .replace(/`check(\d+)`–`(\d+)`/g, "check$1 to check$2")
     .replace(/\b(\d+)-vs-(\d+) (?=(?:live )?(?:Ubuntu|head-to-head)\b)/g, "$1 versus $2 ")
     .replace(/\b(task completion unchanged at) (\d+)\/(\d+)\b(?![./]\d|\/)/gi, "$1 $2 of $3")
     .replace(/\b(\d+)\/(\d+) R2 grid exits \(vs (\d+)\/(\d+) before\)/g,
@@ -289,7 +309,7 @@ function speechLabels(text) {
   text = text.replace(/\b((?:attacks (?:fall|fell|improve|improved)|kick detection improves?) from) (\d+) to (\d+)\/(\d+)\b(?![./]\d|\/)/gi,
     (span, label, a, b, total) => +total > 0 && +a <= +total && +b <= +total
       ? label + " " + a + " of " + total + " to " + b + " of " + total : span);
-  text = text.replace(/\b(quarter-note rises:|synth rises up from|backbeat rises from) (\d+) (?:→|to) (\d+) of (\d+)\b(?![./]\d|\/)/gi,
+  text = text.replace(/\b(quarter-note rises:|synth rises up from|backbeat rises from|attack rises went from) (\d+) (?:→|to) (\d+) of (\d+)\b(?![./]\d|\/)/gi,
     (span, label, a, b, total) => +total > 0 && +a <= +total && +b <= +total
       ? label + " " + a + " of " + total + " to " + b + " of " + total : span);
   // Put the count next to the population, not next to a clock reading.
@@ -338,7 +358,7 @@ function comparisonCounts(text) {
       || (prior && prior[3] === total && +prior[1] <= limit && +prior[2] <= limit && clickTests.test(before.slice(0, prior.index)))
       || /\b(?:wrong-app proposals|direct options|pressables|retries|(?:window|pressable AX|AX pressable|click-modifier) binding(?: —)?) `?$/i.test(before)
       || /\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|scoped edit|names overrid(?:e|ing) gaze|icons|(?:control|keyboard|label|field|local) binding|(?:button-kind )?label reads|(?:AX|button-kind) function (?:questions|explanations)|(?:quoted )?field separators|field-separator protection|field assignments,|field to "[^"\n]{1,80}"`?,|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
-      || /^`? (?:positives|full names|role forms guarded|correct prior (?:button|acronym)|correct delivered|wrong clicks|wrong-app proposals|missing-target proposals|invalid proposals|exact|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
+      || /^`? (?:recoveries|positives|full names|role forms guarded|correct prior (?:button|acronym)|correct delivered|wrong clicks|wrong-app proposals|missing-target proposals|invalid proposals|exact|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
     return span;
   });
 }

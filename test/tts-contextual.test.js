@@ -240,6 +240,20 @@ test("unmapped numeric patches and landed commits need one correctly spelled pre
   assert.deepEqual(await lookup("/repo", "Rev `03980650`."), {});
 });
 
+test("a PR-backed main advance identifies both endpoints without a mixed hash", async () => {
+  const input = "`main` advanced 6 commits `4714493047 → 3357015888` (`#15813`). Leak audit (`3357015888`, 27,827 paths).";
+  const lookup = createCommitLookup(async () => [["47144930471abc", "47144", "Older"], ["33570158889fff", "33570", "Newer"]]);
+  assert.deepEqual(Object.keys(await lookup("/repo", input)).sort(), ["3357015888", "4714493047"]);
+  const full = "Main advanced 6 commits four seven one four to three three five seven (number 15813). Leak audit (three three five seven, 27,827 paths).";
+  for (const said of [full, full.replace("four seven one four", ""), full.replace("three three five seven", "")]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      assert.ok(JSON.parse(options.body).input.includes("four seven one four → three three five seven"));
+      return reply({ rewritten_text: said });
+    } });
+    assert.equal(await w.rewrite(input, { priority: "p2" }), said === full ? full : "fallback " + input);
+  }
+});
+
 test("numeric main revisions keep every prefix, including repeated audit references", async () => {
   const lookup = createCommitLookup(async () => [["47144930471abc", "47144", "Merged changes"]]);
   for (const [input, count] of [
@@ -253,6 +267,18 @@ test("numeric main revisions keep every prefix, including repeated audit referen
     ["Main `4714493047`; runtime deploy started. On `main` (`4714493047`). PRs remain clean against `4714493047` (11 with auto-merge armed).", 3],
     ["Main move `4714493047` → `cd163a02e0`. `main` moved `4714493047` → `cd163a02e0`.", 2],
     ["`resourceTrigger` `541/5405975` (`4714493047`, finished `10:52:48Z`).", 1],
+    ["Main moved to `4714493047` with two Merlin Web merges.", 1],
+    ["Completed the `78e7f90f8c` → **`4714493047`** pair.", 1],
+    ["Pass (`4714493047` paired `3/3 EQUAL`, verified).", 1],
+    ["Main `4714493047`; runtime `20261221.1` rolling on both islands.", 1],
+    ["PRs moved main to `4714493047` with **0 new conflicts**.", 1],
+    ["Checked `4714493047` → **`4879354fc2`** (PR `#15618`).", 1],
+    ["5-step `4714493047` → `657646157c` for `#15618`.", 1],
+    ["`main` advanced 5 commits `4714493047 → 657646157c` (`#15618`).", 1],
+    ["Read `89c353f1` (`#15811`, `ci.yml`) in batch `4714493047`: added.", 1],
+    ["1 main `5408161` on `4714493047` `inProgress`.", 1],
+    ["Held local patch **`4714493047`** with zero coverage loss.", 1],
+    ["In batch `4714493047`: 3 samples. Main moved to `4714493047` records.", 0],
     ["Thread `4714493047`. Main moved to `4714493047` records. Main `4714493047` items. Build `4714493047`. Live `4714493047`.", 0],
     ["`1234567890` → `4714493047` (`2` commits: `#123`). `main` moved `4714493047` → `1234567890`.", 0],
   ]) {
@@ -284,6 +310,10 @@ test("numeric queued contributions need corroboration, not just a possessive", a
     ["**`telepath-batch-144`** (`28228363`, job `b122` — 6 consolidated commits: UX).", true],
     ["`telepath-batch-144` (`28228363`, job `b122` — 6 commits).", true],
     ["`telepath-batch-144` (`28228363`, job `b122` — 6 samples).", false],
+    ["`telepath-batch-156` (`28228363`) alongside `bd-8268e0`.", true],
+    ["**`telepath-batch-156`** (`28228363`: `bd-8268e0` Turn-1 overlap).", true],
+    ["One combined slim check off `28228363` for all 3 independent UX commits.", true],
+    ["One combined slim check off `28228363` for all 3 independent samples.", false],
     ["Eliminated by held patch `28228363`.", true],
     ["Eliminated by held patch `28228363` records.", false],
     ["The release owner is integrating `28228363` into batch 120 for combined validation.", true],
@@ -506,6 +536,13 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["3 tests. Tree `f5e94bd8a1b5` run `50761256825` job `156640964379`; log `/tmp/h.log`.", "3 tests. Tree `f5e94bd8a1b5`; log `/tmp/h.log`."],
     ["A newer `FlakeHub Darwin` `50780634317` passed after the `10:10Z` `ms-mac` blip tripped older `50750349460`.", "A newer FlakeHub Darwin run passed after the `10:10Z` `ms-mac` blip tripped the older run."],
     ["Cut `window state changed.` stops from 7 to 3.", "Cut `window state changed` stops from 7 to 3."],
+    ["`Harbour checks` (`50799898165` on `a3d5d9094c`). Cutting `.1157` once `50799898165` turns **GREEN**.", "`Harbour checks` (`50799898165` on `a3d5d9094c`). Cutting `.1157` once that run turns **GREEN**."],
+    ["5 checks behind `50799705161` (`bd-79892b`, running since `12:22Z`).", "5 checks behind the run (`bd-79892b`, running since `12:22Z`)."],
+    ["`142.72` job-min. `#15068`, `23.35 m`; false positives = `29.64 m` + `2` main = `9.02 m`. Walked 3.0 m.", "`142.72` job-min. `#15068`, 23.35 minutes; false positives = 29.64 minutes + `2` main = 9.02 minutes. Walked 3.0 m."],
+    ["2 tasks: `chrome/35253b65` (6st), `libreoffice_calc/42e0a640` 1st. Kept 1st place.", "2 tasks: `chrome/35253b65` (6 steps), `libreoffice_calc/42e0a640` 1 step. Kept 1st place."],
+    ["`19/20` (`95%`, `30.9s/32.4s`) of Route calls.", "`19/20` (`95%`, `30.9 seconds of 32.4 seconds`) of Route calls."],
+    ["`0 → 12/12` recoveries.", "`0 of 12 to 12 of 12` recoveries."],
+    ["Positive attack rises went from 10 to 33 of 36.", "Positive attack rises went from 10 of 36 to 33 of 36."],
     ["8.98 job-min. Triggered `synthesis/test-data` again (`5396219`, `3.73 m`) — `7.61 m` (`49.7%` of total 6 h spend).", "8.98 job-min. Triggered `synthesis/test-data` again (run 5396219, 3.73 minutes) — 7.61 minutes (`49.7%` of total 6 h spend)."],
     ["Low-frequency attacks fall from 80 to 57/96.", "Low-frequency attacks fall from 80 of 96 to 57 of 96."],
     ["Attacks fell from 80 to 57/60.", "Attacks fell from 80 to 57/60."],
