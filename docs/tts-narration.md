@@ -383,6 +383,9 @@ A main-branch range with a commit count and PR list identifies both
 revisions, even when both are all digits. A bare numeric arrow is not
 enough. In evaluation reports, “1st” immediately after a marked task ID
 means one step; a normal ordinal stays unchanged.
+Keep recursive directory globs such as `harbour/**` intact. Distinguish
+shard labels from paths and dates, and repeat the build prefix when a
+Merlin report shortens the second endpoint.
 For all-digit main revisions, check each mention against its own branch,
 merge or paired-revision context. A job or record count elsewhere in the
 same report is still a number. A short UTC seconds range inherits the
