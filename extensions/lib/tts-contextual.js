@@ -182,10 +182,32 @@ function speechLabels(text) {
   // music regrades like 91.695/91.403 are still separate measurements.
   text = text.replace(/(\b[\w-]+-(?:easy|medium|hard)-\d+`? at (?:\*\*)?`?)(\d+(?:\.\d+)?) *\/ *(\d+(?:\.\d+)?)\b(?![./]\d|\/)/gi,
     (span, lead, n, total) => +total > 0 && +n <= +total ? lead + n + " of " + total : span);
+  // A pair of pipeline IDs can resemble progress. Require either two
+  // individually marked IDs under an eval label or both build references.
+  text = text.replace(/\b(official evals) \(`(\d{3,7})`\/`(\d{3,7})`\)/gi, "$1 ($2 and $3)");
+  if (text.includes("settled")) {
+    const pipelines = new Set(Array.from(text.matchAll(/(?<![\w./])(\d{3,7}) *\/ *\d{7,}\b(?!\/)/g), m => m[1]));
+    text = text.replace(/(?<![\w./])(\d{3,7})\/(\d{3,7})(?=`? settled\b)/g, (pair, a, b) =>
+      a !== b && pipelines.has(a) && pipelines.has(b) ? a + " and " + b : pair);
+  }
+  // Keep each pipeline/build reference together, including linked labels.
+  text = text.replace(/(\b(?:scheduled|pin-matched) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3");
+  // Read a counted HTTP route's status as a response, not elapsed seconds.
+  text = text.replace(/(\b\d+`? `?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/[^\s`]*`? )([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b))/g, "$1$2 responses")
+    .replace(/\bHTTP ([45]\d\d)\/([45]\d\d) (bursts?|errors?|responses?)\b/gi, "HTTP $1 and $2 $3")
+    .replace(/\b(tap|then) \*\*← ([\w -]+)\*\*/gi, "$1 left arrow $2")
+    .replace(/\b(tap|then) \*\*([\w -]+) →\*\*/gi, "$1 $2 right arrow")
+    .replace(/\bin `\.`,(?= `\.\/)/g, "in the current directory,")
+    .replace(/`([\w.-]+\/)`\/`([\w.-]+\/)`(?= files\b)/g, "$1 and $2");
+  if (/\bjob-min\b/.test(text)) {
+    text = text.replace(/\bran (`[\w.-]+\/[\w./-]+`) \(`(\d{7,})`, (?=(?:\*\*)?`\d+\.\d+ m`)/g, "ran $1 (run $2, ")
+      .replace(/(`\d+\.\d+) m`(?= = `\d+(?:\.\d+)?%`)/g, "$1 minutes`")
+      .replace(/\bquick-passed \(mean `(\d+\.\d+) m`\)/g, "quick-passed (mean $1 minutes)");
+  }
   // Separate source lines before the number check strips thousands commas.
   // A source location has a file extension and colon; bare 106,124 stays a count.
-  return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:,\d+)+)`/g, (_, file, lines) => {
-    const parts = lines.split(",");
+  return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:–\d+)?(?:,\d+(?:–\d+)?)+)`/g, (_, file, lines) => {
+    const parts = lines.split(",").map(part => expandReferenceSpans("lines " + part).slice(6).replace("–", " to "));
     return file + " lines " + parts.slice(0, -1).join(", ") + " and " + parts.at(-1);
   }).replace(/\b([Cc]hoice)[ \t]+`choice-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}`(?![\w/])/g, "$1 ID")
     .replace(/`-([a-z][a-z-]+)`(?![\w/])/g, "$1 flag")
@@ -217,7 +239,7 @@ function comparisonCounts(text) {
     const after = text.slice(at + span.length);
     const prior = before.match(/(\d+)→(\d+)\/(\d+(?:,\d{3})*)`? & `?$/);
     if (clickTests.test(before)
-      || /\b(?:connector capture:|drifted-gaze `?"[^"\n]{1,80}"`?) `?$/i.test(before)
+      || /\b(?:connector capture:|readback across gaze drift:|verbatim|drifted-gaze `?"[^"\n]{1,80}"`?(?: \/ `?"[^"\n]{1,80}"`?)?) `?$/i.test(before)
       || /\b(?:live correct clicks|physical keys —|malformed local bindings|AX tab-role binding —|physical key chords|visual drag grounding|click binding|partial-word search|blocks dropped(?: from)?|UI-Vision (?:Basic|Functional)|ScreenSpot-(?:Pro|v2)|OSWorld-G) (?:\*\*)?`?$/i.test(before)
       || /\bcheck_click_scope`? fix \(`?[a-f\d]{7,40}`?, `?$/i.test(before)
       || /\bquestions from fresh identity — `?[\d,]+→[\d,]+ ms`?, `?$/i.test(before)
@@ -299,6 +321,13 @@ function preservesValues(original, said, commits) {
   // Markdown punctuation and underscores that change their meaning.
   for (const [, path] of original.matchAll(/`((?:[\w.-]+\/)+\*\*\/\*\.[\w-]+|\/\/[\w./-]+:[\w.-]+|[\w.-]+\.mp4)`/gi)) {
     if (!said.includes(path)) return false;
+  }
+  for (const [, path, code] of original.matchAll(/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/[^\s`]*)`? ([45]\d\d) responses\b/g)) {
+    if (!said.includes(path) || said.includes(path + " " + code + " seconds")) return false;
+  }
+  // The two parts identify a single pipeline run, not two independent measurements.
+  for (const [, pipeline, build] of original.matchAll(/\b(\d{3,5}) slash (\d{7,})\b/g)) {
+    if (!new RegExp("\\b" + pipeline + " *(?:/|slash) *" + build + "\\b", "i").test(said)) return false;
   }
   // Two model sizes in a family are not a byte budget or score.
   for (const [models] of original.matchAll(/\b[A-Za-z][\w.-]*-\d+B\/\d+B\b/g)) {

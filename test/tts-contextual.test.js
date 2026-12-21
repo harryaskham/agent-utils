@@ -408,6 +408,50 @@ test("grouped and paired benchmark totals stay attached to the correct metric", 
   }
 });
 
+test("separate route statuses, paired pipeline IDs and source ranges before validation", async () => {
+  for (const [input, full] of [
+    ["`14` `POST /make-eval/spec` 502s; 3 GET /visits 503s.", "`14` `POST /make-eval/spec` 502 responses; 3 GET /visits 503 responses."],
+    ["HTTP 502/503 bursts. Waited 502s.", "HTTP 502 and 503 bursts. Waited 502s."],
+    ["Official evals (`541`/`547`).", "Official evals (541 and 547)."],
+    ["`541/547` settled: `541/5391109` and `547/5391742`.", "`541 and 547` settled: `541/5391109` and `547/5391742`."],
+    ["Scheduled `541/5391109` and pin-matched [547 / 5391742](https://example.org/_build/1).", "Scheduled `541 slash 5391109` and pin-matched [547 slash 5391742](https://example.org/_build/1)."],
+    ["541/547 settled. 541/547 tests passed.", "541/547 settled. 541/547 tests passed."],
+    ["`CardView.kt:76–130,245–255`", "CardView.kt lines 76 to 130 and 245 to 255"],
+    ["`View.kt:1569–71,1720–23`", "View.kt lines 1569 to 1571 and 1720 to 1723"],
+    ["Drifted-gaze `\"What happens?\"` / `\"If I tap?\"` `1 → 12/12`.", "Drifted-gaze `\"What happens?\"` / `\"If I tap?\"` `1 of 12 to 12 of 12`."],
+    ["Verbatim 3 → 12/12. Readback across gaze drift: 2 → 12/12.", "Verbatim 3 of 12 to 12 of 12. Readback across gaze drift: 2 of 12 to 12 of 12."],
+    ["13 tests in `.`, `./cli`, and `./cli/cmd/synth`.", "13 tests in the current directory, `./cli`, and `./cli/cmd/synth`."],
+    ["6.34 job-min: ran `synthesis/test-data` (`5389899`, `3.88 m` = `61.2%`).", "6.34 job-min: ran `synthesis/test-data` (run 5389899, `3.88 minutes` = `61.2%`)."],
+  ]) {
+    for (const said of [full, full.replace(/\d+(?:\.\d+)*/, "")]) {
+      let sent;
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+        sent = JSON.parse(options.body).input;
+        return reply({ rewritten_text: said });
+      } });
+      assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
+      assert.ok(sent.endsWith("<original>" + full + "</original>"));
+    }
+  }
+});
+
+test("counted status responses retain the route and are not durations", async () => {
+  for (const said of ["3 GET /visits 503 seconds.", "3 GET 503 responses.", "3 GET /visits 503 responses."]) {
+    const input = "3 GET /visits 503s.";
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), said.includes("/visits 503 responses") ? said : "fallback " + input);
+  }
+});
+
+test("a pipeline build stays a single reference", async () => {
+  const input = "Scheduled `541/5391109`.";
+  for (const pair of ["541/5391109", "541 slash 5391109", "541 of 5391109", "541 and 5391109"]) {
+    const said = "Scheduled " + pair + ".";
+    const w = createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), /\/|slash/.test(pair) ? said : "fallback " + input);
+  }
+});
+
 test("benchmark case scores and deltas keep their denominators", async () => {
   for (const [input, full] of [
     ["`appeals_denials/denial-hard-17` at `11.0/13.0`.", "`appeals_denials/denial-hard-17` at `11.0 of 13.0`."],
