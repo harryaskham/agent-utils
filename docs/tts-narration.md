@@ -379,6 +379,10 @@ Marked task identifiers (including grouped OSWorld paths), message IDs,
 checksum fragments and file globs stay literal. They are excluded from
 commit title lookups and checked in order after editing, so a task ID
 cannot turn into a four-character commit in a mixed evaluation report.
+Numeric revisions in a Merged section need the PR and version-bump
+annotation. A feature heading needs both a batch introduction and an
+explicit commit handoff. Repeated CI references retain a subject, e.g.
+“once that run finishes green”.
 Morning-brief, not-found and chart-section 404s are responses. The editor
 checks for added durations without rejecting a genuine wait in the same
 report. A named batch with a job and commit count can identify an

@@ -243,6 +243,10 @@ test("unmapped numeric patches and landed commits need one correctly spelled pre
 test("numeric queued contributions need corroboration, not just a possessive", async () => {
   const lookup = createCommitLookup(async () => [["28228363fa", "28228", "Follow the spoken phrase"]]);
   for (const [input, isCommit] of [
+    ["### Merged\n- **[apple-utils#738](https://example.org/pull/738)** (`28228363`, no version bump) auto-merged.", true],
+    ["### Open\n- **[apple-utils#738](https://example.org/pull/738)** (`28228363`, no version bump) waiting.", false],
+    ["Two changes ready for batch 145:\n- **Voice-choice accuracy (`28228363`):** Done. Both commits have been sent to the release owner.", true],
+    ["Two changes ready for batch 145:\n- **Voice-choice accuracy (`28228363`):** Samples.", false],
     ["**Merged:** **[repo#676](https://example.org/pull/676)** (`28228363`, no version bump).", true],
     ["Improved indirect label reading in `28228363`.", true],
     ["Queued **`bd-443869`** (`28228363`, retain prior button) for `telepath-batch-143`.", true],
@@ -453,6 +457,14 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["26/26 R2 grid exits (vs 8/26 before).", "26 of 26 R2 grid exits (vs 8 of 26 before)."],
     ["Tests (`check1097`–`1100`).", "Tests (check1097 to check1100)."],
     ["39-vs-39 head-to-head; task completion unchanged at 1/9.", "39 versus 39 head-to-head; task completion unchanged at 1 of 9."],
+    ["11.02 job-min. Ran `synthesis/test-data` a 3rd time (`5399214`, `3.95 m`) — `11.56 m` (`43.9%` of total 9 h CI spend).", "11.02 job-min. Ran `synthesis/test-data` a 3rd time (run 5399214, 3.95 minutes) — 11.56 minutes (`43.9%` of total 9 h CI spend)."],
+    ["11.02 job-min. Merge-queue `2/2` (`#15802` `0.49 m`, `#15609` `0.50 m`).", "11.02 job-min. Merge-queue `2/2` (`#15802` 0.49 minutes, `#15609` 0.50 minutes)."],
+    ["A 60 s timeout (`run 50748276012`, 29/30 passed).", "A 60 s timeout (29/30 passed)."],
+    ["`Harbour checks` (`50761256825` on `f5e94bd8a1`). Cut 3 once `50761256825` finishes **GREEN**.", "`Harbour checks` (`50761256825` on `f5e94bd8a1`). Cut 3 once that run finishes **GREEN**."],
+    ["`0/200` of the `05:10–05:20Z` failed non-70 visits recovered.", "0 of the 200 failed non-70 visits from `05:10–05:20Z` recovered."],
+    ["Kick detection improves from 75 to 84/84.", "Kick detection improves from 75 of 84 to 84 of 84."],
+    ["Relative group layouts `0 → 144/144`.", "Relative group layouts `0 of 144 to 144 of 144`."],
+    ["Relative group layout anchoring 0 → 144/144.", "Relative group layout anchoring 0 of 144 to 144 of 144."],
     ["8.98 job-min. Triggered `synthesis/test-data` again (`5396219`, `3.73 m`) — `7.61 m` (`49.7%` of total 6 h spend).", "8.98 job-min. Triggered `synthesis/test-data` again (run 5396219, 3.73 minutes) — 7.61 minutes (`49.7%` of total 6 h spend)."],
     ["Low-frequency attacks fall from 80 to 57/96.", "Low-frequency attacks fall from 80 of 96 to 57 of 96."],
     ["Attacks fell from 80 to 57/60.", "Attacks fell from 80 to 57/60."],
@@ -483,6 +495,8 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
 test("release jobs and queued patches keep numeric commit prefixes in real reports", async () => {
   for (const [input, hash, prefix] of [
     ["Queued `telepath-capabilities`’s **`bd-443869`** (`474915940`, `\"What’ll happen if I click it?\"` / `\"What's it going to do?\"` retain prior button: `1/18 → 18/18` correct, `18 → 0` screenshots, 2.6× faster `1,914 → 742 ms`) for `telepath-batch-143`.", "474915940", "four seven four nine"],
+    ["### Merged\n- **[apple-utils#738](https://example.org/pull/738)** (`84531256`, no version bump) auto-merged.", "84531256", "eight four five three"],
+    ["Two changes ready for batch 145:\n- **Voice-choice accuracy (`552314734`):** Done. Both commits have been sent to the release owner.", "552314734", "five five two three"],
     ["**`telepath-batch-144`** (`538115605`, job `b122` — 6 consolidated commits: UX `bd-a7feb1`).", "538115605", "five three eight one"],
     ["Eliminated by held patch `03980650`. Held local patch `03980650`.", "03980650", "zero three nine eight"],
   ]) {
