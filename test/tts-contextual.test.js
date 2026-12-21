@@ -585,6 +585,20 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["Carryover main `5408161` on `33570158` also succeeded.", "Carryover main build `5408161` on `three three five seven` also succeeded."],
     ["Drop false-positive `4.1 m` PR `TestData` runs. Walked 4.1 m.", "Drop false-positive 4.1 minutes PR `TestData` runs. Walked 4.1 m."],
     ["Open `Standalone ↗`.", "Open Standalone, opens externally."],
+    ["`0` `GET` brief 404s. Waited 404s.", "`0` `GET` brief 404 responses. Waited 404s."],
+    ["4/8 hosted Web `/_edge/readyz` 401s.", "4/8 hosted Web `/_edge/readyz` 401 responses."],
+    ["`1/39` done (`chrome/bb5e4c0d` PASS, 11st, `132.5 s`).", "`1/39` done (`chrome/bb5e4c0d` PASS, 11 steps, `132.5 s`)."],
+    ["`4/39` done (`1/4` pass: `chrome/bb5e4c0d`, 1st, `132.5 s`).", "`4/39` done (`1/4` pass: `chrome/bb5e4c0d`, 1 step, `132.5 s`)."],
+    ["1 settled job-min. Day 1 `609.27 m`, Day 2 weekend `139.32 m`. Walked 3.5 m.", "1 settled job-min. Day 1 609.27 minutes, Day 2 weekend 139.32 minutes. Walked 3.5 m."],
+    ["1 job-min. `0.00 m` PR supersedence cancel. `TestData` (`11.40 m` in this window from `#15122`).", "1 job-min. 0.00 minutes PR supersedence cancel. `TestData` (11.40 minutes in this window from `#15122`)."],
+    ["Hung test: hung 32m since `17:06Z`.", "Hung test: hung 32 minutes since `17:06Z`."],
+    ["Low-frequency gaps fell from **61 to 4 of 399 windows**.", "Low-frequency gaps fell from **61 of 399 to 4 of 399 windows**."],
+    ["Keep 478/503/533/547/649 runs. GET brief 404s per loop.", "Keep 478/503/533/547/649 runs. GET brief 404 seconds per loop."],
+    ["15 serial sub-shards, starting with 2/18.", "15 serial sub-shards, starting with 2 of 18."],
+    ["6/7 of `b51` `window state changed` stops.", "6 of 7 `b51` `window state changed` stops."],
+    ["Low-frequency gaps fell from 61 to 4 of 399 windows.", "Low-frequency gaps fell from 61 of 399 to 4 of 399 windows."],
+    ["`21` graded = `82.0/258.0` / `31.78%` weighted.", "`21` graded = 82.0 of 258.0, 31.78% weighted."],
+    ["Test times fell from 425 to 87–104 seconds.", "Test times fell from 425 to between 87 and 104 seconds."],
     ["Tailscale threads at 294 / 162 MiB, swap 0.", "Tailscale 294 threads, 162 MiB, swap 0."],
     ["28/28 of the first 4 live Studio suites.", "28 of 28 across the first 4 live Studio suites."],
     ["Shard `1/6-tail` scored 36%. 1/6-tail2 sign-in cleanup. `/tmp/1/6-tail2`.", "Shard 1 of 6 tail scored 36%. shard 1 of 6 tail 2 sign-in cleanup. `/tmp/1/6-tail2`."],
@@ -628,6 +642,7 @@ test("release jobs and queued patches keep numeric commit prefixes in real repor
     ["### Merged\n- **[apple-utils#738](https://example.org/pull/738)** (`84531256`, no version bump) auto-merged.", "84531256", "eight four five three"],
     ["Two changes ready for batch 145:\n- **Voice-choice accuracy (`552314734`):** Done. Both commits have been sent to the release owner.", "552314734", "five five two three"],
     ["**`telepath-batch-144`** (`538115605`, job `b122` — 6 consolidated commits: UX `bd-a7feb1`).", "538115605", "five three eight one"],
+    ["Held local patch **`03980650`** would have eliminated 73.70 job-min. Held local patch `03980650`.", "03980650", "zero three nine eight"],
     ["Eliminated by held patch `03980650`. Held local patch `03980650`.", "03980650", "zero three nine eight"],
   ]) {
     const full = input.replaceAll(hash, prefix);
@@ -640,6 +655,15 @@ test("release jobs and queued patches keep numeric commit prefixes in real repor
       assert.equal(await w.rewrite(input, { priority: "p2" }), said === full ? full : "fallback " + input);
       assert.ok(sent.includes(prefix) && !sent.includes(hash));
     }
+  }
+});
+
+test("readiness failures aren't waits; method paths and pipeline lists are literal", async () => {
+  const input = "4/8 hosted Web `/_edge/readyz` 401s. Waited 401s. `POST /visits/{visit_id}/brief`. 478/503/533/547/649 runs.";
+  const full = "4 of 8 hosted Web /_edge/readyz 401 responses. Waited 401 seconds. POST /visits/{visit_id}/brief. 478/503/533/547/649 runs.";
+  for (const said of [full, full.replace("responses", "seconds"), full.replace("visit_id", "visit id"), full.replace("478/503", "478 and 503")]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
+    assert.equal(await w.rewrite(input, { priority: "p2" }), said === full ? full : "fallback " + input);
   }
 });
 

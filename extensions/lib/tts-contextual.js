@@ -120,7 +120,7 @@ function markedCommit(text, offset) {
     && /^\d+`(?:, job `b\d+` — \d+ (?:consolidated )?commits?[:)]|(?::|\) alongside) `bd-[a-f\d]+`)/i.test(after)) return true;
   if (/\bcheck off `$/i.test(before) && /^\d+` for all \d+ (?:[\w-]+ ){0,3}commits?\b/i.test(after)) return true;
   if (/`[a-f\d]{7,40}` \(`#\d+`, `[^`\n]+`\) in batch `$/i.test(before) && /^\d+`:/.test(after)) return true;
-  if (/\blocal patch \*\*`$/i.test(before) && /^\d+`\*\*(?:[.,;]|$| with | \()/i.test(after)) return true;
+  if (/\blocal patch \*\*`$/i.test(before) && /^\d+`\*\*(?:[.,;]|$| with | would have eliminated | \()/i.test(after)) return true;
   if (/\beliminated by held patch `$/i.test(before) && /^\d+`(?:[.,;)]|$)/.test(after)) return true;
   // Lookups see the original PR link, validation sees just its label.
   // Both must agree, including a repeated revision in the status table.
@@ -190,7 +190,18 @@ function commitCue(text, offset) {
 // explicitly named cases and task lists, not a whole evaluation report.
 function literalReferences(text) {
   const refs = [];
-  const lookupText = text.replace(/`([^`\n]+)`/g, (span, name, at) => {
+  const lookupText = text.replace(/`([^`\n]+)`|(?<![\w./])\d{3,}(?:\/\d{3,}){2,}(?= runs\b)/g, (span, name, at) => {
+    if (!name) {
+      refs.push(span);
+      return "literal";
+    }
+    // A route parameter is an identifier, not prose. Preserve its
+    // underscores, braces and slashes, including repeated parameters.
+    const route = name.match(/^(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) )?(\/[\w./-]*\{\w+\}[\w./{}-]*)$/);
+    if (route || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
+      refs.push(route?.[1] ?? name);
+      return "literal";
+    }
     if (/^[a-f\d]{8}$/i.test(name)) {
       const before = text.slice(0, at);
       const after = text.slice(at + span.length);
@@ -297,6 +308,8 @@ function speechLabels(text) {
   text = text.replace(/(\b(?:scheduled|pin-matched|resourceTrigger`?) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3");
   // Read a counted HTTP route's status as a response, not elapsed seconds.
   text = text.replace(/(\b\d+`? `?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/[^\s`]*`? )([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b))/g, "$1$2 responses")
+    .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )([45]\d\d)s\b(?= (?:to finish|per loop|elapsed\b))/gi, "$1$2 seconds")
+    .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )`?([45]\d\d)`?s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1$2 responses")
     .replace(/(\b(?:morning brief(?: `?VerifyPatient`?)?|individual (?:section\/resource|chart-section)|interactive|not[_ ]found`?) )`?404`?s\b(?! (?:to finish|elapsed|per )|\/)/gi,
       (_, label) => label + "404 responses")
     .replace(/(\b(?:POST|GET|PUT|DELETE|PATCH|HEAD|OPTIONS) \/[^\s`]+`? |evaluation-spec )`?([45]\d\d)`?s\b(?= (?:after `?\d\d:|stopped\b|\+ ))/gi, "$1$2 responses")
@@ -321,9 +334,11 @@ function speechLabels(text) {
       .replace(/\b(?:Merge-queue `?\d+\/\d+`? \()(?:`#\d+` `\d+\.\d+ m`(?:, )?)+\)/gi,
         group => group.replace(/`(\d+\.\d+) m`/g, "$1 minutes"))
       .replace(/(`#\d+`, |scope-only (?:runs )?\(|`TestData` runs \(|`SynthScope` runs ate |targeted fetch saves |false positives = |(?:`\d+` )?main = |coverage loss \()`(~?\d+\.\d+) m`/gi, "$1$2 minutes")
+      .replace(/`(\d+\.\d+) m`(?= PR supersedence cancel\b| in this window from `#\d+)/gi, "$1 minutes")
+      .replace(/(\bDay \d+ (?:weekend )?)`(\d+\.\d+) m`/gi, "$1$2 minutes")
       .replace(/\bquick-passed \(mean `(\d+\.\d+) m`\)/g, "quick-passed (mean $1 minutes)");
   }
-  text = text.replace(/(`(?:[\w.-]+\/)+[a-f\d]{8}`(?:\*\*)? \(?)(\d+)st\b/gi,
+  text = text.replace(/(`(?:[\w.-]+\/)+[a-f\d]{8}`(?:\*\*)?(?: \(?|(?: PASS)?, (?=\d+st, `?\d+(?:\.\d+)? s\b)))(\d+)st\b/gi,
     (_, label, n) => label + n + (n === "1" ? " step" : " steps"))
     .replace(/\b(\d+(?:\.\d+)?)s\/(\d+(?:\.\d+)?)s(?=`?\)(?:\*\*)? of Route calls\b)/gi, "$1 seconds of $2 seconds")
     .replace(/`check(\d+)`–`(\d+)`/g, "check$1 to check$2")
@@ -377,6 +392,23 @@ function speechLabels(text) {
     .replace(/(`\d\d:\d\dZ` tick and )`\d{10,}` green\b/gi, "$1the run to go green")
     .replace(/\bknow `\d{10,}` is a post-release `workflow_dispatch`/gi, "know the run is a post-release workflow dispatch")
     .replace(/\bmain run `\d{10,}` \/ (`[a-f\d]{7,40}`) uninterrupted/gi, "main run on $1 uninterrupted");
+  // Keep a common denominator on both gap counts. Outside a
+  // labelled comparison, do not turn a range into a score.
+  text = text.replace(/(\bgaps (?:fell )?from (?:\*\*)?|\bgaps \| )(\d+) (?:to|→) (\d+) of (\d+)(?= (?:measured )?windows\b| on both seeds\b)/gi,
+    (span, lead, from, to, total) => +total > 0 && +from <= +total && +to <= +total
+      ? lead + from + " of " + total + " to " + to + " of " + total : span)
+    .replace(/(\bgraded = `?)(\d+\.\d+)\/(\d+\.\d+)`? \/ `?(\d+(?:\.\d+)?)%`? weighted\b/gi,
+      (span, lead, score, total, percent) => +total > 0 && +score <= +total
+        ? lead.replace(/`$/, "") + score + " of " + total + ", " + percent + "% weighted" : span)
+    .replace(/(\b(?:the )?voice input picker \()([^()\n]+) ↔ ([^()\n]+)\)/gi, "$1$2 or $3)")
+    .replace(/\bhung (\d+)m since (?=`?\d\d:\d\d)/gi, "hung $1 minutes since ")
+    .replace(/\b(from \d+) to (\d+)–(\d+) seconds\b/g, "$1 to between $2 and $3 seconds")
+    .replace(/\b(sub-shards, starting with )(\d+)\/(\d+)\b(?!\/)/gi,
+      (span, label, i, n) => +i > 0 && +i <= +n ? label + i + " of " + n : span)
+    .replace(/(\b\d+)\/(\d+) of (`?b\d+`? `?window state changed`? stops)\b/gi,
+      (span, part, n, label) => +n && +part <= +n ? part + " of " + n + " " + label : span)
+    .replace(/\b(the (?:six|\d+) clips across )(\d\d(?:→\d\d){2,})\b/gi, (_, lead, tracks) =>
+      lead + tracks.replaceAll("→", ", then "));
   // Separate source lines before the number check strips thousands commas.
   // A source location has a file extension and colon; bare 106,124 stays a count.
   return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:–\d+)?(?:,\d+(?:–\d+)?)+)`/g, (_, file, lines) => {
@@ -472,7 +504,10 @@ function preservesValues(original, said, commits) {
   // the denominator. Keep the size paired with its own numerator.
   const hardware = text => text.replace(/\b(?:1|one)[ -]quarter[ -]inch\b/gi, "1/4 inch")
     .replace(/\b(?:3|three)[ -]eighths?[ -]inch\b/gi, "3/8 inch");
-  const numbers = text => text.replace(/(?<=\d),(?=\d{3}\b)/g, "").match(/\d+(?:\.\d+)*/g) ?? [];
+  // Opaque task IDs are checked literally. Their individual digits
+  // cannot make up for a missing step or score in the same result.
+  const numbers = text => text.replace(/(?<=\/)(?=\d*[a-f])[a-f\d]{8}\b/gi, "")
+    .replace(/(?<=\d),(?=\d{3}\b)/g, "").match(/\d+(?:\.\d+)*/g) ?? [];
   if (/\b(?:1\/4|3\/8) inch\b/.test(expanded)) {
     const sizes = text => text.match(/\b(?:1\/4|3\/8) inch\b/g)?.join(",");
     said = hardware(said);
@@ -498,10 +533,13 @@ function preservesValues(original, said, commits) {
   for (const [, path, code] of original.matchAll(/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/[^\s`]*)`? ([45]\d\d) responses\b/g)) {
     if (!said.includes(path) || said.includes(path + " " + code + " seconds")) return false;
   }
-  // A report may also include a genuine wait of 404 seconds. Don't
-  // accept additional durations in place of explicitly labelled responses.
-  if (original.includes("404 responses") && (said.match(/\b404 seconds?\b/gi)?.length ?? 0)
-    > (original.match(/\b404(?:s| seconds?)\b/gi)?.length ?? 0)) return false;
+  // A report can include both a status and a genuine wait of the same
+  // length. Do not allow an extra duration for a labelled response.
+  for (const [, code] of original.matchAll(/\b([45]\d\d) responses\b/g)) {
+    const seconds = new RegExp("\\b" + code + " seconds?\\b", "gi");
+    const possible = new RegExp("\\b" + code + "(?:s| seconds?)\\b", "gi");
+    if ((said.match(seconds)?.length ?? 0) > (original.match(possible)?.length ?? 0)) return false;
+  }
   // An edit can retain both numbers while turning a memory reading
   // into a denominator for a thread count.
   for (const [, threads, size] of original.matchAll(/\b(\d+) threads, (\d+) (?:MiB|GiB|MB|GB)\b/g)) {

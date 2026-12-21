@@ -386,6 +386,9 @@ means one step; a normal ordinal stays unchanged.
 Keep recursive directory globs such as `harbour/**` intact. Distinguish
 shard labels from paths and dates, and repeat the build prefix when a
 Merlin report shortens the second endpoint.
+Preserve route placeholders such as `/visits/{visit_id}/brief` and
+slash-separated pipeline lists literally. A GET brief or hosted Web status
+plural means responses, not seconds; an explicit wait remains a duration.
 A thread count paired with memory is two measurements, not a fraction.
 Shard labels take only one “shard”, and shortened clock windows repeat
 the minute without inventing a time zone.
