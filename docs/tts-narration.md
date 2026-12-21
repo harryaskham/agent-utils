@@ -375,6 +375,10 @@ An explicit release-owner integration, a bead-linked patch going into
 a named batch, or a leading revision with isolated test results can
 identify a numeric commit. Keep recursive globs, Bazel targets and MP4
 filenames literal. Expand standalone six-digit UTC tags before validation.
+Marked task identifiers (including grouped OSWorld paths), message IDs,
+checksum fragments and file globs stay literal. They are excluded from
+commit title lookups and checked in order after editing, so a task ID
+cannot turn into a four-character commit in a mixed evaluation report.
 For a measured HTTP burst, counted routes like `14 POST /make-eval/spec 502s`
 report responses, not time. Keep pipeline/build references together and
 use the accompanying runs to distinguish two pipeline IDs from a test total.
