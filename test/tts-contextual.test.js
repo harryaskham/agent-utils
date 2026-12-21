@@ -589,6 +589,7 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["28/28 of the first 4 live Studio suites.", "28 of 28 across the first 4 live Studio suites."],
     ["Shard `1/6-tail` scored 36%. 1/6-tail2 sign-in cleanup. `/tmp/1/6-tail2`.", "Shard 1 of 6 tail scored 36%. shard 1 of 6 tail 2 sign-in cleanup. `/tmp/1/6-tail2`."],
     ["**`multi_apps/2b9493d7`** (4st, 58.9 seconds).", "**`multi_apps/2b9493d7`** (4 steps, 58.9 seconds)."],
+    ["From 13:13:13–16:14:26. Keep 12:14:15–18.", "From 13:13:13–16:14:26. Keep 12:14:15–18."],
     ["At 13:03:25–41 and 13:12:13–19. Keep `/logs/13:03:25–41`.", "At 13:03:25 to 13:03:41 and 13:12:13 to 13:12:19. Keep `/logs/13:03:25–41`."],
     ["Waiting for `50833937385` green and the `15:57Z` tick.", "Waiting for the run to go green and the `15:57Z` tick."],
     ["Waiting for the `17:17Z` tick and `50851581108` green.", "Waiting for the `17:17Z` tick and the run to go green."],

@@ -365,8 +365,14 @@ function speechLabels(text) {
   text = text.replace(/\bthreads at ([\d,]+) *\/ *([\d,.]+) (MiB|GiB|MB|GB)\b/g, "$1 threads, $2 $3")
     .replace(/\b(\d+)\/(\d+) of the first (\d+) live Studio suites\b/g,
       (span, hits, total, suites) => +hits <= +total && +total > 0 ? hits + " of " + total + " across the first " + suites + " live Studio suites" : span)
-    .replace(/(?<![\w./:])((?:[01]\d|2[0-3]):[0-5]\d:)([0-5]\d)–([0-5]\d)(Z?)\b(?!\/)/g,
-      (span, minute, start, end, zone) => end > start ? minute + start + " to " + minute + end + (zone ? " UTC" : "") : span)
+    .replace(/(?<![\w./:])((?:[01]\d|2[0-3]):[0-5]\d:)([0-5]\d)–([0-5]\d)(Z?)\b(?![/:])/g,
+      (span, minute, start, end, zone, offset, source) => {
+        // An unzoned suffix in isolation is ambiguous. Expand it only
+        // in a pair of clock windows; never take the hour of a full end.
+        if (!zone && !/^\s+and \d\d:\d\d:\d\d–\d\d\b(?![:/])/.test(source.slice(offset + span.length))
+          && !/\d\d:\d\d:\d\d–\d\d and $/.test(source.slice(0, offset))) return span;
+        return end > start ? minute + start + " to " + minute + end + (zone ? " UTC" : "") : span;
+      })
     .replace(/\b([Ww]aiting for) `\d{10,}` green(?= and the `\d\d:\d\dZ` tick)/g, "$1 the run to go green")
     .replace(/(`\d\d:\d\dZ` tick and )`\d{10,}` green\b/gi, "$1the run to go green")
     .replace(/\bknow `\d{10,}` is a post-release `workflow_dispatch`/gi, "know the run is a post-release workflow dispatch")
