@@ -165,6 +165,8 @@ function speechLabels(text) {
   text = text.replace(/(\bPR check since `?#\d+`?) \(`\d{10,}`(?:, `\d{10,}`)+\)/gi, "$1")
     .replace(/\(run `\d{10,}` (?:\/ )?job `\d{10,}`, /gi, "(")
     .replace(/\b(lint|tests?|build|checks?) run `\d{10,}` (?:\/ )?job `\d{10,}`, /gi, "$1, ")
+    .replace(/\(job `\d{10,}`, (?=tag `v[\w.-]+`)/gi, "(")
+    .replace(/\b(GitHub Pages) run `\d{10,}`(?=[;,.]|$)/gi, "$1")
     .replace(/(`?[\w.]+Exception`?) starting at run `\d{10,}`\)/gi, "$1)");
   // Give both editors the same unambiguous units. A quote after a
   // fraction can also close a quotation; only expand hardware sizes.
@@ -172,7 +174,14 @@ function speechLabels(text) {
     .replace(/(?<![\w./"“])(1\/4|3\/8)"(?= (?:[+&]|base\b|grid\b|bridge\b|\([£$€])|, desk\b)/g, "$1 inch")
     .replace(/(?<![\w./])(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?)×(\d+(?:\.\d+)?) *(mm|cm|inches)\b(?!\/)/g, "$1 by $2 by $3 $4")
     .replace(/\bfull suite passed (\d{1,3}(?:,\d{3})+)\/0\b(?!\/)/gi, "full suite passed, $1 tests run, 0 failures")
-    .replace(/(?<![\w/])`?Fn ←`?\/`?→`?(?![\w/])/g, "Fn plus left arrow or Fn plus right arrow");
+    .replace(/(?<![\w/])`?Fn ←`?\/`?→`?(?![\w/])/g, "Fn plus left arrow or Fn plus right arrow")
+    .replace(/(?<![\w/])(?:`←`\/`→`|`←\/→`|←\/→)(?![\w/])/g, "left arrow or right arrow")
+    .replace(/(?<![\w/])(?:`Alt\+\[`\/`\]`|`Alt\+\[\/\]`|Alt\+\[\/\])(?![\w/])/g,
+      "Alt plus left bracket or Alt plus right bracket");
+  // A named benchmark case has an earned score and a maximum. Independent
+  // music regrades like 91.695/91.403 are still separate measurements.
+  text = text.replace(/(\b[\w-]+-(?:easy|medium|hard)-\d+`? at (?:\*\*)?`?)(\d+(?:\.\d+)?) *\/ *(\d+(?:\.\d+)?)\b(?![./]\d|\/)/gi,
+    (span, lead, n, total) => +total > 0 && +n <= +total ? lead + n + " of " + total : span);
   // Separate source lines before the number check strips thousands commas.
   // A source location has a file extension and colon; bare 106,124 stays a count.
   return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:,\d+)+)`/g, (_, file, lines) => {
@@ -208,13 +217,14 @@ function comparisonCounts(text) {
     const after = text.slice(at + span.length);
     const prior = before.match(/(\d+)→(\d+)\/(\d+(?:,\d{3})*)`? & `?$/);
     if (clickTests.test(before)
+      || /\b(?:connector capture:|drifted-gaze `?"[^"\n]{1,80}"`?) `?$/i.test(before)
       || /\b(?:live correct clicks|physical keys —|malformed local bindings|AX tab-role binding —|physical key chords|visual drag grounding|click binding|partial-word search|blocks dropped(?: from)?|UI-Vision (?:Basic|Functional)|ScreenSpot-(?:Pro|v2)|OSWorld-G) (?:\*\*)?`?$/i.test(before)
       || /\bcheck_click_scope`? fix \(`?[a-f\d]{7,40}`?, `?$/i.test(before)
       || /\bquestions from fresh identity — `?[\d,]+→[\d,]+ ms`?, `?$/i.test(before)
       || (prior && prior[3] === total && +prior[1] <= limit && +prior[2] <= limit && clickTests.test(before.slice(0, prior.index)))
       || /\b(?:wrong-app proposals|direct options|pressables|retries|(?:window|pressable AX|AX pressable|click-modifier) binding(?: —)?) `?$/i.test(before)
       || /\b(?:hits|wrong proposals|wrong inputs|on-target|gaze-elsewhere|visible-target fallback|scoped edit|names overrid(?:e|ing) gaze|icons|(?:control|keyboard|label|field|local) binding|(?:button-kind )?label reads|(?:AX|button-kind) function (?:questions|explanations)|(?:quoted )?field separators|field-separator protection|field assignments,|field to "[^"\n]{1,80}"`?,|terminal symbol chords|exact control requests|indicated-role answers|exact label|scoped AX explanation,|AXPress|Act overview(?: edge)?) `?$/i.test(before)
-      || /^`? (?:positives|full names|role forms guarded|correct delivered|wrong clicks|wrong-app proposals|missing-target proposals|invalid proposals|exact|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
+      || /^`? (?:positives|full names|role forms guarded|correct prior (?:button|acronym)|correct delivered|wrong clicks|wrong-app proposals|missing-target proposals|invalid proposals|exact|(?:visible )?hits|both Cascade|on \d+ dense buttons)\b/i.test(after)) return a + " of " + total + " to " + b + " of " + total;
     return span;
   });
 }
@@ -294,8 +304,10 @@ function preservesValues(original, said, commits) {
   for (const [models] of original.matchAll(/\b[A-Za-z][\w.-]*-\d+B\/\d+B\b/g)) {
     if (!said.includes(models)) return false;
   }
-  const keys = "Fn plus left arrow or Fn plus right arrow";
-  if (original.includes(keys) && original.split(keys).length !== said.split(keys).length) return false;
+  for (const keys of ["Fn plus left arrow or Fn plus right arrow", "left arrow or right arrow",
+    "Alt plus left bracket or Alt plus right bracket"]) {
+    if (original.includes(keys) && original.split(keys).length !== said.split(keys).length) return false;
+  }
   // A short build label is not a Git hash, even next to real commits.
   for (const [, label] of source.matchAll(/\B`(b\d{1,3})`/gi)) {
     if (!new RegExp("\\b" + label + "\\b", "i").test(said) || new RegExp("\\bcommit\\s+" + label + "\\b", "i").test(said)) return false;
