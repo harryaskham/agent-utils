@@ -62,7 +62,13 @@ function markedCommit(text, offset) {
   // Lookups see the original PR link, validation sees just its label.
   // Both must agree, including a repeated revision in the status table.
   if (/\bmerged as `$/i.test(before) && /^\d+`(?:$|[.,;)]|\*\*)/.test(after)) return true;
-  if (/\bmerged:(?:\*\*)? (?:\*\*)?\[?[\w./-]*#\d+(?:\]\([^\s()]+\))?(?:\*\*)? \(`$/i.test(before)
+  // A batch summary can list named features above a shared handoff.
+  // The heading alone could identify a sample count, not a revision.
+  if (/(?:^|\n)- \*\*[\w -]{1,80} \(`$/.test(before)
+    && /\bready for batch \d+:/i.test(before.slice(-1200))
+    && /^\d+`\):\*\*/.test(after)
+    && /\bboth commits have been sent to the release owner\b/i.test(after.slice(0, 1200))) return true;
+  if (/(?:\bmerged:(?:\*\*)? |#{2,4} Merged\r?\n- )(?:\*\*)?\[?[\w./-]*#\d+(?:\]\([^\s()]+\))?(?:\*\*)? \(`$/i.test(before)
     && /^\d+`, no version bump\)/i.test(after)) return true;
   if (/\| (?:latest main|collective pin|installed(?:, stopped)?) \| #\d+ · `$/i.test(before)
     && /^\d+` \|/.test(after)) return true;
@@ -188,6 +194,9 @@ function speechLabels(text) {
   text = text.replace(/(\bPR check since `?#\d+`?) \(`\d{10,}`(?:, `\d{10,}`)+\)/gi, "$1")
     .replace(/\(run `\d{10,}` (?:\/ )?job `\d{10,}`, /gi, "(")
     .replace(/\b(lint|tests?|build|checks?) run `\d{10,}` (?:\/ )?job `\d{10,}`, /gi, "$1, ")
+    .replace(/\(`run \d{10,}`, (?=\d+\/\d+ passed\))/gi, "(")
+    .replace(/\bonce `(\d{10,})` finishes (?=\*\*GREEN\*\*)/gi, (phrase, id, at) =>
+      text.slice(0, at).includes("checks` (`" + id + "` on ") ? "once that run finishes " : phrase)
     .replace(/\b(job) \(run `\d{10,}`, /gi, "$1 (")
     .replace(/, run `\d{10,}` job `\d{10,}`(?=; log )/gi, "")
     .replace(/\(job `\d{10,}`, (?=tag `v[\w.-]+`)/gi, "(")
@@ -229,8 +238,10 @@ function speechLabels(text) {
   if (/\bjob-min\b/.test(text)) {
     text = text.replace(/\bran (`[\w.-]+\/[\w./-]+`) \(`(\d{7,})`, (?=(?:\*\*)?`\d+\.\d+ m`)/g, "ran $1 (run $2, ")
       .replace(/(`\d+\.\d+) m`(?= = `\d+(?:\.\d+)?%`)/g, "$1 minutes`")
-      .replace(/\b(triggered `[\w.-]+\/[\w./-]+`(?: again)?) \(`(\d{7,})`, `(\d+\.\d+) m`\)/gi, "$1 (run $2, $3 minutes)")
-      .replace(/`(\d+\.\d+) m`(?= \(`?\d+(?:\.\d+)?%`? of total \d+ h spend\))/g, "$1 minutes")
+      .replace(/\b((?:triggered|ran) `[\w.-]+\/[\w./-]+`(?: again| a \d+(?:st|nd|rd|th) time)?) \(`(\d{7,})`, `(\d+\.\d+) m`\)/gi, "$1 (run $2, $3 minutes)")
+      .replace(/`(\d+\.\d+) m`(?= \(`?\d+(?:\.\d+)?%`? of total \d+ h (?:CI )?spend\))/g, "$1 minutes")
+      .replace(/\b(?:Merge-queue `?\d+\/\d+`? \()(?:`#\d+` `\d+\.\d+ m`(?:, )?)+\)/gi,
+        group => group.replace(/`(\d+\.\d+) m`/g, "$1 minutes"))
       .replace(/\bquick-passed \(mean `(\d+\.\d+) m`\)/g, "quick-passed (mean $1 minutes)");
   }
   text = text.replace(/`check(\d+)`–`(\d+)`/g, "check$1 to check$2")
@@ -240,9 +251,13 @@ function speechLabels(text) {
       (span, n, total, old, base) => total === base && +total > 0 && +n <= +total && +old <= +total
         ? n + " of " + total + " R2 grid exits (vs " + old + " of " + base + " before)" : span);
   // An earlier count shares the stated maximum, not a raw measurement.
-  text = text.replace(/\b(attacks (?:fall|fell) from) (\d+) to (\d+)\/(\d+)\b(?![./]\d|\/)/gi,
+  text = text.replace(/\b((?:attacks (?:fall|fell|improve|improved)|kick detection improves?) from) (\d+) to (\d+)\/(\d+)\b(?![./]\d|\/)/gi,
     (span, label, a, b, total) => +total > 0 && +a <= +total && +b <= +total
       ? label + " " + a + " of " + total + " to " + b + " of " + total : span);
+  // Put the count next to the population, not next to a clock reading.
+  text = text.replace(/`(\d+)\/(\d+)` of the (`\d\d:\d\d–\d\d:\d\dZ`) (failed [\w-]+ visits)\b/g,
+    (span, n, total, time, visits) => +total > 0 && +n <= +total
+      ? n + " of the " + total + " " + visits + " from " + time : span);
   // Separate source lines before the number check strips thousands commas.
   // A source location has a file extension and colon; bare 106,124 stays a count.
   return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:–\d+)?(?:,\d+(?:–\d+)?)+)`/g, (_, file, lines) => {
@@ -278,7 +293,7 @@ function comparisonCounts(text) {
     const after = text.slice(at + span.length);
     const prior = before.match(/(\d+)→(\d+)\/(\d+(?:,\d{3})*)`? & `?$/);
     if (clickTests.test(before)
-      || /\b(?:connector capture:|readback across gaze drift:|verbatim|drifted-gaze `?"[^"\n]{1,80}"`?(?: \/ `?"[^"\n]{1,80}"`?)?) `?$/i.test(before)
+      || /\b(?:connector capture:|relative group layout(?:s| anchoring)|readback across gaze drift:|verbatim|drifted-gaze `?"[^"\n]{1,80}"`?(?: \/ `?"[^"\n]{1,80}"`?)?) `?$/i.test(before)
       || /\b(?:live correct clicks|physical keys —|malformed local bindings|AX tab-role binding —|physical key chords|visual drag grounding|click binding|partial-word search|blocks dropped(?: from)?|UI-Vision (?:Basic|Functional)|ScreenSpot-(?:Pro|v2)|OSWorld-G) (?:\*\*)?`?$/i.test(before)
       || /\bcheck_click_scope`? fix \(`?[a-f\d]{7,40}`?, `?$/i.test(before)
       || /\bquestions from fresh identity — `?[\d,]+→[\d,]+ ms`?, `?$/i.test(before)
