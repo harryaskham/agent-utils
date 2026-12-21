@@ -677,6 +677,7 @@ test("release jobs and queued patches keep numeric commit prefixes in real repor
     ["**`telepath-batch-144`** (`538115605`, job `b122` — 6 consolidated commits: UX `bd-a7feb1`).", "538115605", "five three eight one"],
     ["Paired main move `7922b5b14b` → **`1565170736`** (**PR `#15308`**, `62` files).", "1565170736", "one five six five"],
     ["Main moved to `1565170736` (#15308, not ours).", "1565170736", "one five six five"],
+    ["Handled `.pipelines/env-exceptions.json` move at `15651707` (`#15308`). Projections clean on `15651707`: `#13768` (`3b71d4e4`).", "15651707", "one five six five"],
     ["Same `15651707` (`#15308`, `.pipelines/env-exceptions.json` unchanged).", "15651707", "one five six five"],
     ["Independent run on #793 (`15362888`), no warnings.", "15362888", "one five three six"],
     ["Integrated capabilities `bd-91dea9` (`758222926`, live AX geometry).", "758222926", "seven five eight two"],

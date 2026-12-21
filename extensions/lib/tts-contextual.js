@@ -100,6 +100,8 @@ function markedCommit(text, offset) {
   if (/\bbatch \d+ (?:now )?includes both fixes: `$/i.test(before)
     && /^\d+` for [^`\n]{1,100} and `[a-f\d]{7,40}` for /i.test(after)) return true;
   if (/\bmerged (?:\*\*)?PR #\d+(?:\*\*)? \(`$/i.test(before) && /^\d+`, [A-Za-z]/.test(after)) return true;
+  if (/\.pipelines\/[\w./-]+` move at `$/i.test(before) && /^\d+` \(`#\d+`\)/.test(after)) return true;
+  if (/\bprojections clean on `$/i.test(before) && /^\d+`: `#\d+` \(`[a-f\d]{7,40}`\)/i.test(after)) return true;
   if (/\bsame `$/i.test(before) && /^\d+` \(`#\d+`, `\.pipelines\//i.test(after)) return true;
   if (/\bindependent run on #\d+ \(`$/i.test(before) && /^\d+`\)(?:[.,;]|$)/.test(after)) return true;
   if (/\bintegrated [\w-]+ `bd-[\w-]+` \(`$/i.test(before) && /^\d+`, /.test(after)) return true;
