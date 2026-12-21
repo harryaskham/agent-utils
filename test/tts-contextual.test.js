@@ -611,7 +611,7 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["Evals proceeding to `3/18`. HAB 2/18:", "Evals proceeding to shard 3 of 18. HAB shard 2 of 18:"],
     ["Shard `2/18` is running; pause if `2/18` also shows `no_executor`.", "Shard `2/18` is running; pause if shard 2 of 18 also shows `no_executor`."],
     ["`19/19` true on `1/6` + `1/6-tail`.", "`19/19` true on shard 1 of 6 + shard 1 of 6 tail."],
-    ["A 900s tail vs historical 259–331.", "A 900-second tail versus a historical range of 259 to 331 seconds."],
+    ["Needs 297 steps/min on 10,349 steps for a 900s tail vs historical 259–331.", "Needs 297 steps/min on 10,349 steps for a 900-second tail versus a historical range of 259 to 331."],
     ["Started **`8m`** monitor loop. No repeating `10 s` timer.", "Started 8-minute monitor loop. No repeating 10-second timer."],
     ["114.30 job-min. `14.7 m` wall-clock. Scope-only (`5` × `~2.05 m`). Walked 3.5 m.", "114.30 job-min. 14.7 minutes wall-clock. Scope-only (5 times about 2.05 minutes). Walked 3.5 m."],
     ["114.30 job-min. `5/6` (`20.49 m` = `17.9%` of window spend).", "114.30 job-min. 5 of 6 (20.49 minutes = 17.9% of window spend)."],

@@ -433,7 +433,7 @@ function speechLabels(text) {
       (span, lead, score, total, percent) => +total > 0 && +score <= +total
         ? lead.replace(/`$/, "") + score + " of " + total + ", " + percent + "% weighted" : span)
     .replace(/(\b(?:the )?voice input picker \()([^()\n]+) ↔ ([^()\n]+)\)/gi, "$1$2 or $3)")
-    .replace(/\b(\d+)s tail vs historical (\d+)–(\d+)\b/g, "$1-second tail versus a historical range of $2 to $3 seconds")
+    .replace(/\b(\d+)s tail vs historical (\d+)–(\d+)\b/g, "$1-second tail versus a historical range of $2 to $3")
     .replace(/\brepeating `(\d+) s` (timers?)\b/g, "repeating $1-second $2")
     .replace(/(?:\*\*)?`(\d+)m`(?:\*\*)? monitor loop\b/g, "$1-minute monitor loop")
     .replace(/\bhung (\d+)m since (?=`?\d\d:\d\d)/gi, "hung $1 minutes since ")
