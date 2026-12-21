@@ -698,9 +698,9 @@ test("release jobs and queued patches keep numeric commit prefixes in real repor
 });
 
 test("a pipeline run beside a shard and a dotted control path stay literal", async () => {
-  const input = "Standing by for `649/5434624` (`b1`). Keep `plan_chain._rect/controls`.";
-  const full = "Standing by for 649/5434624 (b1). Keep plan_chain._rect/controls.";
-  for (const said of [full, full.replace("/", " of "), full.replace("plan_chain", "plan chain")]) {
+  const input = "Standing by for `649/5434624` (`b1`). Keep `plan_chain._rect/controls`, `logs/90m` and `/tmp/PT75M`.";
+  const full = "Standing by for 649/5434624 (b1). Keep plan_chain._rect/controls, logs/90m and /tmp/PT75M.";
+  for (const said of [full, full.replace("/", " of "), full.replace("plan_chain", "plan chain"), full.replace("90m", "90 minutes"), full.replace("PT75M", "75 minutes")]) {
     const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
     assert.equal(await w.rewrite(input, { priority: "p1" }), said === full ? full : "fallback " + input);
   }

@@ -206,7 +206,8 @@ function literalReferences(text) {
     const route = name.match(/^(?:(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) )?(\/[\w./-]*\{\w+\}[\w./{}-]*)$/);
     const pipelineJob = /^\d{3,5}\/\d{7,}$/.test(name)
       && (/`b\d+` \($/.test(text.slice(0, at)) || /^ \(`b\d+`\)/.test(text.slice(at + span.length)));
-    if (route || pipelineJob || /^[\w.]+\._\w+\/[\w./-]+$/.test(name) || /^[\w.-]+-\d+\/\d+$/.test(name) || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
+    const timedPath = /^\/?(?:[\w.-]+\/)+(?:PT\d+M|\d+m)(?:\/[\w./-]+)?$/.test(name);
+    if (route || pipelineJob || timedPath || /^[\w.]+\._\w+\/[\w./-]+$/.test(name) || /^[\w.-]+-\d+\/\d+$/.test(name) || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
       refs.push(route?.[1] ?? name);
       return "literal";
     }
