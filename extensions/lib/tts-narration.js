@@ -361,6 +361,7 @@ export function createAgentSpeechController({
     const serial = !usesDaemonPlayback(effective);
     const preparing = !!rewriteInfo?.model && typeof rewrite === "function";
     const urgent = !!rewriteInfo?.urgent;
+    const recheckOnHandoff = serial && (preparing || requests.size > 0);
     const request = requests.start({ ...effective, speechKind: kind }, {
       replace: replaces(effective), serial, preparing, urgent,
     });
@@ -374,7 +375,7 @@ export function createAgentSpeechController({
       rewritten = Promise.all([rewritten, done]).then(() => {});
     }
     try {
-      result = await withSpeechControl({ ...effective, speechKind: kind, signal: request.signal, env }, async (controlled) => {
+      result = await withSpeechControl({ ...effective, speechKind: kind, signal: request.signal, env }, async (controlled, recheck) => {
         // Reserve in request order, but arm mute before waiting. Do not start a
         // second local player (play() itself interrupts the current player).
         if (!preparing) await request.waitTurn(controlled.signal);
@@ -388,6 +389,12 @@ export function createAgentSpeechController({
           rewriteDone?.();
           if (controlled.signal.aborted) return { interrupted: true };
           if (!spoken.trim()) return { skipped: true };
+        }
+        // The active player can release the FIFO on a mute notification
+        // while the next line's notification is still in flight.
+        if (recheckOnHandoff) {
+          await recheck();
+          if (controlled.signal.aborted) return { interrupted: true };
         }
         if (affix) spoken = `${affix.prefix || ""}${spoken}${affix.suffix || ""}`;
         let chosen = {};
