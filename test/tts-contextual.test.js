@@ -408,9 +408,43 @@ test("grouped and paired benchmark totals stay attached to the correct metric", 
   }
 });
 
+test("evaluation and message IDs survive intact next to a real commit", async () => {
+  const lookup = createCommitLookup(async () => [
+    ["550ce7e7a", "550ce", "Unrelated title"], ["eff92e36b", "eff92", "Planner update"],
+  ]);
+  for (const [input, full, first] of [
+    ["Two tasks (`550ce7e7`, `c867c42d`).", "Two tasks (550ce7e7, c867c42d).", "550ce7e7"],
+    ["`0ed39f63` (10 steps), `53ad5833` (6 steps).", "0ed39f63 (10 steps), 53ad5833 (6 steps).", "0ed39f63"],
+    ["`multi_apps/{c867c42d, b5062e3e}` and `chrome/bb5e4c0d`.", "multi_apps/{c867c42d, b5062e3e} and chrome/bb5e4c0d.", "multi_apps/{c867c42d, b5062e3e}"],
+    ["Try `libreoffice_impress-550ce7e7`.", "Try libreoffice_impress-550ce7e7.", "libreoffice_impress-550ce7e7"],
+    ["A `next-turn` note (`65012ee9`).", "A next-turn note (65012ee9).", "65012ee9"],
+    ["Unblocked `ms-dev-8/telepath-linux` (`b1329ebd`).", "Unblocked ms-dev-8/telepath-linux (b1329ebd).", "b1329ebd"],
+    ["Thread `b1329ebd`.", "Thread b1329ebd.", "b1329ebd"],
+    ["sha256 `a6eff9e0…8c35`.", "sha256 a6eff9e0…8c35.", "a6eff9e0…8c35"],
+    ["**Files `*.go`, `*.bzl`, `choice_*`.**", "Files *.go, *.bzl, choice_*.", "*.go"],
+  ]) {
+    const original = input + " Fixed in `eff92e36`.";
+    for (const said of [full, full.replace(first, "five five zero C")]) {
+      const output = said + " Fixed in E F F nine.";
+      const w = createSpeechRewriter({ settings, env, lookup, cwd: () => process.cwd(), fetchImpl: async (_, options) => {
+        const query = JSON.parse(options.body).input;
+        assert.ok(query.includes("Planner update") && !query.includes("Unrelated title"));
+        assert.ok(query.includes('"literalReferences":["' + first + '"'));
+        return reply({ rewritten_text: output });
+      } });
+      assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? output : "fallback " + original);
+    }
+  }
+});
+
 test("separate route statuses, paired pipeline IDs and source ranges before validation", async () => {
   for (const [input, full] of [
     ["`14` `POST /make-eval/spec` 502s; 3 GET /visits 503s.", "`14` `POST /make-eval/spec` 502 responses; 3 GET /visits 503 responses."],
+    ["Reran the lint job (run `50728038724`, Linux flake).", "Reran the lint job (Linux flake)."],
+    ["Passed, run `50722305943` job `156517135778`; log `/tmp/tag.log`.", "Passed; log `/tmp/tag.log`."],
+    ["26/26 R2 grid exits (vs 8/26 before).", "26 of 26 R2 grid exits (vs 8 of 26 before)."],
+    ["Tests (`check1097`–`1100`).", "Tests (check1097 to check1100)."],
+    ["39-vs-39 head-to-head; task completion unchanged at 1/9.", "39 versus 39 head-to-head; task completion unchanged at 1 of 9."],
     ["HTTP 502/503 bursts. Waited 502s.", "HTTP 502 and 503 bursts. Waited 502s."],
     ["Official evals (`541`/`547`).", "Official evals (541 and 547)."],
     ["`541/547` settled: `541/5391109` and `547/5391742`.", "`541 and 547` settled: `541/5391109` and `547/5391742`."],
