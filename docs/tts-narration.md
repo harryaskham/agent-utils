@@ -375,6 +375,11 @@ An explicit release-owner integration, a bead-linked patch going into
 a named batch, or a leading revision with isolated test results can
 identify a numeric commit. Keep recursive globs, Bazel targets and MP4
 filenames literal. Expand standalone six-digit UTC tags before validation.
+For a measured HTTP burst, counted routes like `14 POST /make-eval/spec 502s`
+report responses, not time. Keep pipeline/build references together and
+use the accompanying runs to distinguish two pipeline IDs from a test total.
+Expand each source range before comparing values, so the comma between
+`76–130,245–255` doesn't join the middle two line numbers.
 The editor keeps both keys in horizontal arrow pairs and repeats Alt for
 both bracket shortcuts. Named benchmark case scores keep the maximum,
 while independent seed readings remain separate. It keeps paired Fn
