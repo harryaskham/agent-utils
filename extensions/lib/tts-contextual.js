@@ -580,7 +580,10 @@ function speechLabels(text) {
     .replace(/^([ \t]*(?:[-*] |\d+[.)] )?(?:\*\*)?)✅\uFE0F? +(?=\S)/gm, "$1")
     .replace(/^[ \t]*\|.*\|[ \t]*$/gm, row => row.replace(/(?<=\|)[ \t]*(?:([–—])|(✅)\uFE0F?|(❌)\uFE0F?)[ \t]*(?=\|)/g,
       (_, dash, yes) => dash ? " no data " : yes ? " yes " : " no ").replace(/(?<=\|[ \t]*)✅\uFE0F? +(?=\S)/g, ""))
-    .replace(/(\b(?:deploy(?:ment)?|build|run|pipeline),? )`(\d{3,5})\/(\d{7,})`/gi, "$1$2 slash $3");
+    .replace(/(\b(?:deploy(?:ment)?|build|run|pipeline),? \(?)`(\d{3,5})\/(\d{7,})`/gi, "$1$2 slash $3")
+    // Four characters identify an Outbox draft, as they do a commit.
+    .replace(/(\bdrafts? (?:\*\*)?)?(?:`ob_([a-z\d]{8})`|(?<![\w`/.=-])ob_([a-z\d]{8})(?![\w`/-]|\.\w))(?: r(\d{1,3})\b)?/gi, (span, noun, code, bare, revision) =>
+      /\d/.test(code ?? bare) || /outbox/i.test(text) ? (noun ?? "draft ") + numericPrefix(code ?? bare) + (revision ? " revision " + revision : "") : span);
   // Read a counted HTTP route's status as a response, not elapsed seconds.
   text = text.replace(/(\b\d+`? `?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/[^\s`]*`? )([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b))/g, "$1$2 responses")
     .replace(/(?<![\w./])(\d+)\/(\d+)(?= hosted Web `?\/[\w./-]+)/gi,
@@ -593,7 +596,7 @@ function speechLabels(text) {
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )`?([45]\d\d)`?s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1$2 responses")
     // "Some 404s", "no 403s or 429s" and "the brief 404s" count responses.
     // A bare "404s" after a verb or a colon can still be a duration.
-    .replace(/\b(?:some|any|no|these|those|the|more|fewer|further|remaining|repeated|occasional|briefs?|notes?|quick-notes?|visits?|merlin|gateway|proxy) (?:`?[45]\d\d`?s(?:, |,? (?:and|or) ))*`?[45]\d\d`?s\b(?!\/| (?:to|per|elapsed|duration|budget|limit|timeout|window|cap|wait|delay|pause|gap|run|mark)\b)/gi,
+    .replace(/\b(?:some|any|no|these|those|the|more|fewer|further|remaining|repeated|occasional|briefs?|notes?|quick-notes?|visits?|merlin|gateway|proxy) (?:new )?(?:`?[45]\d\d`?s(?:, |,? (?:and|or) ))*`?[45]\d\d`?s\b(?!\/| (?:to|per|elapsed|duration|budget|limit|timeout|window|cap|wait|delay|pause|gap|run|mark)\b)/gi,
       list => list.replace(/`?\b([45]\d\d)`?s\b/g, "$1 responses"))
     .replace(/(\b\d+`? Merlin )`?503`?s\b(?! (?:to finish|elapsed|per )|\/)/g, (_, lead) => lead + "503 responses")
     .replace(/(\b\d+`? `?queue[ _]full`?) 429s\b(?! per )/gi, "$1 429 responses")
@@ -913,6 +916,7 @@ function preservesValues(original, said, commits) {
   for (const [, label] of source.matchAll(/\B`(b\d{1,3})`/gi)) {
     if (!new RegExp("\\b" + label + "\\b", "i").test(said) || new RegExp("\\bcommit\\s+" + label + "\\b", "i").test(said)) return false;
   }
+  for (const [, id] of original.matchAll(/\bdrafts? (?:\*\*)?((?:(?:zero|one|two|three|four|five|six|seven|eight|nine|[A-Z])(?: |\b)){4})/g)) if (!said.toLowerCase().includes(id.trim().toLowerCase())) return false;
   for (const [, suffix] of original.matchAll(/\bbd-([a-f0-9]+)\b/gi)) if (!said.toLowerCase().includes(suffix.toLowerCase())) return false;
   return true;
 }
