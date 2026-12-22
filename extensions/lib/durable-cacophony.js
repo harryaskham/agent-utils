@@ -12,6 +12,7 @@
 // `/caco-agent-deregister` (the operator's command; there is no tool for it) removes the
 // registration again and marks the session (`deregistered` in the module's state): nothing
 // registers it after that, neither its next run nor its variables, until `/caco-agent-register`.
+// Archive instead saves just the visitor to restore on unarchive, not a permanent opt-out.
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -150,7 +151,16 @@ export function identitySection() {
 /** The module: section, commands and the auto-registration observer. */
 export function createCacophonyModule({ env = process.env, settings, execFileImpl = execFile, now = () => Date.now() } = {}) {
   const config = resolveConfig(env, settings ?? readCacophonySettings(env));
+  // Commands, run starts and host marks may overlap. Read the receipt *after* earlier
+  // mutations finish (including an in-flight first registration), in this session only.
   const pending = new Map();
+  const ordered = (fn) => async (...args) => {
+    const { sessionId } = args.at(-1);
+    const work = (pending.get(sessionId) ?? Promise.resolve()).catch(() => {}).then(() => fn(...args));
+    pending.set(sessionId, work);
+    try { return await work; }
+    finally { if (pending.get(sessionId) === work) pending.delete(sessionId); }
+  };
   // When each session's host binding was last attempted in this process: an older caco cannot
   // bind, so the attempt is repeated after HOST_BIND_RETRY_MS (a caco update needs no restart).
   const rebound = new Map();
@@ -180,47 +190,78 @@ export function createCacophonyModule({ env = process.env, settings, execFileImp
    * remotes, and a project caco refuses for this checkout is replaced by the sole one its
    * remotes match; `note` then says so.
    */
-  const register = (scope, project, { infer = false } = {}) => {
+  const register = async (scope, project, { infer = false } = {}) => {
     const { sessionId, state, env: sessionEnv, cwd } = scope;
-    const running = pending.get(sessionId);
-    if (running) return running;
-    const work = (async () => {
-      let identity = await state.get("identity");
-      let note = "";
-      // A receipt belongs to a session, not its mutable name or conversation.
-      if (!identity?.agentId || identity.sessionId !== sessionId) {
-        let sessionName;
-        try {
-          // Generic pi-daemon metadata API (bd-5fbc06), absent on older hosts.
-          // Read live /name only; never use an auto title, env, or session ID.
-          sessionName = await scope.getSessionName?.();
-        } catch { /* Unavailable metadata leaves naming to Cacophony. */ }
-        const attempt = (chosen) => registerVisiting({ config, project: chosen, sessionId, sessionName, cwd, execFileImpl, now });
-        if (infer) {
-          const registered = await registerInferringProject({
-            requested: project,
-            infer: () => inferVisitingProject({ run: (args) => execJson(execFileImpl, config.command, args, { cwd }), cwd, sessionId }),
-            attempt,
-          });
-          identity = registered.result;
-          note = registered.note;
-        } else {
-          identity = await attempt(project);
-        }
-        await state.set("identity", identity);
+    let identity = await state.get("identity");
+    let note = "";
+    // A receipt belongs to a session, not its mutable name or conversation.
+    if (!identity?.agentId || identity.sessionId !== sessionId) {
+      let sessionName;
+      try {
+        // Generic pi-daemon metadata API (bd-5fbc06), absent on older hosts.
+        // Read live /name only; never use an auto title, env, or session ID.
+        sessionName = await scope.getSessionName?.();
+      } catch { /* Unavailable metadata leaves naming to Cacophony. */ }
+      const attempt = (chosen) => registerVisiting({ config, project: chosen, sessionId, sessionName, cwd, execFileImpl, now });
+      if (infer) {
+        const registered = await registerInferringProject({
+          requested: project,
+          infer: () => inferVisitingProject({ run: (args) => execJson(execFileImpl, config.command, args, { cwd }), cwd, sessionId }),
+          attempt,
+        });
+        identity = registered.result;
+        note = registered.note;
+      } else {
+        identity = await attempt(project);
       }
-      // Registered again (only the operator's command gets here once deregistered).
-      if (await state.get("deregistered")) await state.set("deregistered", undefined);
-      await sessionEnv.set({ CACO_AGENT_ID: identity.agentId, CACO_PROJECT: identity.project });
-      return { identity, note };
-    })().finally(() => pending.delete(sessionId));
-    pending.set(sessionId, work);
-    return work;
+      await state.set("identity", identity);
+    }
+    // Registered again (only the operator's command gets here once deregistered).
+    if (await state.get("deregistered")) await state.set("deregistered", undefined);
+    await sessionEnv.set({ CACO_AGENT_ID: identity.agentId, CACO_PROJECT: identity.project });
+    if (await state.get("archivedVisitor")) await state.set("archivedVisitor", undefined);
+    return { identity, note };
   };
   // Managed agents (or an operator-set identity) already have one in their environment.
   const preset = async (sessionEnv) => {
     const vars = (await sessionEnv?.get?.()) ?? {};
     return Boolean(vars.CACO_AGENT_ID) || Boolean(explicitCacophonyIdentity(env).agentId);
+  };
+
+  // Only a same-session receipt or a migrated visitor's session overrides are ours.
+  // Never infer ownership from a profile variable or a receipt copied by a clone.
+  const visitorOf = async (ctx) => {
+    const identity = await ctx.state.get("identity");
+    if (identity?.agentId) return identity.sessionId === ctx.sessionId ? identity : undefined;
+    const vars = (await ctx.env.get?.()) ?? {};
+    if (String(vars.CACO_AGENT_ID || "").startsWith("visiting-")) {
+      return { agentId: String(vars.CACO_AGENT_ID), project: String(vars.CACO_PROJECT || "") };
+    }
+  };
+
+  const remove = async (ctx, visitor, archive) => {
+    const { agentId, project } = visitor;
+    const known = await deregisterVisitor({
+      run: (args) => execJson(execFileImpl, config.command, args, ctx.cwd ? { cwd: ctx.cwd } : {}),
+      agentId,
+    });
+    // An archive is reversible, unlike /caco-agent-deregister. Do not resurrect a
+    // registration Cacophony no longer knew, or assume the same id on a fresh register.
+    if (archive) {
+      if (known) await ctx.state.set("archivedVisitor", { sessionId: ctx.sessionId, agentId, project });
+    } else {
+      await ctx.state.set("deregistered", { agentId, project, at: now() });
+      await ctx.state.set("archivedVisitor", undefined);
+    }
+    await ctx.state.set("identity", undefined);
+    await ctx.env.set({ CACO_AGENT_ID: null, CACO_PROJECT: null });
+    rebound.delete(ctx.sessionId);
+    return known;
+  };
+
+  const archivedVisitor = async (ctx) => {
+    const saved = await ctx.state.get("archivedVisitor");
+    return saved?.sessionId === ctx.sessionId ? saved : undefined;
   };
 
   // A native (managed) agent's identity as the session's variables have it (pi-daemon 1.15's
@@ -234,18 +275,78 @@ export function createCacophonyModule({ env = process.env, settings, execFileImp
     if (JSON.stringify(kept ?? null) !== JSON.stringify(managed ?? null)) await info.state.set("agent", managed);
   };
 
+  const onStart = ordered(async (info) => {
+    await recordAgent(info).catch(() => undefined);
+    if (typeof info.env?.set !== "function") return;
+    // The operator deregistered this session: neither a run nor its variables register it
+    // again; only /caco-agent-register does.
+    if (await info.state.get("deregistered") || await archivedVisitor(info)) return;
+    // A session migrated from TUI Pi carries its visiting agent's identity in its variables
+    // (pi-daemon's /migrate, bd-737651): it is that agent, as if registered here.
+    const identity = await info.state.get("identity");
+    const registered = identity?.agentId && identity.sessionId === info.sessionId;
+    const vars = registered ? {} : ((await info.env.get?.()) ?? {});
+    if (!registered) {
+      const agentId = String(vars.CACO_AGENT_ID || "").trim();
+      const project = String(vars.CACO_PROJECT || "").trim();
+      if (agentId.startsWith("visiting-") && project) {
+        await info.state.set("identity", { agentId, project, sessionId: info.sessionId, registeredAt: now(), guidance: "", inherited: true });
+        return;
+      }
+    }
+    // A visitor this module registered before Cacophony routed by host gets its host bound
+    // (cacophony bd-6cf22b), so its messages reach this session. An older caco cannot bind:
+    // the attempt is repeated at most every HOST_BIND_RETRY_MS.
+    if (unbound(identity, info.sessionId)) {
+      const last = rebound.get(info.sessionId);
+      if (info.cwd && (last === undefined || now() - last >= HOST_BIND_RETRY_MS)) {
+        await bindHost(info, identity).catch(() => undefined);
+      }
+      return;
+    }
+    // Automatic registration, on a session's first run (a session opened, cloned or moved
+    // without a turn never registers): in the configured project (the worker's CACO_PROJECT or
+    // CACOPHONY_PROJECT, agentUtils.cacophony.project, or the session's own variables), else the
+    // one the checkout's git remotes match, as /caco-agent-register. A checkout no project
+    // claims stays unregistered, and a failure is retried after HOST_BIND_RETRY_MS.
+    if (!config.autoRegister) return;
+    if (registered || (await preset(info.env))) return;
+    const project = config.project || String(vars.CACO_PROJECT || vars.CACOPHONY_PROJECT || "").trim();
+    if (!project && !info.cwd) return;
+    const key = `${info.sessionId}\0${info.cwd ?? ""}`;
+    const failed = autoFailed.get(key);
+    if (failed !== undefined && now() - failed < HOST_BIND_RETRY_MS) return;
+    await register(info, project || undefined, { infer: true }).catch(() => { autoFailed.set(key, now()); });
+  });
+
   return {
     extension: { name: "agent-utils-cacophony", sections: [identitySection()] },
+    onArchive: ordered(async (ctx) => {
+      if (config.disabled || await ctx.state.get("deregistered")) return;
+      const visitor = await visitorOf(ctx);
+      if (!visitor?.agentId.startsWith("visiting-") || !visitor.project) return;
+      const current = (await ctx.env.all?.() ?? await ctx.env.get())?.CACO_AGENT_ID;
+      if (current && current !== visitor.agentId) return;
+      await remove(ctx, visitor, true);
+    }),
+    onUnarchive: ordered(async (ctx) => {
+      if (config.disabled || await ctx.state.get("deregistered")) return;
+      const saved = await archivedVisitor(ctx);
+      if (!saved || await preset(ctx.env) || (await ctx.env.all?.())?.CACO_AGENT_ID) return;
+      // Restore even a manually registered visitor, in its original project only.
+      // Keep the marker on failure so /caco-runtime can explain how to retry.
+      await register(ctx, saved.project);
+    }),
     commands: {
       "caco-agent-register": {
         description: "Register this session as a Cacophony visiting agent; the project comes from the checkout's git remotes unless project=<name> is given",
-        async run(args, ctx) {
+        run: ordered(async (args, ctx) => {
           if (config.disabled) return ctx.notify("Cacophony is disabled here (DISABLE_PI_CACO or incognito).");
           if (typeof ctx.env?.set !== "function") return ctx.notify("/caco-agent-register needs pi-daemon 1.12 or later (per-session environment).");
           const text = String(args ?? "").trim();
           const match = /^project=([^\s=]+)$/.exec(text);
           if (text && !match) return ctx.notify("Usage: /caco-agent-register [project=<name>] (defaults to CACO_PROJECT or agentUtils.cacophony.project, else the project this checkout's git remotes match)");
-          const project = match?.[1] || config.project;
+          const project = match?.[1] || (await archivedVisitor(ctx))?.project || config.project;
           try {
             // A visitor registered here before host routing: bind it now, so its messages reach
             // this session (cacophony bd-6cf22b).
@@ -265,41 +366,29 @@ export function createCacophonyModule({ env = process.env, settings, execFileImp
           } catch (error) {
             ctx.notify(`Cacophony visiting-agent registration failed: ${error.message}`);
           }
-        },
+        }),
       },
       "caco-agent-deregister": {
         description: "Remove this session's Cacophony visiting registration; it then stays unregistered until /caco-agent-register",
-        async run(args, ctx) {
+        run: ordered(async (args, ctx) => {
           if (String(args ?? "").trim()) return ctx.notify("Usage: /caco-agent-deregister");
           if (typeof ctx.env?.set !== "function") return ctx.notify("/caco-agent-deregister needs pi-daemon 1.12 or later (per-session environment).");
-          const identity = await ctx.state.get("identity");
-          const vars = (await ctx.env.get?.()) ?? {};
-          const own = identity?.agentId && identity.sessionId === ctx.sessionId ? identity : undefined;
-          // A visitor's variables without its receipt (a migrated session before its first run).
-          const carried = !own && String(vars.CACO_AGENT_ID || "").startsWith("visiting-") ? { agentId: String(vars.CACO_AGENT_ID), project: String(vars.CACO_PROJECT || "") } : undefined;
-          const visitor = own ?? carried;
+          const visitor = await visitorOf(ctx);
           if (!visitor) {
-            // A managed agent (or an operator-set identity) is Cacophony's own to stop.
             if (await preset(ctx.env)) return ctx.notify("This session is a managed Cacophony agent: it is not deregistered here.");
             if (await ctx.state.get("deregistered")) return ctx.notify("Not registered, and it stays so until /caco-agent-register.");
             await ctx.state.set("deregistered", { at: now() });
+            await ctx.state.set("archivedVisitor", undefined);
             return ctx.notify("Not registered; it now stays so (no automatic registration) until /caco-agent-register.");
           }
-          // One at a time with a registration in flight for the session.
-          await pending.get(ctx.sessionId)?.catch(() => undefined);
           let known;
           try {
-            known = await deregisterVisitor({ run: (args) => execJson(execFileImpl, config.command, args, ctx.cwd ? { cwd: ctx.cwd } : {}), agentId: visitor.agentId });
+            known = await remove(ctx, visitor, false);
           } catch (error) {
             return ctx.notify(`Cacophony deregistration failed: ${error.message}`);
           }
-          // The mark first: a run that starts now registers nothing.
-          await ctx.state.set("deregistered", { agentId: visitor.agentId, project: visitor.project, at: now() });
-          await ctx.state.set("identity", undefined);
-          await ctx.env.set({ CACO_AGENT_ID: null, CACO_PROJECT: null });
-          rebound.delete(ctx.sessionId);
           ctx.notify(`Deregistered ${visitor.agentId}${visitor.project ? ` from ${visitor.project}` : ""}${known ? "" : " (Cacophony no longer knew it)"}; this session stays unregistered until /caco-agent-register.`);
-        },
+        }),
       },
       "caco-runtime": {
         description: "Show this session's Cacophony identity",
@@ -312,55 +401,16 @@ export function createCacophonyModule({ env = process.env, settings, execFileImp
           }
           const left = await ctx.state.get("deregistered");
           if (left) return ctx.notify(`not registered${left.agentId ? ` (was ${left.agentId}${left.project ? ` in ${left.project}` : ""}, deregistered ${new Date(left.at).toISOString()})` : ""}; it stays so until /caco-agent-register`);
+          const saved = await archivedVisitor(ctx);
+          if (saved && !vars.CACO_AGENT_ID) return ctx.notify(`not registered (archived ${saved.agentId} in ${saved.project}); unarchive restores it, or retry with /caco-agent-register`);
           if (vars.CACO_AGENT_ID) return ctx.notify(`managed ${vars.CACO_AGENT_ID} in ${vars.CACO_PROJECT ?? "?"} (environment)`);
           ctx.notify(config.disabled ? "disabled" : `not registered${config.autoRegister ? ` (registers on its next run, in ${config.project || vars.CACO_PROJECT || vars.CACOPHONY_PROJECT || "the project this checkout's git remotes match"})` : "; /caco-agent-register"}`);
         },
       },
     },
     /** Auto-registration on a session's first run; a native agent's identity, for clients. */
-    async observe(event, info) {
-      if (event.type !== "agent_start" || config.disabled) return;
-      await recordAgent(info).catch(() => undefined);
-      if (typeof info.env?.set !== "function") return;
-      // The operator deregistered this session: neither a run nor its variables register it
-      // again; only /caco-agent-register does.
-      if (await info.state.get("deregistered")) return;
-      // A session migrated from TUI Pi carries its visiting agent's identity in its variables
-      // (pi-daemon's /migrate, bd-737651): it is that agent, as if registered here.
-      const identity = await info.state.get("identity");
-      const registered = identity?.agentId && identity.sessionId === info.sessionId;
-      const vars = registered ? {} : ((await info.env.get?.()) ?? {});
-      if (!registered) {
-        const agentId = String(vars.CACO_AGENT_ID || "").trim();
-        const project = String(vars.CACO_PROJECT || "").trim();
-        if (agentId.startsWith("visiting-") && project) {
-          await info.state.set("identity", { agentId, project, sessionId: info.sessionId, registeredAt: now(), guidance: "", inherited: true });
-          return;
-        }
-      }
-      // A visitor this module registered before Cacophony routed by host gets its host bound
-      // (cacophony bd-6cf22b), so its messages reach this session. An older caco cannot bind:
-      // the attempt is repeated at most every HOST_BIND_RETRY_MS.
-      if (unbound(identity, info.sessionId)) {
-        const last = rebound.get(info.sessionId);
-        if (info.cwd && (last === undefined || now() - last >= HOST_BIND_RETRY_MS)) {
-          await bindHost(info, identity).catch(() => undefined);
-        }
-        return;
-      }
-      // Automatic registration, on a session's first run (a session opened, cloned or moved
-      // without a turn never registers): in the configured project (the worker's CACO_PROJECT or
-      // CACOPHONY_PROJECT, agentUtils.cacophony.project, or the session's own variables), else the
-      // one the checkout's git remotes match, as /caco-agent-register. A checkout no project
-      // claims stays unregistered, and a failure is retried after HOST_BIND_RETRY_MS.
-      if (!config.autoRegister) return;
-      if (registered || (await preset(info.env))) return;
-      const project = config.project || String(vars.CACO_PROJECT || vars.CACOPHONY_PROJECT || "").trim();
-      if (!project && !info.cwd) return;
-      const key = `${info.sessionId}\0${info.cwd ?? ""}`;
-      const failed = autoFailed.get(key);
-      if (failed !== undefined && now() - failed < HOST_BIND_RETRY_MS) return;
-      await register(info, project || undefined, { infer: true }).catch(() => { autoFailed.set(key, now()); });
+    observe(event, info) {
+      if (event.type === "agent_start" && !config.disabled) return onStart(info);
     },
   };
 }
