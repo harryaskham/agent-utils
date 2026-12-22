@@ -130,6 +130,20 @@ and `/ptt` send while an alias or `sink=`/`pan=` of theirs runs; the call wins
 over an overlay. Streams carry the session's name in the mixer: `/tts:harbour`,
 `/narrate:harbour`, `/choices:harbour`.
 
+For spoken agent replies, set `agentUtils.tts.prefixWithSessionName` to
+`true` and `agentUtils.tts.prefix` to `": "` in shared settings. A session
+named `harbour` says “harbour: Done.” The name comes from the session, then
+the configured agent name, then the agent worktree directory. An unnamed
+personal session does not read out a directory or a session ID. This is
+applied after rewriting and does not label live call replies, choices or
+tool narration.
+
+The shared prefix follows settings across worker restarts, including old
+sessions that saved the default `": "` separator. A session's explicit
+`/tts prefix='TTS here! '` replaces the automatic label; an empty override
+silences it. To combine a name with another separator for one session, use
+`/tts prefix=' here! ' prefix_with_session_name=true`.
+
 `/tts` accepts the same speech `key=value` settings as interactive Pi. Literal
 API keys are used but never stored; `api_key=$OPENAI_API_KEY` stores the
 reference.
