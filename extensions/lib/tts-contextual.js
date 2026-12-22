@@ -205,7 +205,7 @@ function commitCue(text, offset) {
 // sentence can mention a commit with the same spelling as a task.
 function inTaskList(before) {
   const line = before.slice(before.lastIndexOf("\n") + 1);
-  const label = [...line.matchAll(/(?:\b\d+\/\d+ (?:Chrome|LibreOffice Calc) \(`?\d+%`?(?: sweep!)?\):|\bLibreOffice Writer:|`multi_apps` tasks in a row|\bupstream `eval_error`)(?:\*\*)? /gi)].at(-1);
+  const label = [...line.matchAll(/(?:\b\d+\/\d+ (?:Chrome|LibreOffice Calc) \(`?\d+%`?(?: sweep!)?\):|\bLibreOffice Writer:|`multi_apps` tasks in a row|\bupstream `eval_error`|\bjust passed `[\w.-]+\/[a-f\d]{8}` \(`\d+(?:\.\d+)? s`, \d+ spans?\),)(?:\*\*)? /gi)].at(-1);
   return label && /^(?:\(?\*{0,2}`[a-f\d]{8}`(?: \([^()\n]{1,80}\)| in \d+st)?\*{0,2}, )*\(?\*{0,2}$/i.test(line.slice(label.index + label[0].length));
 }
 

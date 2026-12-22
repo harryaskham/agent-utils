@@ -962,6 +962,20 @@ test("reject damaged addresses, shortened tasks, wrong units and lost numeric re
   }
 });
 
+test("a timed domain task can lead a list of bare task IDs but not a later commit", async () => {
+  for (const [original, full] of [
+    ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), `2b9493d7` (`68.3 s`, 5 spans), `510f64c8` (`52.9 s`, 10 spans), plus `libreoffice_writer/0a0faba3` scored `0.9994`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), 2b9493d7 (68.3 seconds, 5 spans), 510f64c8 (52.9 seconds, 10 spans), plus libreoffice_writer/0a0faba3 scored 0.9994."],
+    ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), `2b9493d7` (`68.3 s`, 5 spans). Commit `510f64c8`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), 2b9493d7 (68.3 seconds, 5 spans). Commit five one zero F."],
+    ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), commit `2b9493d7`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), commit two B nine four."],
+    ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), `2b9493d7` (`68.3 s`, 5 spans). Fixed in `2b9493d7`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), 2b9493d7 (68.3 seconds, 5 spans). Fixed in two B nine four."],
+  ]) {
+    for (const said of new Set([full, full.replace("2b9493d7", "two B nine four"), full.replace("510f64c8", "five one zero F")])) {
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
+      assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? full : "fallback " + original);
+    }
+  }
+});
+
 test("the merge is a commit; an identical run number or task ID is not", async () => {
   const merge = "Devices merged #5303 (`5617757873`, `bd-84821a`, help). Run `5617757873`.";
   const calc = "**2/3 `libreoffice_calc`**: `357ef137` + `abed40dc`. Fixed in `357ef137`.";
