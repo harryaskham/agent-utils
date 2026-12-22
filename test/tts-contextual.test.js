@@ -962,6 +962,63 @@ test("reject damaged addresses, shortened tasks, wrong units and lost numeric re
   }
 });
 
+test("label status responses, HealthAdminBench shards, adjustments, run numbers and opaque IDs before editing", async () => {
+  for (const [original, full, ...labels] of [
+    ["Of 113 errors, 106 were OAuth refresh failures. No 403s or 429s.", "Of 113 errors, 106 were OAuth refresh failures. No 403 responses or 429 responses.", "403 responses or 429 responses"],
+    ["Outside the 70 there were 10 Merlin 503s and some 404s, which CSC says are unrelated.", "Outside the 70 there were 10 Merlin 503 responses and some 404 responses, which CSC says are unrelated.", "Merlin 503 responses and some 404 responses"],
+    ["Quiet — Services has asked CSC to break down the 404s on visit briefs outside the 70, since they may not be harmless polling.", "Quiet — Services has asked CSC to break down the 404 responses on visit briefs outside the 70, since they may not be harmless polling.", "the 404 responses on"],
+    ["**Brief 404s (m2021)**\n- **Source:** all 27 came from the Merlin handler, none from the gateway.", "Brief 404 responses (m2021)\nSource: all 27 came from the Merlin handler, none from the gateway.", "Brief 404 responses"],
+    ["`4` interrupted/ungraded, `42` unstarted across `6` remaining 7-task shards `12/18` & `14/18..18/18`).", "4 interrupted/ungraded, 42 unstarted across 6 remaining 7-task shards 12 of 18 and 14 of 18 through 18 of 18).", "12 of 18 and 14 of 18 through 18 of 18"],
+    ["HAB Shard `11/18` (`082943z`) finished clean exit `0` (`7/7` graded, `19.0/101.0` = `18.81%`, `2/7` passes; cumulative `93/135` accounted).", "HAB Shard 11 of 18 (08:29:43 UTC) finished clean exit 0 (7 of 7 graded, 19.0 of 101.0 = 18.81%, 2 of 7 passes; cumulative 93 of 135 accounted).", "2 of 7 passes"],
+    ["The earlier proposed Chat revision passed 16/16 conversations versus 8/16 on main.", "The earlier proposed Chat revision passed 16 of 16 conversations versus 8 of 16 on main.", "versus 8 of 16 on main"],
+    ["Confirmed: both temporary deployments are ready for HAB 12/18. Independent monitoring is already active for this run.", "Confirmed: both temporary deployments are ready for HAB shard 12 of 18. Independent monitoring is already active for this run.", "for HAB shard 12 of 18"],
+    ["- **HealthAdminBench 12/18:** it has been running its tasks since 10:09Z.", "HealthAdminBench shard 12 of 18: it has been running its tasks since 10:09.", "HealthAdminBench shard 12 of 18"],
+    ["**HealthAdminBench 12/18** finished cleanly: 7 of 7 graded, 19.4% weighted, no full passes. That makes 100 of 135 tasks accounted for. 14/18 starts once Services confirms the teardown.", "HealthAdminBench shard 12 of 18 finished cleanly: 7 of 7 graded, 19.4% weighted, no full passes. That makes 100 of 135 tasks accounted for. shard 14 of 18 starts once Services confirms the teardown.", "shard 12 of 18", "shard 14 of 18 starts once"],
+    ["| Shared start | Adjustment | Dates fitting |\n|---|---:|---|\n| 17:30 | Exact | 27 Dec |\n| 17:00 | −30m | 23, 27 Dec |\n| **18:30** | **+60m** | **23, 27, 29 Dec** |", "Shared start, Adjustment, Dates fitting\n\n17:30, Exact, 27 Dec\n17:00, minus 30 minutes, 23, 27 Dec\n18:30, plus 60 minutes, 23, 27, 29 Dec", "| minus 30 minutes |", "| plus 60 minutes |"],
+    ["| Duration | Closest shared start to 17:30 | Adjustment |\n|---|---|---:|\n| 15 min | 18:30 | +60m |\n| 45 min | 15:45 | −105m |", "Duration, Closest shared start to 17:30, Adjustment\n\n15 minutes, 18:30, plus 60 minutes\n45 minutes, 15:45, minus 105 minutes", "| plus 60 minutes |", "| minus 105 minutes |"],
+    ["`POST /api/submit` with Harry's Corp token (`OID 916f0b32-0191-4d50-8743-32804ea27602`, `roles=null`) returned `HTTP 403`.", "POST /api/submit with Harry's Corp token (OID omitted, roles=null) returned HTTP 403.", "OID omitted"],
+    ["The main `synthesis-ci` run for this commit (`5481813`) was still in progress at 10:36Z.", "The main synthesis-ci run 5481813 for this commit was still in progress at 10:36.", "run 5481813 for this commit"],
+    ["Main moved to `8cd61097`. This commit (`5481813`) passed.", "Main moved to eight C D six. This commit (five four eight one) passed.", "five four eight one"],
+  ]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: full });
+    } });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), full);
+    for (const label of labels) assert.ok(sent.includes(label), label + ": " + sent);
+  }
+});
+
+test("waits, dates, paths and scores keep their form, and a mislabelled response is rejected", async () => {
+  for (const original of [
+    "Waited 404s. It took 429s. The 503s delay is expected. Some 503s per loop. In the 404s window.",
+    "The review is on 12/18. Keep logs/12/18 and HAB 78/135. HealthAdminBench 12/18 is a date.",
+    "Keep `logs/916f0b32-0191-4d50-8743-32804ea27602/out.txt`.",
+    "The GPU trained on 890M tokens. Keep `models/890M`.",
+    "Revenue rose by 890M last year.",
+  ]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: original });
+    } });
+    await w.rewrite(original, { priority: "p1" });
+    assert.ok(sent.includes(original), sent);
+  }
+  for (const [original, bad] of [
+    ["Final renders and the Radeon 890M remain separate requests.", "Final renders and the Radeon 890 million remain separate requests."],
+    ["No 890M clearance because Reverb TTS is active on that GPU.", "No 890 million clearance because Reverb TTS is active on that GPU."],
+    ["**Brief 404s (m2021)** came from Merlin.", "Brief 404 seconds, m2021, came from Merlin."],
+    ["No 403s or 429s.", "No 403 seconds or 429 seconds."],
+    ["The main run for this commit (`5481813`) is in progress.", "The main run for this commit, five four eight one, is in progress."],
+    ["| Shared start | Adjustment |\n|---|---|\n| 17:00 | −30m |", "Shared start 17:00, adjustment plus 30 minutes."],
+  ]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: bad }) });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), "fallback " + original);
+  }
+});
+
 test("a timed domain task can lead a list of bare task IDs but not a later commit", async () => {
   for (const [original, full] of [
     ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), `2b9493d7` (`68.3 s`, 5 spans), `510f64c8` (`52.9 s`, 10 spans), plus `libreoffice_writer/0a0faba3` scored `0.9994`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), 2b9493d7 (68.3 seconds, 5 spans), 510f64c8 (52.9 seconds, 10 spans), plus libreoffice_writer/0a0faba3 scored 0.9994."],

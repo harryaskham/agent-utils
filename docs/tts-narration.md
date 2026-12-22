@@ -389,7 +389,9 @@ approved shards. Preserve both endpoints of each range. Calc task IDs stay
 whole even when a later commit has the same short spelling. Step counts,
 target confidence scores and pending task lists also identify evaluation
 IDs. A merged PR and its work item or an independent test result on that
-PR can identify a numeric revision. A six-octet hardware address stays
+PR can identify a numeric revision. Status codes after a determiner (“some
+404s”, “no 403s or 429s”) are responses, not seconds. UUIDs are left out and
+their label kept. A six-octet hardware address stays
 literal, even if one octet looks like a duration. A clock range in a
 table can abbreviate the final seconds (`07:54:07–17`). Film
 cues use elapsed minutes and seconds rather than clock times. A transient 503 is a response, not 503 seconds. Vote

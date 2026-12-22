@@ -157,7 +157,8 @@ function markedCommit(text, offset) {
   // A parenthesized revision must have a source cue, not just a number of
   // tests or cases. Keep the match on the same line and require the closing
   // parenthesis so counts with units never qualify.
-  if (/^\d+`\)/.test(after) && (/\bcommit \(`$/i.test(before)
+  // "The main run for this commit (5481813)" gives the run.
+  if (/^\d+`\)/.test(after) && ((/\bcommit \(`$/i.test(before) && !/ run for this commit \(`$/i.test(before))
     || /(?:^|[ \t])`?#\d+`? reached (?:\*\*)?[\d,]+(?:\*\*)? tests \(`$/i.test(before)
     || /\b[\w.-]+-v\d+(?:\.\d+)* [\w-]+ \([\d,]+ cases, `$/i.test(before)
     || (/\b[\w.-]+-v\d+(?:\.\d+)* · [\w-]+(?:\*\*)? \(`$/i.test(before) && /^\d+`\)[ \t]*\|/.test(after)))) return true;
@@ -293,11 +294,16 @@ function evaluationLabels(text) {
   }
   // Two separately marked ranges can share a shard count. Never carry
   // that denominator into a mismatched range or a file name.
-  text = text.replace(/\b(?:mod-([1-9]\d{0,5})|[1-9]\d*-task) shards `\d+\/(\d+)\.\.\d+\/\d+`(?: & `\d+\/\d+\.\.\d+\/\d+`)+/g, (list, modulus, first) => {
+  text = text.replace(/\b(?:mod-([1-9]\d{0,5})|[1-9]\d*-task) shards `\d+\/(\d+)(?:\.\.\d+\/\d+)?`(?: & `\d+\/\d+(?:\.\.\d+\/\d+)?`)+/g, (list, modulus, first) => {
     const total = modulus || first;
     return list.replace(/`([1-9]\d*)\/(\d+)\.\.([1-9]\d*)\/(\d+)`/g, (span, a, n, b, m) =>
-      n === total && m === n && +a <= +b && +b <= +n ? a + " of " + n + " through " + b + " of " + n : span).replaceAll(" & ", " and ");
+      n === total && m === n && +a <= +b && +b <= +n ? a + " of " + n + " through " + b + " of " + n : span)
+      .replace(/`([1-9]\d*)\/(\d+)`/g, (span, a, n) => n === total && +a <= +n ? a + " of " + n : span).replaceAll(" & ", " and ");
   });
+  if (/\b(?:HAB|HealthAdminBench) /.test(text)) {
+    text = text.replace(/(?<=\b(?:ready|waiting|clear|scheduled) for (?:HAB|HealthAdminBench) )`?([1-9]\d*)\/([1-9]\d?)`?(?![\w/])/g, shard)
+      .replace(/(?<=^|[.;] )`?([1-9]\d*)\/([1-9]\d?)`?(?= starts (?:once|when|after|as soon as)\b)/gm, shard);
+  }
   // The marked items in a shard series share a denominator. A nearby
   // date or an unrelated pipeline job is not part of the series.
   if (/\b(?:shards?|HAB|allowlisted (?:mid-series )?prune)\b/i.test(text)) {
@@ -324,7 +330,7 @@ function evaluationLabels(text) {
         }
         switch (columns[i]) {
           case "adjustment":
-            return columns.includes("suggested start") ? cell.replace(/^ *([−+-])(\d+)m *$/, (_, sign, minutes) =>
+            return columns.some(name => /\bstart\b/.test(name)) ? cell.replaceAll("**", "").replace(/^ *([−+-])(\d+)m *$/, (_, sign, minutes) =>
               (sign === "+" ? " plus " : " minus ") + minutes + (minutes === "1" ? " minute " : " minutes ")) : cell;
           case "passes":
             return cell.replace(/(?<=^ *(?:\*\*)?`?)(\d+)\/(\d+)(?=`?(?:\*\*)? *(?:\(|$))/, tally);
@@ -345,7 +351,8 @@ function evaluationLabels(text) {
     .replace(/(`[a-f\d]{8}` in )(\d+)st\b/gi, (span, label, n, i, source) =>
       inTaskList(source.slice(0, i)) ? label + n + (n === "1" ? " step" : " steps") : span)
     .replace(/(?<![\w./])(\d+)\/(\d+)(?= skills already have\b| executable `multi_apps` passed\b)/g, tally)
-    .replace(/`(\d+)\/(\d+)`(?= passes incl\.| isl [12]\b)/g, tally)
+    .replace(/`(\d+)\/(\d+)`(?= passes(?: incl\.|[;,.)]|$)| isl [12]\b)/gm, tally)
+    .replace(/(?<=\bversus )`?(\d+)\/(\d+)`?(?= on main\b)/g, tally)
     .replace(/`(\d+)\/(\d+)` of yesterday's `(\d{1,2} [A-Z][a-z]{2} \d\d:\d\d–\d\d:\d\dZ)` failed visits\b/g,
       (span, a, n, time) => +n && +a <= +n ? a + " of " + n + " failed visits from yesterday's " + time : span)
     .replace(/(?<=\b(?:read-only (?:guest readout of )?|guest readout \+ |verified(?: the)? |cross-checked ))`(\d+)\/(\d+)`(?='s `summary\.json`| (?:guest (?:metrics|readout)|readout|teardown clean|launch)\b)/gi, shard)
@@ -384,7 +391,7 @@ function evaluationLabels(text) {
     .replace(/(?<!\bshard )`(\d+)\/(\d+)`(?= \(`hab-[\w-]+`| also shows `no_executor`| \+ `\d+\/\d+-tail)/gi, shard)
     .replace(/(?<=\bHAB )([1-9]\d*)\/([1-9]\d{0,5})-tail\b/g,
       (span, a, n) => +a <= +n ? shard(span, a, n) + " tail" : span)
-    .replace(/(?<=\bHAB )`?(\d+)\/(\d+)`?(?=:| retry\b| independently verified\b| running\b| is (?:still )?running\b| passed independent teardown verification\b| & Main\/CI\b| is underway\b| is active\b| graded\b| cross-checked\b| read-only guest readout\b| produced the comparison['’]s first\b| (?:was )?interrupted\b| cleared for\b| → mid-series prune\b| \(`\d{6}z`\) guest cleanup\b)/g, shard)
+    .replace(/(?<=\b(?:HAB|HealthAdminBench) )`?(\d+)\/(\d+)`?(?=(?:\*\*)?(?::| finished\b)| retry\b| independently verified\b| running\b| is (?:still )?running\b| passed independent teardown verification\b| & Main\/CI\b| is underway\b| is active\b| graded\b| cross-checked\b| read-only guest readout\b| produced the comparison['’]s first\b| (?:was )?interrupted\b| cleared for\b| → mid-series prune\b| \(`\d{6}z`\) guest cleanup\b)/g, shard)
     .replace(/(?<=\bHAB shard \d+ of \d+ (?:tail )?(?:independently verified\. (?:Teardown )?CLEAR sent for|cleared for) )`?(\d+)\/(\d+)`?(?![\w/-])/g, shard)
     .replace(/^(\| *(?:Passed|Tasks with actions|Correctly identified final T|Correct B in beat\/wheat contrasts|Audible L in blue\/boo contrasts|Correct final T\/D|Entire phrase identified correctly) *\| *)(\d+)\/(\d+)( *\| *)(\d+)\/(\d+)(?= *\|)/gmi,
       (span, label, a, n, sep, b, m) => n === m && +n && +a <= +n && +b <= +n ? label + a + " of " + n + sep + b + " of " + n : span)
@@ -417,6 +424,9 @@ function speechLabels(text) {
       (span, a, n) => +a <= +n ? "shard " + a + " of " + n : span);
   }
   text = text.replace(/(?<=\b(?:Radeon|on the|only the|use the|leaving the|and the) )890M(?=[.,;)](?:\s|$)|$| and (?:port|separate CPU|loaded)\b| in the test environment\b| is free\b)/gi, "890 M")
+    .replace(/(?<![\w./$-])890M\b(?![\w/]|[ -](?:param(?:eter)?s?|tokens?|weights?|rows?|records?|samples?|users?|requests?|events?|items?|lines?|bytes?|steps?|vectors?|people|views?|messages?)\b)/g, name =>
+      // A report about the machine's GPUs names this one.
+      /\b(?:Radeon|XTX|VRAM|i?GPUs?|Vulkan|ROCm|Reverb)\b/.test(text) ? "890 M" : name)
     .replace(/(?<=voices and )890M(?= settings\b)|(?<=The )890M(?= is free for the trial\b)/g, "890 M")
     .replace(/`(\d+)–(\d+)`(?= stack ready\b)|(?<=\bwhole-stack )`(\d+)–(\d+)`(?= slim check\b)/gi, s => s.replace("–", " to "))
     .replace(/`ms-dev-([0-9a-z])`–`([0-9a-z])`/g, (span, a, b) =>
@@ -533,7 +543,11 @@ function speechLabels(text) {
     .replace(/\b(API) ([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1 $2 responses")
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )([45]\d\d)s\b(?= (?:to finish|per loop|elapsed\b))/gi, "$1$2 seconds")
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )`?([45]\d\d)`?s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1$2 responses")
-    .replace(/(\b\d+`? Merlin )`503`s\b(?! (?:to finish|elapsed|per )|\/)/g, (_, lead) => lead + "503 responses")
+    // "Some 404s", "no 403s or 429s" and "the brief 404s" count responses.
+    // A bare "404s" after a verb or a colon can still be a duration.
+    .replace(/\b(?:some|any|no|these|those|the|more|fewer|further|remaining|repeated|occasional|briefs?|notes?|quick-notes?|visits?) (?:`?[45]\d\d`?s(?:, |,? (?:and|or) ))*`?[45]\d\d`?s\b(?!\/| (?:to|per|elapsed|duration|budget|limit|timeout|window|cap|wait|delay|pause|gap|run|mark)\b)/gi,
+      list => list.replace(/`?\b([45]\d\d)`?s\b/g, "$1 responses"))
+    .replace(/(\b\d+`? Merlin )`?503`?s\b(?! (?:to finish|elapsed|per )|\/)/g, (_, lead) => lead + "503 responses")
     .replace(/(\b\d+`? `?queue[ _]full`?) 429s\b(?! per )/gi, "$1 429 responses")
     .replace(/(\b(?:(?:non-70|\d+`?) note\/brief|morning brief(?: `?VerifyPatient`?)?|individual (?:section\/resource|chart-section)|interactive|not[_ ]found`?) )`?404`?s\b(?! (?:to finish|elapsed|per )|\/)/gi,
       (_, label) => label + "404 responses")
@@ -661,7 +675,12 @@ function speechLabels(text) {
   return text.replace(/`((?:[\w.-]+\/)*[\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+(?:–\d+)?(?:,\d+(?:–\d+)?)+)`/g, (_, file, lines) => {
     const parts = lines.split(",").map(part => expandReferenceSpans("lines " + part).slice(6).replace("–", " to "));
     return file + " lines " + parts.slice(0, -1).join(", ") + " and " + parts.at(-1);
-  }).replace(/\b([Cc]hoice)[ \t]+`choice-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}`(?![\w/])/g, "$1 ID")
+  }).replace(/(?<![\w/-])(\bOID |\b(?:dataset|session|request|conversation|task|ID|UUID) )?(`?)[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\2(?![\w/-])/gi, (_, label, tick) =>
+    // Thirty-six characters are useless to a listener. Keep the label.
+    !label ? tick + "an ID" + tick : /^(?:OID|ID|UUID) $/i.test(label) ? label + "omitted" : label + "ID")
+    .replace(/\b([Cc]hoice)[ \t]+`choice-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}`(?![\w/])/g, "$1 ID")
+    // Put the run next to its number so it can't be read as the commit.
+    .replace(/\brun for this commit \(`(\d{7,})`\)/g, "run $1 for this commit")
     .replace(/`-([a-z][a-z-]+)`(?![\w/])/g, "$1 flag")
     .replace(/`([\w.-]+\.(?:kt|swift|js|ts|rs|py|go|java)):(\d+)` and `:(\d+)`/g, "$1 lines $2 and $3");
 }
