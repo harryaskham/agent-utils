@@ -1078,6 +1078,11 @@ test("a named task keeps its ID everywhere, and key symbols reach the editor as 
     ["`chrome/eb303e01` passed at commit `eb303e01`.", "chrome/eb303e01 passed at commit E B three zero.", true],
     ["Commit `15c3b339` and `dfac9ee8`. Keep `thunderbird/dfac9ee8`.", "Commit one five C three and D F A C. Keep thunderbird/dfac9ee8.", true],
     ["The F2–G♭3 climb and high G♯ last 46⅔ seconds, ⅔ of it held.", "The F2 to G flat 3 climb and high G sharp last 46 and two thirds seconds, two thirds of it held.", true, "F2–G flat 3 climb and high G sharp last 46 and two thirds seconds, two thirds of it"],
+    ["The full `synthesis-ci` run for `94664007` passed.", "The full synthesis-ci run for nine four six six passed.", true, "`nine four six six` passed"],
+    ["The run for `20261222` passed.", "The run for two zero two six passed.", false, "`20261222`"],
+    ["The `synthesis-ci` run `94664007` passed.", "The synthesis-ci run nine four six six passed.", false, "`94664007`"],
+    ["Do you use `cursive | pbcopy`? See how 6/18-tail was settled.", "Do you use cursive pipe pbcopy? See how 6 of 18 tail was settled.", true, "`cursive pipe pbcopy`", "how 6 of 18 tail was"],
+    ["| `a` | `b` |\n|---|---|\n| `c` | 2 |", "a, b. c, 2.", true, "| `a` | `b` |"],
     ["A separate 46⅔–53⅓-second window.", "A separate 46 and two thirds to 53 and one third second window.", true, "46 and two thirds to 53 and one third-second window"],
     ["Hold **⌃⌥Space** or Right ⌥, press ⇧Tab, ⌘K or ⌘ + click.", "Hold Control Option Space or Right Option, press Shift Tab, Command K or Command click.", true, "**Control Option Space** or Right Option, press Shift Tab, Command K or Command + click"],
   ]) {
