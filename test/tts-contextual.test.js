@@ -870,6 +870,112 @@ test("shortened task IDs, missing numeric revisions and reversed calendar adjust
   }
 });
 
+test("label shard readouts, task series, response counts and second ranges before editing", async () => {
+  const lookup = createCommitLookup(async () => [["92766917317e39ffbb21a77fb9897587edc0c44f", "92766", "Merge batch"]]);
+  for (const [original, full] of [
+    ["All **1,862 Python tests passed** independently on #835 (`92766917`).", "All 1,862 Python tests passed independently on number 835 (nine two seven six)."],
+    ["Opened [apple-utils#835](https://example.org/apple-utils/pull/835) (`telepath-batch-199`, SHA `9276691731`, no-bump).", "Opened apple-utils number 835 (telepath-batch-199, SHA nine two seven six, no-bump)."],
+    ["Thread `92766917`. All 1,862 tests passed independently on #835 (`92766917` samples).", "Thread 92766917. All 1,862 tests passed independently on number 835 (92,766,917 samples)."],
+    ["The primary gateway AP `02:ab:01:2d:2b:ff` regained connectivity. The other AP is `02:aa:cc:22:6a:31`.", "The primary gateway AP 02:ab:01:2d:2b:ff regained connectivity. The other AP is 02:aa:cc:22:6a:31."],
+    ["Keep 0A:2d:3f:15:24:2b intact. Waited 2d for the report.", "Keep 0A:2d:3f:15:24:2b intact. Waited 2 days for the report."],
+    ["3 `queue_full` 429s at `06:48Z` all later returned HTTP 200.", "3 queue full 429 responses at 06:48 all later returned HTTP 200."],
+    ["**`0` note/brief `404`s, `0` Merlin `503`s**. Waited 404s. It took 429s.", "0 note/brief 404 responses, 0 Merlin 503 responses. Waited 404 seconds. It took 429 seconds."],
+    ["`7.85 m` = `37.9%` of window spend! Walked 7.85 m.", "7.85 minutes = 37.9% of window spend! Walked 7.85 m."],
+    ["Same tree (identical to green PR `#5307` run `50999217589`); waiting for tag `vharbour-0.12.1164`.", "Same tree (identical to green PR 5307 run 50999217589); waiting for tag vharbour-0.12.1164."],
+    ["| GMT | Event |\n|---|---|\n| 07:54:07–17 | All four hosts disappear |\n| 07:55:05–07 | Link drops and returns |\n| 08:01:51–53 | Link drops again |", "GMT, Event\n\n07:54:07 to 07:54:17, All four hosts disappear\n07:55:05 to 07:55:07, Link drops and returns\n08:01:51 to 08:01:53, Link drops again"],
+    ["| Next check result | Median duration change | ≥15s slower |\n|---|---:|---:|\n| Full again | −0.3s | 5/60 |\n| CLI timeout | +19.8s | 17/22 |\n| CLI unsuccessful exit | +8.2s | 4/10 |\n| List timeout | +64.4s | 1/1 |", "Next check result, Median duration change, at least 15 seconds slower\n\nFull again, minus 0.3 seconds, 5 of 60\nCLI timeout, +19.8 seconds, 17 of 22\nCLI unsuccessful exit, +8.2 seconds, 4 of 10\nList timeout, +64.4 seconds, 1 of 1"],
+    ["| Consecutive full lists | Streaks in 24h |\n|---|---:|\n| 1 | 18 |\n| 2 | 7 |\n| 3–4 | 8 |\n| 5+ | 5 |", "Consecutive full lists, Streaks in 24 hours\n\n1, 18\n2, 7\n3 to 4, 8\n5 or more, 5"],
+    ["The `7` remaining 7-task shards `11/18..12/18` & `14/18..18/18`.", "The 7 remaining 7-task shards 11 of 18 through 12 of 18 and 14 of 18 through 18 of 18."],
+    ["CLEAR to run a read-only guest readout of `9/18`'s `summary.json`/`remote.json`/per-attempt metrics.", "CLEAR to run a read-only guest readout of shard 9 of 18's summary.json/remote.json/per-attempt metrics."],
+    ["Approval for the read-only `9/18` readout + `C:` free check and Shard `10/18`.", "Approval for the read-only shard 9 of 18 readout + C: free check and Shard 10 of 18."],
+    ["Evals running the read-only `9/18` guest readout + `10/18` launch, Outbox pending.", "Evals running the read-only shard 9 of 18 guest readout + shard 10 of 18 launch, Outbox pending."],
+    ["Evals' read-only guest readout + `10/18` launch contingent on Services CLEAR.", "Evals' read-only guest readout + shard 10 of 18 launch contingent on Services CLEAR."],
+    ["Services verified `9/18` teardown clean and cleared Evals for the read-only `9/18` guest metrics/`C:` free readout followed by Shard `10/18`.", "Services verified shard 9 of 18 teardown clean and cleared Evals for the read-only shard 9 of 18 guest metrics/C: free readout followed by Shard 10 of 18."],
+    ["**HAB `9/18` graded (`78/135`) & `10/18` cleared (`07:07Z`):** `9/18` completed `8/8` graded cleanly on guest.", "HAB shard 9 of 18 graded (78 of 135) & shard 10 of 18 cleared (07:07): shard 9 of 18 completed 8 of 8 graded cleanly on guest."],
+    ["Quiet — HAB `9/18` read-only guest readout complete (`44.0/108.0` = `40.74%`, `2/8` passes incl. first DME fax-portal pass).", "Quiet — HAB shard 9 of 18 read-only guest readout complete (44.0 of 108.0 = 40.74%, 2 of 8 passes incl. first DME fax-portal pass)."],
+    ["Services cross-checked `9/18` guest readout clean (`44/108`, `2` passes, `C:` `20.16 GB` free); `10/18` (`071425z`) underway.", "Services cross-checked shard 9 of 18 guest readout clean (44 of 108, 2 passes, C: 20.16 gigabytes free); shard 10 of 18 (07:14:25 UTC) underway."],
+    ["**HAB 9/18 produced the comparison’s first full DME pass**. Shard 10/18 is underway.", "HAB shard 9 of 18 produced the comparison’s first full DME pass. Shard 10 of 18 is underway."],
+    ["**HAB `9/18` cross-checked (`07:15Z`) & Shard `10/18` active (`07:18Z`):** Services verified the `9/18` guest readout.", "HAB shard 9 of 18 cross-checked (07:15) & Shard 10 of 18 active (07:18): Services verified the shard 9 of 18 guest readout."],
+    ["Test `20261221.301` zero-error scale hour (`120/120` eval turns on the 70); HAB `79/135` (`10/18` running)", "Test 20261221.301 zero-error scale hour (120 of 120 eval turns on the 70); HAB 79 of 135 (shard 10 of 18 running)"],
+    ["HAB 10/18 is active, and the Desktop VM is running.", "HAB shard 10 of 18 is active, and the Desktop VM is running."],
+    ["Date: 9/18. The 10/18 launch is a date. Keep `logs/9/18` and `649/5434624`.", "Date: 9/18. The 10/18 launch is a date. Keep logs/9/18 and 649/5434624."],
+    ["`0/200` of yesterday's `21 Dec 05:10–05:20Z` failed visits have returned.", "0 of 200 failed visits from yesterday's 21 Dec 05:10 to 05:20 have returned."],
+    ["Island 2 on `20261222.2` (`0/20` isl 1, `1/19` isl 2; `0` 401s).", "Island 2 on 20261222.2 (0 of 20 isl 1, 1 of 19 isl 2; 0 401 responses)."],
+    ["Shell fences: 6/7 skills already have 0 `<angle>` placeholders.", "Shell fences: 6 of 7 skills already have 0 <angle> placeholders."],
+    ["The PR already covers lines `242–249` and `338–345`.", "The PR already covers lines 242 to 249 and 338 to 345."],
+    ["Cutting `.1164` (`1820–1822`: `#5305`/`#5306`/`#5307`) soon.", "Cutting .1164 (lines 1820 to 1822: number 5305/number 5306/number 5307) soon."],
+    ["All five queued candidates, .354–.358, passed their pre-build checks.", "All five queued candidates, .354 to .358, passed their pre-build checks."],
+    ["`environments/BUILD.bazel:33–62,81–84` and `BUILD.bazel:993–995`. Keep `synthesis/environments/BUILD.bazel`.", "environments/BUILD.bazel lines 33 to 62 and 81 to 84 and BUILD.bazel lines 993 to 995. Keep synthesis/environments/BUILD.bazel."],
+    ["Blazing speed (`4–6` LLM spans per LibreOffice pass!).", "Blazing speed (4 to 6 LLM spans per LibreOffice pass!)."],
+    ["**3/4 Chrome (`75%`):** `bb5e4c0d` (`59.7 s`), **`7b6c7e24` (first-ever pass!)**, `35253b65`.", "3 of 4 Chrome (75%): bb5e4c0d (59.7 seconds), 7b6c7e24 (first-ever pass!), 35253b65."],
+    ["**3/3 LibreOffice Calc (`100%` sweep!):** `357ef137` (**`32.5 s`**, 4 spans), **`42e0a640` (first-ever pass! `64.4 s`, 6 spans)**, `abed40dc` (**`28.9 s`**, 6 spans).", "3 of 3 LibreOffice Calc (100% sweep!): 357ef137 (32.5 seconds, 4 spans), 42e0a640 (first-ever pass! 64.4 seconds, 6 spans), abed40dc (28.9 seconds, 6 spans)."],
+    ["**LibreOffice Writer:** **`0810415c` (first-ever pass! `27.4 s`, 6 spans)**.", "LibreOffice Writer: 0810415c (first-ever pass! 27.4 seconds, 6 spans)."],
+    ["Just swept **4 `multi_apps` tasks in a row** (`c867c42d`, `74d5859f`, `b5062e3e` in 17st, `48d05431` in 18st) — **7/8 executable `multi_apps` passed so far** (the only non-pass is upstream `eval_error` `5990457f`).", "Just swept 4 multi apps tasks in a row (c867c42d, 74d5859f, b5062e3e in 17 steps, 48d05431 in 18 steps) — 7 of 8 executable multi apps passed so far (the only non-pass is upstream eval error 5990457f)."],
+    ["Commit `bb5e4c0d`. Keep `chrome/bb5e4c0d` and `logs/7/8`. Date: 7/8.", "Commit B B five E. Keep chrome/bb5e4c0d and logs/7/8. Date: 7/8."],
+    ["Keep `logs/14/18..18/18` and `11/18..17/19`. Meet on 11/18.", "Keep logs/14/18..18/18 and 11/18..17/19. Meet on 11/18."],
+    ["Date: 4/10. Duration: 07:54:17–07. Logs: `logs/07:54:07–17`.", "Date: 4/10. Duration: 07:54:17–07. Logs: logs/07:54:07–17."],
+    ["3 queue_full 429s. 0 note/brief 404s. An individual chart-section took 404s.", "3 queue full 429 responses. 0 note/brief 404 responses. An individual chart-section took 404 seconds."],
+    ["HAB `9/18` read-only guest readout complete. Keep `logs/10/18` and `649/5434624`.", "HAB shard 9 of 18 read-only guest readout complete. Keep logs/10/18 and 649/5434624."],
+    ["All 1,862 tests passed independently on #835 (`92766917`). Run `92766917`.", "All 1,862 tests passed independently on number 835 (nine two seven six). Run 92766917."],
+    ["The AP is `02:ab:cd:2d:ff:fe`. Keep `logs/07:54:07–17`.", "The AP is 02:ab:cd:2d:ff:fe. Keep logs/07:54:07–17."],
+    ["Date `10/18` running late. Do not change `logs/10/18`.", "Date 10/18 running late. Do not change logs/10/18."],
+    ["Just swept **4 `multi_apps` tasks in a row** (`c867c42d`, `74d5859f`). Commit `c867c42d`.", "Just swept 4 multi apps tasks in a row (c867c42d, 74d5859f). Commit C eight six seven."],
+    ["The 7-task shards `11/18..12/18` & `14/18..17/19`.", "The 7-task shards 11 of 18 through 12 of 18 and 14/18..17/19."],
+    ["HAB `10/18` is active. Date: 10/18.", "HAB shard 10 of 18 is active. Date: 10/18."],
+  ]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: full });
+    } });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), full);
+    if (original.includes("92766917")) {
+      assert.equal(Object.keys(await lookup("/repo", original)).length, full.includes("nine two seven six") ? 1 : 0);
+      assert.equal(sent.includes("nine two seven six"), full.includes("nine two seven six"));
+    }
+    for (const label of ["shard 9 of 18", "shard 10 of 18", "17 steps", "18 steps", "07:54:07 to 07:54:17", "3 to 4", "5 or more",
+      "404 responses", "429 responses", "7.85 minutes", "4 of 10", "11 of 18 through 12 of 18", "4 to 6 LLM spans", "338 to 345", "993 to 995"]) {
+      if (new RegExp("\\b" + label + "\\b").test(full)) assert.ok(sent.includes(label), label + ": " + sent);
+    }
+  }
+});
+
+test("reject damaged addresses, shortened tasks, wrong units and lost numeric revisions", async () => {
+  for (const [original, bad] of [
+    ["All **1,862 Python tests passed** independently on #835 (`92766917`).", "All 1,862 Python tests passed independently on number 835 (92766917)."],
+    ["Opened [apple-utils#835](https://example.org/apple-utils/pull/835) (`telepath-batch-199`, SHA `9276691731`, no-bump).", "Opened apple-utils number 835 (telepath-batch-199, SHA 92766917, no-bump)."],
+    ["The primary gateway AP `02:ab:01:2d:2b:ff` regained connectivity. The other AP is `02:aa:cc:22:6a:31`.", "The primary gateway AP 02:ab:01:2 days:2b:ff regained connectivity. The other AP is 02:aa:cc:22:6a:31."],
+    ["Keep 0A:2d:3f:15:24:2b intact. Waited 2d for the report.", "Keep 0A:2 days:3f:15:24:2b intact. Waited 2 days for the report."],
+    ["3 `queue_full` 429s at `06:48Z` all later returned HTTP 200.", "3 queue full 429 seconds at 06:48 all later returned HTTP 200."],
+    ["**`0` note/brief `404`s, `0` Merlin `503`s**. Waited 404s. It took 429s.", "0 note/brief 404 seconds, 0 Merlin 503 responses. Waited 404 seconds. It took 429 seconds."],
+    ["`7.85 m` = `37.9%` of window spend! Walked 7.85 m.", "7.85 million = 37.9% of window spend! Walked 7.85 m."],
+    ["Evals running the read-only `9/18` guest readout + `10/18` launch, Outbox pending.", "Evals running the read-only September 18 guest readout + shard 10 of 18 launch, Outbox pending."],
+    ["**3/4 Chrome (`75%`):** `bb5e4c0d` (`59.7 s`), **`7b6c7e24` (first-ever pass!)**, `35253b65`.", "3 of 4 Chrome (75%): B B five E (59.7 seconds), 7b6c7e24 (first-ever pass!), 35253b65."],
+    ["**3/3 LibreOffice Calc (`100%` sweep!):** `357ef137` (**`32.5 s`**, 4 spans), **`42e0a640` (first-ever pass! `64.4 s`, 6 spans)**, `abed40dc` (**`28.9 s`**, 6 spans).", "3 of 3 LibreOffice Calc (100% sweep!): 357ef137 (32.5 seconds, 4 spans), 42e0a640 (first-ever pass! 64.4 seconds, 6 spans), A B E D (28.9 seconds, 6 spans)."],
+    ["**LibreOffice Writer:** **`0810415c` (first-ever pass! `27.4 s`, 6 spans)**.", "LibreOffice Writer: zero eight one zero (first-ever pass! 27.4 seconds, 6 spans)."],
+    ["Just swept **4 `multi_apps` tasks in a row** (`c867c42d`, `74d5859f`, `b5062e3e` in 17st, `48d05431` in 18st) — **7/8 executable `multi_apps` passed so far** (the only non-pass is upstream `eval_error` `5990457f`).", "Just swept 4 multi apps tasks in a row (C eight six seven, 74d5859f, b5062e3e in 17 steps, 48d05431 in 18 steps) — 7 of 8 executable multi apps passed so far (the only non-pass is upstream eval error 5990457f)."],
+    ["All 1,862 tests passed independently on #835 (`92766917`). Run `92766917`.", "All 1,862 tests passed independently on number 835 (92766917). Run 92766917."],
+    ["Just swept **4 `multi_apps` tasks in a row** (`c867c42d`, `74d5859f`). Commit `c867c42d`.", "Just swept 4 multi apps tasks in a row (C eight six seven, 74d5859f). Commit C eight six seven."],
+  ]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: bad }) });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), "fallback " + original);
+  }
+});
+
+test("a timed domain task can lead a list of bare task IDs but not a later commit", async () => {
+  for (const [original, full] of [
+    ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), `2b9493d7` (`68.3 s`, 5 spans), `510f64c8` (`52.9 s`, 10 spans), plus `libreoffice_writer/0a0faba3` scored `0.9994`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), 2b9493d7 (68.3 seconds, 5 spans), 510f64c8 (52.9 seconds, 10 spans), plus libreoffice_writer/0a0faba3 scored 0.9994."],
+    ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), `2b9493d7` (`68.3 s`, 5 spans). Commit `510f64c8`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), 2b9493d7 (68.3 seconds, 5 spans). Commit five one zero F."],
+    ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), commit `2b9493d7`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), commit two B nine four."],
+    ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), `2b9493d7` (`68.3 s`, 5 spans). Fixed in `2b9493d7`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), 2b9493d7 (68.3 seconds, 5 spans). Fixed in two B nine four."],
+  ]) {
+    for (const said of new Set([full, full.replace("2b9493d7", "two B nine four"), full.replace("510f64c8", "five one zero F")])) {
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
+      assert.equal(await w.rewrite(original, { priority: "p1" }), said === full ? full : "fallback " + original);
+    }
+  }
+});
+
 test("the merge is a commit; an identical run number or task ID is not", async () => {
   const merge = "Devices merged #5303 (`5617757873`, `bd-84821a`, help). Run `5617757873`.";
   const calc = "**2/3 `libreoffice_calc`**: `357ef137` + `abed40dc`. Fixed in `357ef137`.";
