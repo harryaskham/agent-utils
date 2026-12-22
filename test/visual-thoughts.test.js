@@ -1152,6 +1152,53 @@ test("engine slot mode: what shows stays until the slot has an image to replace 
   }
 });
 
+test("engine: hidden (nobody can see the terminal), nothing is rendered or sent; seen again, it carries on", async () => {
+  const h = engineHarness({ fadeMs: 200, holdMs: 1_000 });
+  h.engine.setEnabled(true);
+  h.engine.runStart();
+  h.engine.output("text", "a".repeat(60));
+  await h.time.advance(300);
+  h.engine.output("text", "b".repeat(60));
+  await h.time.advance(1_500);
+  assert.equal(h.painted(), 2, "two images: they cycle");
+  const work = () => h.surface.log.length + h.renderer.calls.length;
+  let before = work();
+  await h.time.advance(3_000);
+  assert.ok(work() - before > 20, "seen: transitions go on");
+  // Hidden in the middle of a transition.
+  for (let i = 0; i < 400 && !String(h.surface.shown).startsWith("tx:"); i += 1) await h.time.advance(10);
+  assert.match(h.surface.shown, /^tx:/);
+  h.engine.setVisible(false);
+  await settle();
+  const shown = h.surface.shown;
+  before = work();
+  await h.time.advance(60_000);
+  assert.equal(work(), before, "hidden: nothing rendered, nothing written");
+  assert.equal(h.surface.shown, shown, "what showed stays");
+  assert.equal(h.engine.status().visible, false);
+  h.engine.setVisible(true);
+  await h.time.advance(1_000);
+  assert.ok(work() > before);
+  assert.match(h.surface.shown, /^(hold|tx):/);
+  h.engine.dispose();
+});
+
+test("pi-client pane: hidden only where the client says nobody can see it", async () => {
+  const { hostSurface } = await import("../extensions/lib/visual-thoughts-extension.js");
+  let tell = null;
+  let seen = true;
+  let told = 0;
+  const backdrop = { transport: () => "file", clear() {}, visible: () => seen, onVisible: (listener) => { tell = listener; return () => { tell = null; }; } };
+  const surface = hostSurface(backdrop, { config: {}, env: {}, onVisible: () => { told += 1; } });
+  assert.equal(surface.visible(), true);
+  seen = false;
+  tell();
+  assert.deepEqual([surface.visible(), told], [false, 1]);
+  surface.dispose();
+  assert.equal(tell, null, "no longer listening");
+  assert.equal(hostSurface({ transport: () => "file", clear() {} }, { config: {}, env: {}, onVisible() {} }).visible(), true, "a pi-client that cannot say");
+});
+
 test("frame files: held open until the terminal deleted them, then emptied before the close (no disk writes)", async () => {
   const { FILE_GRACE_MS, FILE_RELEASE_MS } = await import("../extensions/lib/visual-thoughts/render-core.js");
   const dir = mkdtempSync(join(tmpdir(), "vt-held-"));

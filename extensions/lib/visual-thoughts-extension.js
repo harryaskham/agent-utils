@@ -60,6 +60,7 @@ function describeStatus(status, config, { models = [], lastModel = "", resting =
   ];
   if (status.generated) lines.push(`  ${status.generated} painted this session; last took ${(status.lastMs / 1000).toFixed(1)}s`);
   if (status.stats?.frames) lines.push(`  transitions: ${config.effect}, ${config.fps} fps target, ${status.stats.frameMs.toFixed(1)} ms/frame ${status.stats.threaded ? "on a worker thread" : "in Pi's thread"}, frames by ${status.stats.transport}`);
+  if (status.visible === false) lines.push("  nobody can see this window: transitions wait until it is shown");
   if (status.prompt) lines.push(`  last prompt: ${status.prompt.slice(0, 200)}`);
   const passedOver = describeResting(resting);
   if (passedOver) lines.push(`  ${passedOver}`);
@@ -67,8 +68,14 @@ function describeStatus(status, config, { models = [], lastModel = "", resting =
   return lines.join("\n");
 }
 
+/**
+ * Whether anyone can see the pane's terminal: false only where pi-client knows that nobody can (its
+ * multiplexer shows the pane nowhere).
+ */
+const backdropVisible = (backdrop) => typeof backdrop.visible !== "function" || backdrop.visible() !== false;
+
 /** A pi-client pane's backdrop (`ctx.ui.backdrop()`) as the engine's surface. */
-export function hostSurface(backdrop, { config, env = process.env, onResize, onLost, onClose }) {
+export function hostSurface(backdrop, { config, env = process.env, onResize, onLost, onClose, onVisible }) {
   // pi-client's region (pi-daemon 1.15+): the transcript only, or the whole pane.
   let applied = null;
   const region = () => {
@@ -82,9 +89,12 @@ export function hostSurface(backdrop, { config, env = process.env, onResize, onL
     backdrop.onResize?.(onResize),
     backdrop.onLost?.(onLost),
     backdrop.onClose?.(onClose),
+    // Whether anyone can see the pane (a pi-client whose multiplexer says so); else it counts as seen.
+    onVisible && backdrop.onVisible?.(onVisible),
   ].filter((stop) => typeof stop === "function");
   return {
     size: () => { region(); return backdrop.size() ?? null; },
+    visible: () => backdropVisible(backdrop),
     transport: () => (config.transport === "file" || config.transport === "stream" ? config.transport : backdrop.transport()),
     has: (key) => backdrop.has(key),
     upload: (key, payload) => backdrop.upload(key, payload),
@@ -273,6 +283,7 @@ export function createVisualThoughtsExtension({
       };
       return {
         size: () => pick().size(),
+        visible: () => base.visible?.() !== false,
         transport: () => pick().transport(),
         has: (key) => pick().has(key),
         upload: (key, payload) => pick().upload(key, payload),
@@ -301,6 +312,7 @@ export function createVisualThoughtsExtension({
           onResize: () => holder.current?.engine.resized(),
           onLost: () => holder.current?.engine.lost(),
           onClose: () => disposePane(holder.current),
+          onVisible: () => holder.current?.engine.setVisible(backdropVisible(backdrop)),
         });
       }
       // A terminal that cannot show kitty graphics (or is told not to: PI_IMAGE_PROTOCOL=none, as a

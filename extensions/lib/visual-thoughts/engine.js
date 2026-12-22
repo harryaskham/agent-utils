@@ -22,7 +22,7 @@ export function slotImageId(ref) {
  * `config` is the live config object (runtime changes mutate it, then call `configure()`).
  * `promptTurn(request, signal)` resolves the prompt model's reply text; `provider.generate`
  * paints; `surface` keeps named images in the terminal and shows one (tui-surface.js has the
- * shape: size, transport, has, upload, show, shown, drop, clear); `createRenderer` makes the
+ * shape: size, transport, has, upload, show, shown, drop, clear, and `visible` where it is known); `createRenderer` makes the
  * renderer (renderer.js). `fetchImage(uri)` resolves a slot image's PNG bytes (slot mode).
  * `budget` (budget.js) is the process's painting budget, shared with other engines.
  */
@@ -66,6 +66,7 @@ export function createVisualThoughtsEngine({
   let disposed = false;
   let displayTimer = null;
   let paused = false;
+  let hidden = surface.visible?.() === false; // nobody can see the terminal
   let lastError = "";
 
   function rotationOptions() {
@@ -272,7 +273,7 @@ export function createVisualThoughtsEngine({
   }
 
   function render() {
-    if (!enabled || disposed) return;
+    if (!enabled || disposed || hidden) return;
     const at = now();
     // The size first: a new one moves holds to a new generation.
     if (images.size && surface.size()) ensureConfigured();
@@ -375,6 +376,7 @@ export function createVisualThoughtsEngine({
       slot: slotMode,
       lastError: lastError || painting.lastError,
       ...rotation.status(),
+      visible: !hidden,
     };
   }
 
@@ -476,6 +478,20 @@ export function createVisualThoughtsEngine({
       if (!paused) render();
     },
     get paused() { return paused; },
+    /**
+     * Whether anyone can see the terminal (a window in the background, a multiplexer's pane that no
+     * client shows): hidden, nothing is rendered or sent, and what shows stays; seen again, the
+     * cycle carries on.
+     */
+    setVisible(on) {
+      if (disposed || hidden === !on) return;
+      hidden = !on;
+      if (!hidden) { render(); return; }
+      if (displayTimer) timers.clearTimeout(displayTimer);
+      displayTimer = null;
+      endJob();
+    },
+    get visible() { return !hidden; },
     /** Paint from the current output now, regardless of thresholds (not of rate limits). */
     generateNow() {
       if (!enabled || slotMode) return false;
