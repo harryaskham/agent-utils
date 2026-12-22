@@ -326,7 +326,9 @@ export function createDurableAgentAudio({
       // /tts choices_sink= are saved over them, so a later settings change still reaches sessions
       // that never set their own.
       sinks: { narrate: narrate.sink, choices: resolveChoiceSink(sessionEnvValue, persisted.choice) },
-      tts: { enabled: tts.enabled, prefix: tts.prefix, suffix: tts.suffix, choices: optionalBool(sessionEnvValue.PI_CHOICE_SPEECH_ENABLED, optionalBool(persisted.choice.speechEnabled, true)), speech: {} },
+      // Don't freeze the shared speaker label when saving a voice, sink or priority.
+      ttsPrefix: { separator: tts.prefix, named: tts.prefixWithSessionName },
+      tts: { enabled: tts.enabled, suffix: tts.suffix, choices: optionalBool(sessionEnvValue.PI_CHOICE_SPEECH_ENABLED, optionalBool(persisted.choice.speechEnabled, true)), speech: {} },
       narrate: { enabled: narrate.enabled, phases, model: narrate.model, speed: narrate.speed, style: narrate.style, styleDegree: narrate.styleDegree, reasoningSummaries: narrate.reasoningSummaries, prefix: narrate.prefix, suffix: narrate.suffix },
     };
   };
@@ -399,6 +401,9 @@ export function createDurableAgentAudio({
       try { saved = plainObject(await store.get(DURABLE_AUDIO_SETTINGS_KEY)); } catch (error) { log(`agent-utils durable audio: state read failed: ${error?.message || error}`); }
       try { const value = await store.get(DURABLE_AUDIO_LEDGER_KEY); ledger = Array.isArray(value) ? value.map(String) : Array.isArray(value?.ids) ? value.ids.map(String) : []; } catch {}
       const tts = { ...base.tts, ...plainObject(saved.tts) };
+      // Older workers copied the fleet separator on every save. Keep custom
+      // introductions (including explicit silence) but inherit a copied default.
+      if (tts.prefix === ": " && tts.prefixWithSessionName === undefined && base.ttsPrefix.named) delete tts.prefix;
       tts.speech = durableSpeechValues(plainObject(saved.tts?.speech));
       tts.routing = savedRouting(saved.tts?.routing);
       const narrate = { ...base.narrate, ...plainObject(saved.narrate) };
@@ -446,6 +451,7 @@ export function createDurableAgentAudio({
         tts,
         narrate,
         sinks: base.sinks,
+        ttsPrefix: base.ttsPrefix,
         routing,
         speech: speechFactory({ sessionId, config, env: sessionEnvValue, routing, resolveStyle: (text, speechConfig, options) => styleAuto.resolve(text, speechConfig, options), rewrite: (text, options) => rewriter.rewrite(text, options) }),
         styleRef,
@@ -494,6 +500,24 @@ export function createDurableAgentAudio({
 
   /** How a rewrite profile names the session (PI_TTS_SESSION_NAME): its name, else its directory. */
   const spokenName = (session) => session.name || (session.cwd ? basename(session.cwd) : "") || session.label || "";
+
+  const replyPrefix = (session, callReply = false) => {
+    const { prefix, prefixWithSessionName } = session.tts;
+    const named = prefixWithSessionName ?? (prefix === undefined && session.ttsPrefix.named);
+    const separator = prefix ?? session.ttsPrefix.separator;
+    if (!named) return separator;
+    // Calls already identify the speaker. The optional prefix rewrite also
+    // supplies the name itself. Never read the mixer's fallback session id.
+    if (callReply || session.rewriter.current().name === "prefix") return "";
+    const env = session.env;
+    const agent = env.CACO_AGENT_NAME || env.CACO_SHORT_NAME || env.CACOPHONY_AGENT_NAME;
+    // Only fall back to a directory for an agent worktree or managed
+    // agent, never announce a personal working directory or home address.
+    const worktree = session.cwd && (env.CACO_AGENT_ID || env.CACOPHONY_AGENT_ID || env.CACOPHONY_AGENT
+      || session.cwd.includes("/pi-daemon/worktrees/"));
+    const name = session.name || agent || (worktree && session.cwd !== env.HOME ? basename(session.cwd) : "");
+    return name ? name + separator : "";
+  };
 
   const assignSessionVoice = (config, sessionId, speechValues, speechPolicy) => {
     const assignment = resolveSessionSpeechAssignment(sessionId, speechPolicy);
@@ -585,7 +609,8 @@ export function createDurableAgentAudio({
     const body = String(text ?? "");
     if (disposed || !body.trim()) return;
     const own = kind === "tts" ? session.tts : session.narrate;
-    const affix = { prefix: own.prefix || "", suffix: own.suffix || "" };
+    const callReply = kind === "tts" && isCallConversation(session.sessionId, conversationId);
+    const affix = { prefix: kind === "tts" ? replyPrefix(session, callReply) : own.prefix || "", suffix: own.suffix || "" };
     const record = metadata => recordFeed(session, kind, `${affix.prefix}${body}${affix.suffix}`, metadata);
     const play = context => {
       if (disposed) return;
@@ -595,7 +620,6 @@ export function createDurableAgentAudio({
         .then((result) => { for (const warning of result?.warnings || []) report(session, `${kind} daemon`, new Error(warning)); })
         .catch((error) => report(session, kind, error)));
     };
-    const callReply = kind === "tts" && isCallConversation(session.sessionId, conversationId);
     const decision = session.priority.submit(kind, body, record, play, { callReply, matchPriority: session.rewriter.matchesPriority() });
     if (decision) track(decision.catch(error => report(session, "priority", error)));
   };
@@ -796,7 +820,7 @@ export function createDurableAgentAudio({
       // (pi-client /stt or /ptt, through /tts overlay) until it stops.
       callOutput(session.sessionId, "call") ? `call:${describeCallOutput(callOutput(session.sessionId, "call"))} (until the call ends)` : "",
       callOutput(session.sessionId, "client") ? `overlay:${describeCallOutput(callOutput(session.sessionId, "client"))} (until /tts overlay off)` : "",
-      `prefix:${session.tts.prefix ? "set" : "none"}`,
+      `prefix:${replyPrefix(session, isCallConversation(session.sessionId, conversationId)) ? "set" : "none"}`,
       `suffix:${session.tts.suffix ? "set" : "none"}`,
       scopeNote(session),
     ].filter(Boolean).join(" · ") + (check ? readinessNote(session) : "") + lastErrorNote(session);
@@ -926,8 +950,14 @@ export function createDurableAgentAudio({
           if (String(choices_sink).trim() === "") delete session.tts.choicesSink;
           else { speechSink(choices_sink, "choices_sink"); session.tts.choicesSink = String(choices_sink).trim(); }
         }
-        if (prefix_with_session_name !== undefined || prefixwithsessionname !== undefined) throw new Error("/tts: prefix_with_session_name needs a Pi session name; use prefix= instead");
-        if (prefix !== undefined) session.tts.prefix = expandEnvReferences(prefix, session.env, "/tts prefix");
+        const named = prefix_with_session_name ?? prefixwithsessionname;
+        const useName = named === undefined ? undefined : boolValue(named, "/tts prefix_with_session_name");
+        if (prefix !== undefined) {
+          session.tts.prefix = expandEnvReferences(prefix, session.env, "/tts prefix");
+          // A literal introduction replaces the shared one, never doubles it.
+          session.tts.prefixWithSessionName = false;
+        }
+        if (useName !== undefined) session.tts.prefixWithSessionName = useName;
         if (suffix !== undefined) session.tts.suffix = expandEnvReferences(suffix, session.env, "/tts suffix");
         if (choices !== undefined) session.tts.choices = boolValue(choices, "/tts choices");
         applySpeechValues(session, speechValues, "/tts");

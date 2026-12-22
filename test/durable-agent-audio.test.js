@@ -565,6 +565,90 @@ test("events older than module load are skipped when the host has no durable sta
   assert.deepEqual(host.spoken.map(({ text }) => text), ["Fresh."]);
 });
 
+test("shared reply names follow settings across restarts, not session snapshots", async t => {
+  const store = durableStore(), feed = [], names = { a: "harbour", b: "ag-tts", c: "linux" };
+  const defaults = prefix => ({
+    store, names, appendFeed: row => feed.push(row.text),
+    persistedSettings: { tts: { enabled: true, prefixWithSessionName: true, prefix } },
+  });
+  // An old worker copied the separator even on an unrelated settings change.
+  for (const [id, prefix] of [["a", ": "], ["b", "TTS here! "]]) {
+    await store.forSession(id).set(DURABLE_AUDIO_SETTINGS_KEY, { version: 1, tts: { enabled: true, prefix } });
+  }
+  const host = fakeHost(defaults(": "));
+  for (const id of ["a", "b", "c"]) await host.emit(id, assistantEnd([text("Done.")]));
+  assert.deepEqual(feed, ["harbour: Done.", "TTS here! Done.", "linux: Done."]);
+  assert.deepEqual(host.spoken.map(row => row.text), feed);
+  assert.equal(await store.forSession("c").get(DURABLE_AUDIO_SETTINGS_KEY), undefined);
+  await host.command("a", "/tts speed=1.5");
+  assert.equal((await store.forSession("a").get(DURABLE_AUDIO_SETTINGS_KEY)).tts.prefix, undefined);
+  await host.command("b", "/tts on");
+  await host.command("c", "/tts prefix=''");
+  await host.audio.dispose();
+
+  const again = fakeHost(defaults(" here! "));
+  t.after(() => again.audio.dispose());
+  for (const id of ["a", "b", "c"]) await again.emit(id, assistantEnd([text("Back.")]));
+  assert.deepEqual(again.spoken.map(row => row.text), ["harbour here! Back.", "TTS here! Back.", "Back."]);
+  await again.command("a", "/tts prefix='Agent: '");
+  await again.emit("a", assistantEnd([text("Next.")]));
+  assert.equal(again.spoken.at(-1).text, "Agent: Next.");
+});
+
+test("speaker defaults can be disabled and do not duplicate the prefix rewrite", async t => {
+  const host = fakeHost({
+    names: { a: "Studio", b: "Eval" },
+    sessionEnv: ({ sessionId }) => sessionId === "a" ? { PI_TTS_PREFIX_WITH_SESSION_NAME: "false", PI_TTS_PREFIX: "Ready: " } : {},
+    persistedSettings: { tts: { enabled: true, prefixWithSessionName: true, prefix: ": ", rewrite: { profiles: { prefix: "cat" } } } },
+  });
+  t.after(() => host.audio.dispose());
+  await host.emit("a", assistantEnd([text("One.")]));
+  await host.command("b", "/tts rewrite prefix");
+  await host.emit("b", assistantEnd([text("Two.")]));
+  await host.command("b", "/tts rewrite default");
+  await host.command("b", "/tts prefix=' here! ' prefix_with_session_name=true");
+  await host.emit("b", assistantEnd([text("Three.")]));
+  assert.deepEqual(host.spoken.map(row => row.text), ["Ready: One.", "Two.", "Eval here! Three."]);
+});
+
+test("automatic names only wrap agent replies, not live calls, choices or tool narration", async t => {
+  const { setCallOutput } = await import("../extensions/lib/call-audio.js");
+  const id = "agent-names", owner = {};
+  const h = fakeHost({
+    names: { [id]: "build" }, cwd: "/work/unnamed",
+    persistedSettings: { tts: { enabled: true, prefixWithSessionName: true, prefix: ": " }, narrate: { enabled: true, prefix: "Tool: " } },
+  });
+  t.after(() => { setCallOutput(id, undefined, "call", owner); return h.audio.dispose(); });
+  await h.emit(id, assistantEnd([text("Ready.")]));
+  await h.emit(id, assistantEnd([text("Checking."), toolCall("one", "bash")]));
+  await h.emit(id, toolStart("two", "ask_user", { question: "Which?" }));
+  assert.deepEqual(h.choiceLog.map(row => row.text), ["Which?"]);
+  setCallOutput(id, { tts: true }, "call", owner, id + "-c1");
+  await h.emit(id, assistantEnd([text("Hello.")]));
+  assert.deepEqual(h.spoken.map(row => row.text), ["build: Ready.", "Tool: Checking.", "Hello."]);
+  await h.emit("other", assistantEnd([text("Working.")]));
+  assert.equal(h.spoken.at(-1).text, "Working.", "do not announce an arbitrary personal directory");
+});
+
+test("agent prefix uses only the owning session's name and never changes rewrite input", async t => {
+  const spoken = [], rewritten = [];
+  const h = fakeHost({
+    cwd: "/home/user/.local/state/pi-daemon/worktrees/tools/chirp",
+    persistedSettings: { tts: { enabled: true, prefixWithSessionName: true, prefix: ": " } },
+    sessionEnv: ({ sessionId }) => sessionId === "managed" ? { CACO_AGENT_NAME: "Studio" } : {},
+    createSpeech: ({ config, env }) => createAgentSpeechController({
+      initialConfig: config, env,
+      rewrite: line => { rewritten.push(line); return "Edited."; },
+      synthesize: async line => { spoken.push(line); return Buffer.alloc(4); },
+      player: { interrupt() {}, async play() { return { interrupted: false }; } },
+    }),
+  });
+  t.after(() => h.audio.dispose());
+  for (const id of ["managed", "visitor"]) await h.emit(id, assistantEnd([text("Original.")]));
+  assert.deepEqual(rewritten, ["Original.", "Original."]);
+  assert.deepEqual(spoken, ["Studio: Edited.", "chirp: Edited."]);
+});
+
 test("settings round-trip through durable state and survive a restart", async () => {
   const store = durableStore();
   const first = fakeHost({ store });
