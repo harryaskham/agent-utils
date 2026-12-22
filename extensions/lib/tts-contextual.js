@@ -92,6 +92,8 @@ function markedCommit(text, offset) {
   // An eight-digit build date or a count isn't a revision.
   if (/\b(?:is|are|now|went) live in `$/i.test(before) && /^(?!20\d{6}`)\d+`(?:[.,;:!?)]|\s*$|\s*\n| \()/.test(after)) return true;
   if (/(?:^|[\s*])#\d+(?:\*\*)? (?:has |is |was )?(?:now |also )?merged(?: too| as well| now)?(?:\*\*)? \(`$/i.test(before) && /^(?!20\d{6}`)\d+`\)/.test(after)) return true;
+  // "The synthesis-ci run for 94664007 passed" names a revision, not the run.
+  if (/\bruns? for `$/i.test(before) && /^(?!20\d{6}`)\d{8,40}` (?:passed|failed|is|was|has|finished|succeeded|started)\b/i.test(after)) return true;
   // Keep a revision through the initial commit, offline checks and
   // release queue. A batch number or an unlabelled count isn't enough.
   if (/\bcommitted `$/i.test(before) && /^\d+`(?: [—–] |[.,:;]|$| to (?:improve|fix|reduce|add|remove|prevent)\b)/i.test(after)) return true;
@@ -561,6 +563,10 @@ function speechLabels(text) {
   // Keep each pipeline/build reference together, including linked labels.
   text = text.replace(/(\b(?:scheduled|pin-matched|resourceTrigger`?) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3")
     // Both parts name one run: never "478 and 5480764".
+    // "6/18-tail" is a shard, not a date.
+    .replace(/(^|(?<!\bshards?)[\s(])([1-9]\d?)\/([1-9]\d?)-tail(?=[\s.,;:)]|$)/gi, (span, lead, n, total) => +n <= +total ? lead + n + " of " + total + " tail" : span)
+    // The voice skips the bar in "cursive | pbcopy".
+    .replace(/`([^`|\n]*[^`|\s]) \| ([^`|\s][^`|\n]*)`/g, "`$1 pipe $2`")
     // The voice garbles key symbols and skips a lone ⌥.
     .replace(/([⌃⌥⇧⌘]+)([ +]?)(?=(\w|[←→↑↓↩⏎⌫⎋⇥])?)/g, (_, keys, gap, key) =>
       [...keys].map(k => ({ "⌃": "Control", "⌥": "Option", "⇧": "Shift", "⌘": "Command" })[k]).join(" ") + (key ? " " : gap))
