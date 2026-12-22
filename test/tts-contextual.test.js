@@ -1019,6 +1019,31 @@ test("waits, dates, paths and scores keep their form, and a mislabelled response
   }
 });
 
+test("task columns, live revisions, service statuses, run pairs and prices survive the edit", async () => {
+  const [tasks, live, count, merlin, run, cost] = ["| Chrome task | Long prompt | Short prompt |\n|---|---|---|\n| `bb5e4c0d` | pass, 60 s, 8 steps | pass, 200 s, 22 steps |\n| `7b6c7e24` | pass, 186 s, 22 steps | **fail**, 204 s, 15 steps |\n\nCommit `7b6c7e24` fixed it.","Glass v5 is live in `564585893`. I verified the six changed files.","The fixes are live in `20261222`. The count went live in `564585893` tests? Thread `564585893`.","- **Merlin 503s:** three landed together at 11:16:08Z, with none in the rest of the hour.","The `20261222.3` deploy, `478/5480764`, succeeded at 11:55Z.","Each compaction costs about $1.75 at list: $1 for Opus to write the summary and $0.75 to cache the new context."];
+  for (const [original, said, accepted, ...labels] of [
+    [tasks, "Chrome task, Long prompt, Short prompt\n\nbb5e4c0d, pass, 60 seconds, 8 steps, pass, 200 seconds, 22 steps\n7b6c7e24, pass, 186 seconds, 22 steps, fail, 204 seconds, 15 steps\n\nCommit seven B six C fixed it.", true],
+    [tasks, "Chrome task, Long prompt, Short prompt\n\nB B five E, pass, 60 seconds, 8 steps, pass, 200 seconds, 22 steps\n7b6c7e24, pass, 186 seconds, 22 steps, fail, 204 seconds, 15 steps\n\nCommit seven B six C fixed it.", false],
+    [live, "Glass v5 is live in five six four five. I verified the six changed files.", true, "live in `five six four five`"],
+    [live, "Glass v5 is live. I verified the six changed files.", false],
+    [count, "The fixes are live in 20261222. The count went live in 564585893 tests? Thread 564585893.", true, "`20261222`", "`564585893` tests", "Thread `564585893`"],
+    [merlin, "Merlin 503 responses: three landed together at 11:16:08 UTC, with none in the rest of the hour.", true, "Merlin 503 responses"],
+    [merlin, "Merlin 503 seconds: three landed together at 11:16:08 UTC, with none in the rest of the hour.", false],
+    [run, "The 20261222.3 deploy, 478 slash 5480764, succeeded at 11:55 UTC.", true, "478 slash 5480764"],
+    [run, "The 20261222.3 deploy, 478 and 5480764, succeeded at 11:55 UTC.", false],
+    [cost, "Each compaction costs about 1 dollar and 75 cents at list: 1 dollar for Opus to write the summary and 75 cents to cache the new context.", true],
+    [cost, "Each compaction costs about 1 dollar and 57 cents at list: 1 dollar for Opus to write the summary and 75 cents to cache the new context.", false],
+  ]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), accepted ? said : "fallback " + original);
+    for (const label of labels) assert.ok(sent.includes(label), label + ": " + sent);
+  }
+});
+
 test("a timed domain task can lead a list of bare task IDs but not a later commit", async () => {
   for (const [original, full] of [
     ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), `2b9493d7` (`68.3 s`, 5 spans), `510f64c8` (`52.9 s`, 10 spans), plus `libreoffice_writer/0a0faba3` scored `0.9994`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), 2b9493d7 (68.3 seconds, 5 spans), 510f64c8 (52.9 seconds, 10 spans), plus libreoffice_writer/0a0faba3 scored 0.9994."],
