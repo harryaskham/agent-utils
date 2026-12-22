@@ -342,13 +342,36 @@ try{
   await page.setViewportSize({width:1440,height:900});
   await page.locator('#tab-health').click();
   await page.locator('#tab-switchboard').click();await rows.nth(3).waitFor();
+  // Calm (e-ink, harbour-palma 13 Dec 2026): a board that says nothing new changes nothing on the
+  // page, and one agent's working dot changes that agent's row alone, never the wires or ports.
+  await settle();await sleep(600);
+  const same=await page.evaluate(()=>fetch('/api/switchboard',{credentials:'same-origin'}).then(r=>r.json()));
+  const feed=async next=>{
+    await page.route('**/api/switchboard?fresh=1',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(next)}));
+    await page.evaluate(()=>{window.__sbChanges=[];window.__sbWatch?.disconnect();
+      const area=n=>{for(const id of ['sb-agents','sb-wires','sb-sinks','sb-sources','sb-status'])if(document.getElementById(id)?.contains(n))return id;return 'other'};
+      window.__sbWatch=new MutationObserver(list=>{for(const m of list)window.__sbChanges.push({area:area(m.target),type:m.type,added:m.addedNodes.length,removed:m.removedNodes.length})});
+      window.__sbWatch.observe(document.getElementById('sb-board'),{subtree:true,childList:true,attributes:true,characterData:true})});
+    await page.evaluate(()=>window.agSwitchboard.refresh());await sleep(300);
+    await page.unroute('**/api/switchboard?fresh=1');
+    return page.evaluate(()=>{window.__sbWatch.disconnect();return window.__sbChanges});
+  };
+  const later=JSON.parse(JSON.stringify(same));later.observed_ms+=4500;later.observed_at='2099-01-01T00:00:00Z';for(const a of later.agents)a.active_at_ms+=4500;
+  assert.deepEqual(await feed(later),[],'a board with only new read times changed the page');
+  const dot=JSON.parse(JSON.stringify(later));const busy=dot.agents.find(a=>a.title==='gallery');busy.working=!busy.working;
+  const changes=await feed(dot);
+  assert.ok(changes.length>0,'a working dot changed nothing');
+  assert.deepEqual([...new Set(changes.map(c=>c.area))],['sb-agents'],'a working dot changed more than the agents: '+JSON.stringify(changes));
+  assert.deepEqual(changes.filter(c=>c.type==='childList').map(c=>[c.added,c.removed]),[[1,1]],'a working dot rebuilt more than its row');
+  assert.equal(await row('gallery').evaluate((r,w)=>r.classList.contains('working')===w,busy.working),true);
+  await page.evaluate(()=>window.agSwitchboard.refresh());await sleep(300);
   assert.deepEqual(pageErrors,[]);
   const roster=JSON.parse(await readFile(path.join(root,'state/ag/switchboard-roster.json'),'utf8'));
   assert.equal(roster.keys.length,roster.pinned);
   server.kill('SIGTERM');let timer;
   try{await Promise.race([exit,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('dash shutdown timed out')),6000)})])}finally{clearTimeout(timer)}
   await writeFile(path.join(out,'receipt.json'),JSON.stringify({ok:true,source:'isolated ag + fake pi-daemons + Chromium',commands:sent,pageErrors,cleanExit:server.exitCode===0,
-    states:['dark','light','390x844','1440x420','hover','selection','filter','cable','routed','undo','jack','off','sink-to-agent','menus','microphone','exclusive','mute','held','speech','speech-rewrite','priority','speech-390x844','probe','repin']},null,2));
+    states:['dark','light','390x844','1440x420','hover','selection','filter','cable','routed','undo','jack','off','sink-to-agent','menus','microphone','exclusive','mute','held','speech','speech-rewrite','priority','speech-390x844','calm','probe','repin']},null,2));
   console.log(JSON.stringify({ok:true,evidence:out,commands:sent.length}));
 }catch(error){
   console.error(error);process.exitCode=1;
