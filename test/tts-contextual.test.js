@@ -1044,6 +1044,31 @@ test("task columns, live revisions, service statuses, run pairs and prices survi
   }
 });
 
+test("end-to-end, merged-too revisions and measured gaps survive the edit", async () => {
+  for (const [original, said, accepted, label] of [
+    ["The PR adds a web E2E job with 9 entries.", "The pull request adds a web end-to-end job with 9 entries.", true],
+    ["The PR adds a web E2E job with 9 entries.", "The pull request adds a web end-to-end job.", false],
+    ["The A2A docs list 2 agents.", "The agent-to-agent docs list agents.", false],
+    ["**#854 has merged too (`33283661`)**, bringing a button.", "Number 854 has merged too, three three two eight, bringing a button.", true, "`three three two eight`"],
+    ["**#854 has merged too (`33283661`)**, bringing a button.", "Number 854 has merged too, bringing a button.", false],
+    ["- ✅ All 9 tests pass.\n1. ✅ **Lint** passes. The ✅ button works.", "All 9 tests pass. Lint passes. The check mark button works.", true, "- All 9 tests pass.\n1. **Lint** passes. The ✅ button"],
+    ["| Host | Free | Live |\n|---|---|---|\n| a | — | ✅ |\n| b | 7 | ❌ |\n| c | – | ✅ 10:11 |", "Host a: no data, yes. Host b: 7, no. Host c: no data, 10:11.", true, "| a | no data | yes |\n| b | 7 | no |\n| c | no data | 10:11 |"],
+    ["#855 merged (`20261222`).", "Number 855 merged, two zero two six.", false, "`20261222`"],
+    ["£1,575.27 is unclaimed, and the fee is £0.75.", "1,575 pounds and 27 pence is unclaimed, and the fee is 75 pence.", true],
+    ["£575.27 is still unclaimed.", "575 pounds and 72 pence is still unclaimed.", false],
+    ["£575.27 is still unclaimed.", "575 pounds is still unclaimed.", false],
+    ["We merged 12 (`33283661`) rows.", "We merged 12 rows, three three two eight.", false, "`33283661`"],
+  ]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), accepted ? said : "fallback " + original);
+    if (label) assert.ok(sent.includes(label), label + ": " + sent);
+  }
+});
+
 test("a timed domain task can lead a list of bare task IDs but not a later commit", async () => {
   for (const [original, full] of [
     ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), `2b9493d7` (`68.3 s`, 5 spans), `510f64c8` (`52.9 s`, 10 spans), plus `libreoffice_writer/0a0faba3` scored `0.9994`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), 2b9493d7 (68.3 seconds, 5 spans), 510f64c8 (52.9 seconds, 10 spans), plus libreoffice_writer/0a0faba3 scored 0.9994."],
