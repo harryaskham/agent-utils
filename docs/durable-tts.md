@@ -133,7 +133,9 @@ over an overlay. Streams carry the session's name in the mixer: `/tts:harbour`,
 For spoken agent replies, set `agentUtils.tts.prefixWithSessionName` to
 `true` and `agentUtils.tts.prefix` to `": "` in shared settings. A session
 named `harbour` says “harbour: Done.” The name comes from the session, then
-the configured agent name, then the agent worktree directory. An unnamed
+the configured agent name, then the agent worktree directory (including
+older Herdr and Pi session forks). Automatically generated titles are not
+names: they may be the text of a prompt. An unnamed
 personal session does not read out a directory or a session ID. This is
 applied after rewriting and does not label live call replies, choices or
 tool narration.

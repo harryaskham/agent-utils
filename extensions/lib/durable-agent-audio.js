@@ -514,7 +514,8 @@ export function createDurableAgentAudio({
     // Only fall back to a directory for an agent worktree or managed
     // agent, never announce a personal working directory or home address.
     const worktree = session.cwd && (env.CACO_AGENT_ID || env.CACOPHONY_AGENT_ID || env.CACOPHONY_AGENT
-      || session.cwd.includes("/pi-daemon/worktrees/"));
+      || session.cwd.includes("/pi-daemon/worktrees/")
+      || /\/\.(?:herdr|pi)\/worktrees\/[^/]+\/[^/]+\/?$/.test(session.cwd));
     const name = session.name || agent || (worktree && session.cwd !== env.HOME ? basename(session.cwd) : "");
     return name ? name + separator : "";
   };
