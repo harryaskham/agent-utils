@@ -185,7 +185,7 @@ function harness({ env: extraEnv = {}, behaviours = { pacat: drainingSink, ffmpe
 test("extension registers explicit share/control tools and /audio-* commands without taking /audio", async () => {
   const h = await harness();
   try {
-    assert.deepEqual([...h.tools.keys()].sort(), ["audio_reel", "audio_share"]);
+    assert.deepEqual([...h.tools.keys()].sort(), ["audio_describe", "audio_reel", "audio_share"]);
     for (const name of ["audio-reel", "audio-player", "audio-play", "audio-pause", "audio-resume", "audio-toggle", "audio-stop", "audio-next", "audio-prev", "audio-seek", "audio-volume", "audio-repeat", "audio-output", "audio-add", "audio-remove", "audio-show", "audio-hide", "audio-clear", "audio-status"]) {
       assert.ok(h.commands.has(name), name);
     }

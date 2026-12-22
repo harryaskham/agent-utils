@@ -9,6 +9,13 @@ This is a separate pathway from speech. `/tts`, narration, read-aloud and spoken
   1 intro sting  [2 Bossa riff in E m…]  3 rain loop  4 UI click  vol 100% · /audio-reel
 ```
 
+## Listening without sharing
+
+Use `audio_describe({ paths: ["a.wav", "b.wav"], prompt: "Which hits harder and why?" })`
+for a one-shot listening opinion. The prompt is optional. The tool sends the clips
+to Astra 6.3 and returns text to the current agent without playing, sharing or
+archiving them. It works the same in [standalone Pi and pi-daemon](durable-media.md#audio_describe).
+
 ## Sharing (agents)
 
 `audio_share` takes exactly one source:

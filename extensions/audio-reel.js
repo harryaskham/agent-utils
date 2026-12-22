@@ -1,5 +1,6 @@
 // Audio reel: explicit agent audio sharing with a terminal player.
 //
+//   audio_describe — independent listening notes; no playback or reel entry.
 //   audio_share  — agents share a clip (file path, base64 file bytes, or raw
 //                  base64 PCM). It joins this session's reel and, unless
 //                  disabled/incognito, is archived for `ag audio` / `ag sync`.
@@ -16,6 +17,10 @@ import { existsSync } from "node:fs";
 import { mkdir, open, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { audioDescribeTool, describeAudio } from "./lib/audio-describe.js";
+import { snapshotAudio } from "./lib/audio-file.js";
+import { audioModelsFromSettings } from "./lib/voice-audio-input.js";
+import { agentSettingsPath, readAgentSettings } from "./pi-graphics/agent-io.js";
 import { ToolSchema as Type } from "./lib/tool-schema.js";
 import { artifactIdentity, sharedAudioRoot } from "./lib/artifact-state.js";
 import { sharedAudioEnabled } from "./lib/privacy.js";
@@ -388,6 +393,18 @@ export function createAudioReelExtension({ env = process.env, spawnImpl, execFil
     });
 
     // ---- tools -------------------------------------------------------------
+    pi.registerTool({
+      ...audioDescribeTool,
+      label: "Describe Audio",
+      execute(_id, args, signal, _update, ctx) {
+        return describeAudio(args, {
+          registry: ctx.modelRegistry, signal,
+          audioModels: audioModelsFromSettings(readAgentSettings(agentSettingsPath())?.agentUtils, env),
+          read: (path, stop) => snapshotAudio(resolveUserPath(ctx.cwd, path, env), stop),
+        });
+      },
+    });
+
     pi.registerTool({
       name: "audio_share",
       label: "Share Audio",

@@ -162,7 +162,7 @@
               echo '{ "pacat": "${pkgs.pulseaudio}/bin/pacat", "pactl": "${pkgs.pulseaudio}/bin/pactl", "ffmpeg": "${pkgs.ffmpeg-headless}/bin/ffmpeg", "ffprobe": "${pkgs.ffmpeg-headless}/bin/ffprobe" }' > $out/extensions/durable/runtime-paths.json
             ''}
             echo 'export * from "./extensions/durable/tts.mjs";' > $out/tts.mjs
-            # image_share, audio_share and tendril_capture (bd-647b05).
+            # Sharing, one-shot audio descriptions and Tendril capture.
             echo 'export * from "./extensions/durable/media.mjs";' > $out/media.mjs
             # An image budget for model requests (bd-cf6146).
             echo 'export * from "./extensions/durable/image-budget.mjs";' > $out/image-budget.mjs
@@ -192,7 +192,7 @@
               if (typeof m.observe !== 'function' || typeof m.commands?.tts?.run !== 'function' || typeof m.commands?.narrate?.run !== 'function') process.exit(1);
               const media = await import('$out/media.mjs');
               const names = (media.extension?.tools ?? []).map((tool) => tool.name).join(',');
-              if (media.extension?.name !== 'agent-utils-media' || names !== 'image_share,audio_share,tendril_capture') process.exit(1);
+              if (media.extension?.name !== 'agent-utils-media' || names !== 'image_share,audio_share,audio_describe,tendril_capture') process.exit(1);
               const budget = await import('$out/image-budget.mjs');
               if (budget.extension?.name !== 'agent-utils-image-budget' || budget.extension.hooks?.length !== 0) process.exit(1);
               const voice = await import('$out/voice.mjs');

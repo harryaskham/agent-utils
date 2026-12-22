@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { basename, extname, resolve } from "node:path";
 import { localAudioMarkerText, MAX_VOICE_AUDIO_BYTES, modelSupportsAudioInput } from "./voice-audio-input.js";
 
-const MAX_FILE = 64 * 1024 * 1024;
+export const MAX_AUDIO_FILE_BYTES = 64 * 1024 * 1024;
 const types = new Map(Object.entries({
   wav: "audio/wav", wave: "audio/wav", mp3: "audio/mpeg", ogg: "audio/ogg", oga: "audio/ogg",
   opus: "audio/ogg", flac: "audio/flac", m4a: "audio/mp4", weba: "audio/webm", pcm: "audio/pcm",
@@ -27,7 +27,7 @@ export async function snapshotAudio(path, signal) {
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = await file.stat();
-    if (!before.isFile() || !before.size || before.size > MAX_FILE) throw new Error("Use a non-empty, regular audio file of at most 64 MiB.");
+    if (!before.isFile() || !before.size || before.size > MAX_AUDIO_FILE_BYTES) throw new Error("Use a non-empty, regular audio file of at most 64 MiB.");
     const bytes = Buffer.allocUnsafe(before.size);
     for (let pos = 0; pos < bytes.length;) {
       signal?.throwIfAborted();
@@ -43,14 +43,23 @@ export async function snapshotAudio(path, signal) {
 
 // Music, not the voice encoder's mono 24kbit/s VOIP mode. Decode to the same stereo
 // clock for both sides of the monitor. Bound decoded output independently of file size.
-export function convertMusic(bytes, { ffmpeg = "ffmpeg", raw = false, rate = 24000, channels = 1, decode = false, stream = false, signal } = {}) {
+export function convertMusic(bytes, { ffmpeg = "ffmpeg", raw = false, rate = 24000, channels = 1, decode = false, stream = false, excerpt, signal } = {}) {
   return new Promise((resolve, reject) => {
-    const max = decode ? MAX_FILE : MAX_VOICE_AUDIO_BYTES;
+    const max = decode ? MAX_AUDIO_FILE_BYTES : (excerpt?.maxBytes ?? MAX_VOICE_AUDIO_BYTES);
     if (raw && bytes.length % (2 * channels)) throw new Error("Incomplete s16le frame");
-    const child = spawn(ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "pipe",
-      ...(raw ? ["-f", "s16le", "-ar", String(rate), "-ac", String(channels)] : []), "-i", "pipe:0",
+    // An M4A can put its index after the audio. Let ffmpeg seek back through
+    // the bounded pipe in that case, without granting file or URL access.
+    const seek = excerpt && !raw && bytes.toString("latin1", 4, 8) === "ftyp";
+    const bitrate = excerpt ? "128k" : stream ? "48k" : "72k";
+    const child = spawn(ffmpeg, ["-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", seek ? "cache,pipe" : "pipe",
+      ...(raw ? ["-f", "s16le", "-ar", String(rate), "-ac", String(channels)] : []),
+      ...(seek ? ["-read_ahead_limit", "-1", "-i", "cache:pipe:0"] : ["-i", "pipe:0"]),
+      // Output-side seek works on a non-seekable input pipe. Never send tags or
+      // normalize the levels of a blind comparison.
+      ...(excerpt ? ["-map_metadata", "-1", "-map_metadata:s:a", "-1", "-ss", String(excerpt.offset),
+        ...(excerpt.limit === undefined ? [] : ["-t", String(excerpt.limit)])] : []),
       "-map", "0:a:0", "-ac", "2", "-ar", "48000", "-fflags", "+bitexact",
-      ...(decode ? ["-f", "s16le"] : ["-c:a", "libopus", "-b:a", stream ? "48k" : "72k", ...(stream ? ["-vbr", "off"] : []), "-f", "ogg"]), "pipe:1"],
+      ...(decode ? ["-f", "s16le"] : ["-c:a", "libopus", "-b:a", bitrate, ...(stream || excerpt ? ["-vbr", "off"] : []), "-f", "ogg"]), "pipe:1"],
     { stdio: ["pipe", "pipe", "ignore"], timeout: 20000, killSignal: "SIGKILL", signal });
     let size = 0;
     const chunks = [];
@@ -64,7 +73,8 @@ export function convertMusic(bytes, { ffmpeg = "ffmpeg", raw = false, rate = 240
     child.stdout.once("error", reject);
     child.once("close", (code) => {
       if (code === 0 && size && size <= max) resolve(Buffer.concat(chunks));
-      else reject(new Error(size > max ? "Audio too long; use a shorter excerpt" : "Cannot decode or encode audio; check file and ffmpeg/libopus"));
+      else if (size > max) reject(new Error(excerpt ? "Combined audio exceeds 10 MiB; use a shorter limit in seconds" : "Audio too long; use a shorter excerpt"));
+      else reject(new Error("Cannot decode or encode audio; check file and ffmpeg/libopus"));
     });
     child.stdin.end(bytes);
   });

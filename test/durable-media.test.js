@@ -71,7 +71,7 @@ function sidecar(receipt) {
 test("the module exports a Durable extension with plain JSON-schema tools", async () => {
   const module = await import("../extensions/durable/media.mjs");
   assert.equal(module.extension.name, "agent-utils-media");
-  assert.deepEqual(module.extension.tools.map((t) => t.name), ["image_share", "audio_share", "tendril_capture"]);
+  assert.deepEqual(module.extension.tools.map((t) => t.name), ["image_share", "audio_share", "audio_describe", "tendril_capture"]);
   for (const t of module.extension.tools) {
     assert.equal(t.parameters.type, "object");
     assert.equal(typeof t.description, "string");
