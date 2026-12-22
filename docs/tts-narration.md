@@ -384,8 +384,10 @@ revisions, even when both are all digits. A bare numeric arrow is not
 enough. In evaluation reports, “1st” immediately after a marked task ID
 means one step; a normal ordinal stays unchanged.
 Keep recursive directory globs such as `harbour/**` intact. Distinguish
-shard labels from paths and dates, and repeat the build prefix when a
-Merlin report shortens the second endpoint.
+shard labels from paths and dates, including HAB tail runs and lists of
+approved shards. A transient 503 is a response, not 503 seconds. Vote
+and night counts keep their denominators in comparison tables. The rules
+repeat the build prefix when a Merlin report shortens the second endpoint.
 Preserve route placeholders such as `/visits/{visit_id}/brief` and
 slash-separated pipeline lists literally. A GET brief or hosted Web status
 plural means responses, not seconds; an explicit wait remains a duration.

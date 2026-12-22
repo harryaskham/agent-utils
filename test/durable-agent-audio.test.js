@@ -737,7 +737,8 @@ test("/tts focus and solo route each session's speech on its own, and are kept a
 });
 
 test("missing credentials or playback degrade quietly with one notify", async () => {
-  const env = { PATH: "", PI_TTS_MUTE_PATH: join(tmp, "mute-missing.json"), PI_TTS_PROVIDER: "openai" };
+  const env = { ...baseEnv(), PATH: "", PI_TTS_PROVIDER: "openai" };
+  delete env.AZURE_SPEECH_API_KEY; // the stub controller reports Azure regardless of provider
   const logs = [];
   const speech = [];
   const host = fakeHost({
