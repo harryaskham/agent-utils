@@ -1086,6 +1086,7 @@ test("a named task keeps its ID everywhere, and key symbols reach the editor as 
     ["**Approve Outbox draft `ob_7zhz38gw` r7 first,** then `ob_e9xa3p3j`.", "Approve Outbox draft seven Z H Z revision 7 first, then draft E nine X A.", true, "Outbox draft seven Z H Z revision 7 first,** then draft E nine X A."],
     ["Send `ob_a47qspkz` tonight.", "Send the draft tonight.", false, "Send draft A four seven Q tonight."],
     ["Call `ob_callback` in `drafts/ob_7zhz38gw.json`.", "Call ob callback in drafts/ob_7zhz38gw.json.", true, "`ob_callback` in `drafts/ob_7zhz38gw.json`"],
+    ["The peak falls from 789/344 to 203/137. Up from 12/20 to 15/20. Crop 16/9 to 4/3.", "The peak falls from 789 and 344 to 203 and 137. Up from 12 of 20 to 15 of 20. Crop 16/9 to 4/3.", true, "from 789 and 344 to 203 and 137. Up from 12/20 to 15/20. Crop 16/9 to 4/3."],
     ["Merlin returned three 503s. The A–Z grid.", "Merlin returned three 503 responses. The A to Z grid.", true, "three 503 responses. The A to Z grid"],
     ["Pods are back on `20261222.5`, and the `.8` pod stopped.", "Pods are back on 20261222.5, and the point 8 pod stopped.", true, "and the point 8 pod stopped"],
     ["Harbour `.169` is out.", "Harbour .169 is out.", true, "Harbour `.169` is out."],

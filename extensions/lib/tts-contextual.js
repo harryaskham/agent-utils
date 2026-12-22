@@ -582,6 +582,9 @@ function speechLabels(text) {
       (_, dash, yes) => dash ? " no data " : yes ? " yes " : " no ").replace(/(?<=\|[ \t]*)✅\uFE0F? +(?=\S)/g, ""))
     .replace(/(\b(?:deploy(?:ment)?|build|run|pipeline),? \(?)`(\d{3,5})\/(\d{7,})`/gi, "$1$2 slash $3")
     .replace(/(?<![/.-])\b(?:A–Z|a–z)\b(?![/-]|\.\w)/g, span => span.replace("–", " to "))
+    // "Falls from 789/344 to 203/137" is a value for each seed, not a score.
+    .replace(/(?<![\w/.-])(\d{1,6})\/(\d{1,6}) to (\d{1,6})\/(\d{1,6})(?![\w/-]|\.\d)/g, (span, a, b, c, d) =>
+      (+a > +b || +c > +d) && (/\b(?:both|each) seeds?\b/.test(text) || [a, b, c, d].some(n => n.length > 2)) ? a + " and " + b + " to " + c + " and " + d : span)
     // Beside a full build number, the editor would expand ".8".
     .replace(/(?<![\w.–-]|\bto )`\.(\d{1,3})`(?!\w)/g, (span, n) => /\b20\d{6}\.\d+\b/.test(text) ? "point " + n : span)
     // Four characters identify an Outbox draft, as they do a commit.
