@@ -1078,6 +1078,7 @@ test("a named task keeps its ID everywhere, and key symbols reach the editor as 
     ["`chrome/eb303e01` passed at commit `eb303e01`.", "chrome/eb303e01 passed at commit E B three zero.", true],
     ["Commit `15c3b339` and `dfac9ee8`. Keep `thunderbird/dfac9ee8`.", "Commit one five C three and D F A C. Keep thunderbird/dfac9ee8.", true],
     ["The F2–G♭3 climb and high G♯ last 46⅔ seconds, ⅔ of it held.", "The F2 to G flat 3 climb and high G sharp last 46 and two thirds seconds, two thirds of it held.", true, "F2–G flat 3 climb and high G sharp last 46 and two thirds seconds, two thirds of it"],
+    ["A separate 46⅔–53⅓-second window.", "A separate 46 and two thirds to 53 and one third second window.", true, "46 and two thirds to 53 and one third-second window"],
     ["Hold **⌃⌥Space** or Right ⌥, press ⇧Tab, ⌘K or ⌘ + click.", "Hold Control Option Space or Right Option, press Shift Tab, Command K or Command click.", true, "**Control Option Space** or Right Option, press Shift Tab, Command K or Command + click"],
   ]) {
     let sent;

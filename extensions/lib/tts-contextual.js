@@ -566,6 +566,7 @@ function speechLabels(text) {
       [...keys].map(k => ({ "⌃": "Control", "⌥": "Option", "⇧": "Shift", "⌘": "Command" })[k]).join(" ") + (key ? " " : gap))
     // It also skips sharps and thirds, and garbles flats.
     .replace(/\b([A-G])([♯♭])(\d?)/g, (_, note, sign, octave) => note + (sign === "♯" ? " sharp" : " flat") + (octave && " " + octave))
+    .replace(/(\d[⅓⅔¼½¾⅛⅜⅝⅞]?)–(\d+[⅓⅔¼½¾⅛⅜⅝⅞])/g, "$1 to $2")
     .replace(/(\d*)([⅓⅔¼½¾⅛⅜⅝⅞])/g, (_, whole, part) => (whole && whole + " and ") + ({ "⅓": "one third", "⅔": "two thirds", "¼": "a quarter",
       "½": "a half", "¾": "three quarters", "⅛": "an eighth", "⅜": "three eighths", "⅝": "five eighths", "⅞": "seven eighths" })[part])
     // The voice reads a tick as "check mark button", and the editor can
