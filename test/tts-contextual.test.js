@@ -694,6 +694,72 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
   }
 });
 
+test("normalize GPU labels, shard handoffs, comparison tables and ranges before editing", async () => {
+  for (const [input, full] of [
+    ["Reverb works on the 890M. The XTX stays free.", "Reverb works on the 890 M. The XTX stays free."],
+    ["Peak additional VRAM: 1.62 GiB on the 890M.", "Peak additional VRAM: 1.62 GiB on the 890 M."],
+    ["Vulkan sees only the 890M in the test environment.", "Vulkan sees only the 890 M in the test environment."],
+    ["I’ll keep the same port, voices and 890M settings.", "I’ll keep the same port, voices and 890 M settings."],
+    ["Glimmer will use the XTX on `pocket4:1243`, leaving the 890M and port 1242 free for Reverb.", "Glimmer will use the XTX on `pocket4:1243`, leaving the 890 M and port 1242 free for Reverb."],
+    ["The 890M parameters fit. The 890M tokens cost $4. Keep `models/890M`.", "The 890M parameters fit. The 890M tokens cost $4. Keep `models/890M`."],
+    ["`0` non-70 note/brief `404`s; `0` Merlin `503`s; `0` chat/eval turns. Waited 404s.", "`0` non-70 note/brief 404 responses; `0` Merlin 503 responses; `0` chat/eval turns. Waited 404s."],
+    ["HAB 5/18-tail independently verified. CLEAR sent for 6/18.", "HAB shard 5 of 18 tail independently verified. CLEAR sent for shard 6 of 18."],
+    ["HAB 6/18 is underway. HAB 6/18 was interrupted by Azure’s scheduled VM shutdown.", "HAB shard 6 of 18 is underway. HAB shard 6 of 18 was interrupted by Azure’s scheduled VM shutdown."],
+    ["Quiet — HAB `6/18` (`012521z`) guest cleanup verified clean. Evals running `6/18` guest cleanup.", "Quiet — HAB shard 6 of 18 (01:25:21 UTC) guest cleanup verified clean. Evals running shard 6 of 18 guest cleanup."],
+    ["Services cleared HAB Shard `6/18`; Evals will take a `C:` free reading after `6/18` before any allowlisted mid-series prune.", "Services cleared HAB Shard `6/18`; Evals will take a `C:` free reading after shard 6 of 18 before any allowlisted mid-series prune."],
+    ["After `6/18`, will run the read-only `C:` free check. Evals `6/18` guest recovery active.", "After shard 6 of 18, will run the read-only `C:` free check. Evals shard 6 of 18 guest recovery active."],
+    ["Evals finishing `6/18` guest cleanup. A compact `C:` free + `6/18` durable attempt/outcome read.", "Evals finishing shard 6 of 18 guest cleanup. A compact `C:` free + shard 6 of 18 durable attempt/outcome read."],
+    ["The VM shut down mid-`6/18` (`012521z`; TAP already verified zero). Using records from `b9` to classify `6/18` Task 1 vs unstarted tasks.", "The VM shut down during shard 6 of 18 (01:25:21 UTC; TAP already verified zero). Using records from `b9` to classify shard 6 of 18 Task 1 vs unstarted tasks."],
+    ["Durable guest record for `6/18`: ONLY Task 1 ran. Tasks `2..8` (`7` unstarted tasks) are ready.", "Durable guest record for shard 6 of 18: ONLY Task 1 ran. Tasks 2 through 8 (`7` unstarted tasks) are ready."],
+    ["HAB 6/18-tail is underway. Will recheck disk capacity after 12/18.", "HAB shard 6 of 18 tail is underway. Will recheck disk capacity after shard 12 of 18."],
+    ["HAB `6/18` → mid-series prune → `6/18-tail`.", "HAB shard 6 of 18 → mid-series prune → shard 6 of 18 tail."],
+    ["Date: `6/18`. Resume after `12/18`. Keep `svc-hab-172/173`, `649/5434624` and `logs/6/18`.", "Date: `6/18`. Resume after `12/18`. Keep `svc-hab-172/173`, `649/5434624` and `logs/6/18`."],
+    ["Same-SHA 9-task prompt A/B confirmed `2.4K` simple prompt matches `22K` at `4/9` passes with `review=0/target=0/empty=0`.", "Same-SHA 9-task prompt A/B confirmed `2.4K` simple prompt matches `22K` at 4 of 9 passes with `review=0/target=0/empty=0`."],
+    ["Doubling our recovery count on these 9 prior failures (`0/9 → 2/9` on `e1ddc61d` → **`4/9` on `ceece2ba2`**)!", "Doubling our recovery count on these 9 prior failures (`0/9 → 2/9` on `e1ddc61d` → **4 of 9 on `ceece2ba2`**)!"],
+    ["| Arm | Passes | Review / Target / Empty / WSC stops | Acted / Steps |\n|---|---|---|---|\n| A | **`4/9`** (`chrome/bb5e4c0d`) | **`0 / 0 / 0`** / `1` | `9/9` / `152` |\n| B | **`4/9`** (exact same 4 tasks) | `0 / 0 / 0` / `1` | `9/9` / `177` |", "| Arm | Passes | Review / Target / Empty / WSC stops | Acted / Steps |\n|---|---|---|---|\n| A | **`4 of 9`** (`chrome/bb5e4c0d`) | 0 review, 0 target, 0 empty, 1 WSC stop | 9 of 9 acted, 152 steps |\n| B | **`4 of 9`** (exact same 4 tasks) | 0 review, 0 target, 0 empty, 1 WSC stop | 9 of 9 acted, 177 steps |"],
+    ["| Within | All sources | Omit busiest source |\n|---|---:|---:|\n| 6 hours | 37/49 | 1/11 |\n| 24 hours | 43/45 | 5/7 |", "| Within | All sources | Omit busiest source |\n|---|---:|---:|\n| 6 hours | 37 of 49 | 1 of 11 |\n| 24 hours | 43 of 45 | 5 of 7 |"],
+    ["| Date | All sources |\n|---|---|\n| 5/7 | 1/11 |", "| Date | All sources |\n|---|---|\n| 5/7 | 1 of 11 |"],
+    ["`100`/`92` goal `Plan` rows = `109`/`101` `chat` spans minus the 9 initial step-planner calls.", "100 and 92 goal Plan rows = 109 and 101 chat spans minus the 9 initial step-planner calls."],
+    ["Valid `2 → 8/8`. Invalid `16 → 0`.", "Valid 2 of 8 to 8 of 8. Invalid `16 → 0`."],
+    ["Overlapping builds (load `63/24`); both are coordinating.", "Overlapping builds (load 63 on 24 CPUs); both are coordinating."],
+    ["67.07 settled job-min. `5` settled = **`19.70 m` = `29.4%` of spend**. Walked 3.5 m.", "67.07 settled job-min. `5` settled = **`19.70 minutes` = `29.4%` of spend**. Walked 3.5 m."],
+    ["The pilot is running on CPUs 20–21. Glimmer remains on CPUs 16–19.", "The pilot is running on CPUs 20 to 21. Glimmer remains on CPUs 16 to 19."],
+    ["All 20 album transitions had zero sample jumps, including 08→09→10→01 on both seeds.", "All 20 album transitions had zero sample jumps, including 08, then 09, then 10, then 01 on both seeds."],
+    ["The listening reports for 03p9 and 10v24–25. Withdrawal for tracks 10 v24–25.", "The listening reports for track 03 pilot 9 and track 10 versions 24 to 25. Withdrawal for tracks 10 versions 24 to 25."],
+    ["Chromatic MIDI sweeps producing 8–16 distinct pitches each. Adjusted for total duration, it was 8–8.", "Chromatic MIDI sweeps producing 8 to 16 distinct pitches each. Adjusted for total duration, it was 8 to 8."],
+    ["Watch with source links, filters and ±5/15/60-minute comparisons. Timing baseline and 12h/24h/3-day windows.", "Watch with source links, filters and plus or minus 5, 15 and 60 minute comparisons. Timing baseline and 12-hour, 24-hour and 3-day windows."],
+    ["Full `187–191` stack ready. The archive-verified prune allowlist (`181053z..001543z`, `~8.34 GB` reclaimed).", "Full `187 to 191` stack ready. The archive-verified prune allowlist (18:10:53 UTC to 00:15:43 UTC, `~8.34 GB` reclaimed)."],
+    ["22 Dec 01:10:43. Mac daemon logs, 21 Dec 22:11:06–22 Dec 01:10:43.", "22 Dec 01:10:43. Mac daemon logs, 21 Dec 22:11:06 to 22 Dec 01:10:43."],
+    ["`0` non-70 note/brief `404`s; `0` HTTP 429s. The 890M is free for the trial.", "`0` non-70 note/brief 404 responses; `0` HTTP 429s. The 890 M is free for the trial."],
+    ["Review `1/11` today. Release date `12/22`. Idle after 12/18.", "Review `1/11` today. Release date `12/22`. Idle after 12/18."],
+  ]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: full });
+    } });
+    const said = await w.rewrite(input, { priority: "p1" });
+    assert.ok(sent.endsWith("<original>" + full + "</original>"), sent.slice(-420));
+    assert.equal(said, full);
+  }
+});
+
+test("an edit must not turn a GPU into a quantity, split an outcome label or change the unit", async () => {
+  for (const [input, wrong] of [
+    ["Reverb works on the 890M.", "Reverb works on the 890 million."],
+    ["The 890M parameters fit on the 890M.", "The 890 million parameters fit on the 890 million."],
+    ["HAB 6/18 is underway.", "HAB June 18 is underway."],
+    ["Valid `2 → 8/8`.", "Valid 2 to 8 of 8."],
+    ["`0` Merlin `503`s.", "0 Merlin 503 seconds."],
+    ["0 non-70 note/brief `404`s.", "0 non-70 note/brief 404 seconds."],
+    ["Keep review/target/empty-plan.", "Keep review, target, empty plan."],
+    ["Read the durable attempt/outcome.", "Read the durable attempt and outcome."],
+  ]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: wrong }) });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), "fallback " + input);
+  }
+});
+
 test("release jobs and queued patches keep numeric commit prefixes in real reports", async () => {
   for (const [input, hash, prefix] of [
     ["Queued `telepath-capabilities`’s **`bd-443869`** (`474915940`, `\"What’ll happen if I click it?\"` / `\"What's it going to do?\"` retain prior button: `1/18 → 18/18` correct, `18 → 0` screenshots, 2.6× faster `1,914 → 742 ms`) for `telepath-batch-143`.", "474915940", "four seven four nine"],

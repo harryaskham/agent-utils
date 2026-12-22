@@ -386,7 +386,9 @@ means one step; a normal ordinal stays unchanged.
 Keep recursive directory globs such as `harbour/**` intact. Distinguish
 shard labels from paths and dates, including HAB tail runs and lists of
 approved shards. A transient 503 is a response, not 503 seconds. Vote
-and night counts keep their denominators in comparison tables. The rules
+and night counts keep their denominators in comparison tables. Evaluation
+reports distinguish scores from stop counts and step totals. A Radeon
+890M keeps its model letter; 890M tokens is a quantity. The rules
 repeat the build prefix when a Merlin report shortens the second endpoint.
 Preserve route placeholders such as `/visits/{visit_id}/brief` and
 slash-separated pipeline lists literally. A GET brief or hosted Web status

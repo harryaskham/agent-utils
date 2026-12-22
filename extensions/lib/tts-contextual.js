@@ -198,7 +198,7 @@ function commitCue(text, offset) {
 // explicitly named cases and task lists, not a whole evaluation report.
 function literalReferences(text) {
   const refs = [];
-  const lookupText = text.replace(/`([^`\n]+)`|(?<![\w./])\d{3,}(?:\/\d{3,}){2,}(?= runs\b)/g, (span, name, at) => {
+  const lookupText = text.replace(/`([^`\n]+)`|(?<![\w./])\d{3,}(?:\/\d{3,}){2,}(?= runs\b)|\b(?:attempt\/outcome|note\/brief|chat\/eval|review\/target\/(?:empty-plan|WSC))\b/g, (span, name, at) => {
     if (!name) {
       refs.push(span);
       return "literal";
@@ -209,7 +209,8 @@ function literalReferences(text) {
     const pipelineJob = /^\d{3,5}\/\d{7,}$/.test(name)
       && (/`b\d+` \($/.test(text.slice(0, at)) || /^ \(`b\d+`\)/.test(text.slice(at + span.length)));
     const timedPath = /^\/?(?:[\w.-]+\/)+(?:PT\d+M|\d+m)(?:\/[\w./-]+)?$/.test(name);
-    if (route || pipelineJob || timedPath || /^[\w.]+\._\w+\/[\w./-]+$/.test(name) || /^[\w.-]+-\d+\/\d+$/.test(name) || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
+    const stopList = /^review(?:=\d+\/target=\d+\/empty=\d+|\/target\/(?:empty-plan|WSC))$/.test(name);
+    if (route || pipelineJob || timedPath || stopList || /^[\w.]+\._\w+\/[\w./-]+$/.test(name) || /^[\w.-]+-\d+\/\d+$/.test(name) || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
       refs.push(route?.[1] ?? name);
       return "literal";
     }
@@ -276,24 +277,48 @@ function evaluationLabels(text) {
       const right = source.slice(at + span.length);
       const prev = left.match(/(?:approved running (?:`\d+\/\d+`, ){0,12}`\d+\/(\d+)`(?:, | \(and )|(?:pause after|cleared|Shards) `\d+\/(\d+)`(?: or | and | \([^()\n]{1,120}\) for ))$/);
       if ((prev && (prev[1] || prev[2]) === total)
-        || /\b(?:cleared|pause after|prune (?:allowlisted archives after|after|before|prior to)|free (?:check|measurement) after|approved running|unstarted) $/i.test(left)
+        || /\b(?:cleared|pause after|prune (?:allowlisted archives after|after|before|prior to)|free (?:check|measurement|reading) after|approved running|unstarted) $/i.test(left)
         || /^(?: watcher active\b|: (?:\*\*)?\d+\/\d+ graded\b)/.test(right)) return shard(span, part, total);
       return span;
     });
   }
-  if (/\| *(?:Preferred new model|Exact nights) *\|/i.test(text)) {
+  if (/\| *(?:Preferred new model|Exact nights|All sources|Passes|Acted \/ Steps|Review \/ Target \/ Empty \/ WSC stops) *\|/i.test(text)) {
     let columns;
     text = text.split("\n").map(line => {
       if (!line.trimStart().startsWith("|")) { columns = undefined; return line; }
       const cells = line.split("|");
-      if (!columns) columns = cells.map(cell => /^(?:Preferred new model|Exact nights)$/i.test(cell.trim()));
-      return cells.map((cell, i) => columns[i] ? cell.replace(/(?<=^ *(?:\*\*)?)(\d+)\/(\d+)(?=(?:\*\*)? *$)/, tally) : cell).join("|");
+      if (!columns) columns = cells.map(cell => cell.trim().toLowerCase().replace(/^\[omit busiest source\]\(.*\)$/, "omit busiest source"));
+      return cells.map((cell, i) => {
+        switch (columns[i]) {
+          case "passes":
+            return cell.replace(/(?<=^ *(?:\*\*)?`?)(\d+)\/(\d+)(?=`?(?:\*\*)? *(?:\(|$))/, tally);
+          case "acted / steps":
+            return cell.replace(/^ *`(\d+)\/(\d+)` \/ `(\d+)` *$/, (span, a, n, steps) =>
+              +n && +a <= +n ? " " + a + " of " + n + " acted, " + steps + (steps === "1" ? " step " : " steps ") : span);
+          case "review / target / empty / wsc stops":
+            return cell.replace(/^ *(?:\*\*)?`(\d+) \/ (\d+) \/ (\d+)`(?:\*\*)? \/ `(\d+)` *$/, (_, r, t, empty, w) =>
+              " " + r + " review, " + t + " target, " + empty + " empty, " + w + (w === "1" ? " WSC stop " : " WSC stops "));
+          case "preferred new model": case "exact nights": case "all sources": case "omit busiest source":
+            return cell.replace(/(?<=^ *(?:\*\*)?)(\d+)\/(\d+)(?=(?:\*\*)? *$)/, tally);
+          default: return cell;
+        }
+      }).join("|");
     }).join("\n");
   }
   return text
     .replace(/\bpre-`([1-9]\d*)\/([1-9]\d{0,5})` read-only `C:` check\b/g,
       (span, part, total) => +part <= +total ? "read-only `C:` check before shard " + part + " of " + total : span)
-    .replace(/`(\d+)\/(\d+)`(?= PatientIQ HTTP | passes; running CUA-exercised )/g, tally)
+    .replace(/`(\d+)\/(\d+)`(?= PatientIQ HTTP | passes; running CUA-exercised | passes (?:on the exact same |with `review=))/g, tally)
+    .replace(/(?<=→ \*\*)`(\d+)\/(\d+)`(?= on `(?=[a-f\d]*[a-f])[a-f\d]{7,40}`\*\*)/g, tally)
+    .replace(/\b(valid) `(\d+) → (\d+)\/(\d+)`/gi, (span, label, a, b, n) =>
+      +n && +a <= +n && +b <= +n ? label + " " + a + " of " + n + " to " + b + " of " + n : span)
+    .replace(/`(\d+)`\/`(\d+)` goal `Plan` rows = `(\d+)`\/`(\d+)` `chat` spans\b/g, "$1 and $2 goal Plan rows = $3 and $4 chat spans")
+    .replace(/\bbuilds \(load `(\d+(?:\.\d+)?)\/([1-9]\d*)`\)/g, "builds (load $1 on $2 CPUs)")
+    .replace(/\bTasks `(\d+)\.\.(\d+)`/g, "Tasks $1 through $2")
+    .replace(/(?<!\bshard )`([1-9]\d*)\/([1-9]\d{0,5})`(?= guest (?:cleanup|recovery)\b| durable attempt\/outcome\b|, will run the read-only `C:` free check\b)/gi, shard)
+    .replace(/(?<=\b(?:durable guest record for|classify) )`(\d+)\/(\d+)`(?=:| Task )/gi, shard)
+    .replace(/\bmid-`([1-9]\d*)\/([1-9]\d{0,5})`(?= \(`\d{6}z`;)/g,
+      (span, a, n) => +a <= +n ? "during " + shard(span, a, n) : span)
     .replace(/`(\d+\.\d+)\/(\d+\.\d+)`(?= points\b| \(`?\d+(?:\.\d+)?%`? weighted\b)/gi, tally)
     .replace(/`(\d+)\/(\d+)`(?= interactive on `\d{8}\.| baseline\b| \/ `\d+` steps\b)/gi, tally)
     .replace(/(?<=\bfaster on )`(\d+)\/(\d+)`/gi, tally)
@@ -305,8 +330,8 @@ function evaluationLabels(text) {
     .replace(/(?<!\bshard )`(\d+)\/(\d+)`(?= \(`hab-[\w-]+`| also shows `no_executor`| \+ `\d+\/\d+-tail)/gi, shard)
     .replace(/(?<=\bHAB )([1-9]\d*)\/([1-9]\d{0,5})-tail\b/g,
       (span, a, n) => +a <= +n ? shard(span, a, n) + " tail" : span)
-    .replace(/(?<=\bHAB )`?(\d+)\/(\d+)`?(?=:| retry\b| independently verified\b| running\b| interrupted\b| cleared for\b)/g, shard)
-    .replace(/(?<=\bHAB shard \d+ of \d+ (?:independently verified\. (?:Teardown )?CLEAR sent for|cleared for) )`?(\d+)\/(\d+)`?(?![\w/-])/g, shard)
+    .replace(/(?<=\bHAB )`?(\d+)\/(\d+)`?(?=:| retry\b| independently verified\b| running\b| is underway\b| (?:was )?interrupted\b| cleared for\b| → mid-series prune\b| \(`\d{6}z`\) guest cleanup\b)/g, shard)
+    .replace(/(?<=\bHAB shard \d+ of \d+ (?:tail )?(?:independently verified\. (?:Teardown )?CLEAR sent for|cleared for) )`?(\d+)\/(\d+)`?(?![\w/-])/g, shard)
     .replace(/^(\| *(?:Passed|Tasks with actions) *\| *)(\d+)\/(\d+)( *\| *)(\d+)\/(\d+)(?= *\|)/gmi,
       (span, label, a, n, sep, b, m) => n === m && +n && +a <= +n && +b <= +n ? label + a + " of " + n + sep + b + " of " + n : span)
     .replace(/`(\d+)\/(\d+)` of the (`\d\d:\d\d–\d\d:\d\dZ`)( \d{1,2} [A-Z][a-z]{2})? failed visits\b/g,
@@ -319,14 +344,27 @@ function evaluationLabels(text) {
 // handle following its label is opaque, not another "choice" or a quantity.
 // Only collapse a complete standalone handle, never a path component.
 function speechLabels(text) {
-  text = evaluationLabels(text)
+  text = evaluationLabels(text);
+  if (text.includes("HAB shard ")) {
+    text = text.replace(/(?<=\brecheck disk capacity after )([1-9]\d*)\/([1-9]\d{0,5})\b(?!\/)/g,
+      (span, a, n) => +a <= +n ? "shard " + a + " of " + n : span);
+  }
+  text = text.replace(/(?<=\b(?:Radeon|on the|only the|use the|leaving the|and the) )890M(?=[.,;)](?:\s|$)|$| and (?:port|separate CPU|loaded)\b| in the test environment\b| is free\b)/gi, "890 M")
+    .replace(/(?<=voices and )890M(?= settings\b)|(?<=The )890M(?= is free for the trial\b)/g, "890 M")
+    .replace(/\bfull `(\d+)–(\d+)` stack ready/gi, s => s.replace("–", " to "))
+    .replace(/\bprune allowlist \(`([01]\d|2[0-3])([0-5]\d)([0-5]\d)z\.\.([01]\d|2[0-3])([0-5]\d)([0-5]\d)z`/g, "prune allowlist ($1:$2:$3 UTC to $4:$5:$6 UTC")
+    .replace(/(\d\d:\d\d:\d\d)–(\d{1,2} [A-Z][a-z]{2} \d\d:\d\d:\d\d)/g, "$1 to $2")
+    .replace(/±(\d+)\/(\d+)\/(\d+)-minute comparisons\b/g, "plus or minus $1, $2 and $3 minute comparisons")
+    .replace(/\b(\d+)h\/(\d+)h\/(\d+)-day windows\b/g, "$1-hour, $2-hour and $3-day windows")
+    .replace(/\b(for total duration, it was) (\d+)–(\d+)\b/g, "$1 $2 to $3")
+    .replace(/\blistening reports for (\d+)p(\d+) and (\d+)v(\d+)–(\d+)\b/g, "listening reports for track $1 pilot $2 and track $3 versions $4 to $5")
     .replace(/\b(Word error rate) ↓(?= *\|)/g, "$1 (lower is better)")
     .replace(/\b(Voice similarity) ↑(?= *\|)/g, "$1 (higher is better)")
     .replace(/\bCPU affinity to (\d+)–(\d+)\b/g, "CPU affinity to cores $1 through $2")
-    .replace(/\b(Compat checks|listening comparison|singing split) (\d+)–(\d+)\b/g, "$1 $2 to $3")
-    .replace(/\b(\d+)–(\d+) (tok\/s|tokens per second|uninterrupted hours)\b/g, "$1 to $2 $3")
+    .replace(/\b(Compat checks|listening comparison|singing split|CPUs) (\d+)–(\d+)\b/g, "$1 $2 to $3")
+    .replace(/\b(\d+)–(\d+) (tok\/s|tokens per second|uninterrupted hours|distinct pitches)\b/g, "$1 to $2 $3")
     .replace(/\bfeedback on (\d+)v(\d+)–(\d+)\b/g, "feedback on track $1 versions $2 to $3")
-    .replace(/(?<=\btrack \d+(?:['’]s)? |\blistening claims for )v(\d+)–(\d+)\b(?!\/)/gi, "versions $1 to $2")
+    .replace(/(?<=\btracks? \d+(?:['’]s)? |\blistening claims for )v(\d+)–(\d+)\b(?!\/)/gi, "versions $1 to $2")
     .replace(/\bv(\d+)–(\d+)(?= working duplicates\b)/g, "versions $1 to $2")
     .replace(/\b(\d+):([0-5]\d)⅓ breakdown\b/g, "$1 minutes $2 and a third seconds breakdown");
   if (text.includes("EV2 rollout")) {
@@ -400,7 +438,8 @@ function speechLabels(text) {
     .replace(/\b(API) ([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1 $2 responses")
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )([45]\d\d)s\b(?= (?:to finish|per loop|elapsed\b))/gi, "$1$2 seconds")
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )`?([45]\d\d)`?s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1$2 responses")
-    .replace(/(\b(?:morning brief(?: `?VerifyPatient`?)?|individual (?:section\/resource|chart-section)|interactive|not[_ ]found`?) )`?404`?s\b(?! (?:to finish|elapsed|per )|\/)/gi,
+    .replace(/(\b\d+`? Merlin )`503`s\b(?! (?:to finish|elapsed|per )|\/)/g, (_, lead) => lead + "503 responses")
+    .replace(/(\b(?:non-70 note\/brief|morning brief(?: `?VerifyPatient`?)?|individual (?:section\/resource|chart-section)|interactive|not[_ ]found`?) )`?404`?s\b(?! (?:to finish|elapsed|per )|\/)/gi,
       (_, label) => label + "404 responses")
     .replace(/(\b(?:POST|GET|PUT|DELETE|PATCH|HEAD|OPTIONS) \/[^\s`]+`? |evaluation-spec )`?([45]\d\d)`?s\b(?= (?:after `?\d\d:|stopped\b|\+ ))/gi, "$1$2 responses")
     .replace(/(?<![\w/])([45]\d\d)\/([45]\d\d) (bursts?|errors?|responses?)\b/gi, "$1 and $2 $3")
@@ -517,7 +556,7 @@ function speechLabels(text) {
       (span, part, n, label) => +n && +part <= +n ? part + " of " + n + " " + label : span)
     .replace(/\b(attack losses fell from )(?:\*\*)?(\d+) → (\d+) → (\d+)(?:\*\*)?(?= between pilots\b)/gi,
       "$1$2 to $3, then to $4")
-    .replace(/\b((?:the|all) (?:six|eight|\d+) (?:comparison )?clips (?:across|spanning) )(\d\d(?:→\d\d){2,})\b/gi, (_, lead, tracks) =>
+    .replace(/\b((?:the|all) (?:six|eight|\d+) (?:comparison )?clips (?:across|spanning) |zero sample jumps, including )(\d\d(?:→\d\d){2,})\b/gi, (_, lead, tracks) =>
       lead + tracks.replaceAll("→", ", then "));
   // Separate source lines before the number check strips thousands commas.
   // A source location has a file extension and colon; bare 106,124 stays a count.
@@ -655,6 +694,10 @@ function preservesValues(original, said, commits) {
     const duration = new RegExp("\\b" + code + "(?:s| seconds?)\\b", "i");
     if (!duration.test(said)) return false;
   }
+  // A GPU model letter is not a scale factor. A prompt can also have
+  // a parameter count, so require each labelled device to survive.
+  const gpuCount = original.match(/\b890 M\b/g)?.length ?? 0;
+  if (gpuCount && (said.match(/\b890 ?M\b/gi)?.length ?? 0) < gpuCount) return false;
   // A report can include both a status and a genuine wait of the same
   // length. Do not allow an extra duration for a labelled response.
   for (const [, code] of original.matchAll(/\b([45]\d\d) responses\b/g)) {
