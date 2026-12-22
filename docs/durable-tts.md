@@ -157,11 +157,12 @@ Narration works as in interactive Pi when the host offers the profile's models
 - **Before a batch:** the line is the agent's own reasoning summary or preamble when it wrote
   one. Otherwise a side completion with the narration model (`model=provider/id`,
   `PI_NARRATE_MODEL`, default `github-copilot/gpt-6.1-terra`) describes the batch from the tool
-  names and arguments.
+  names and arguments. A script owns its nested calls: six reads inside a single script do not
+  add six separate “Running read” lines.
 - **After a batch:** a side completion summarizes the outcome from the results.
 - **Supersession:** a newer batch, or the final answer, supersedes narration still running.
 - **Off the transcript:** side completions are never part of the conversation.
-- **Fallback:** without models, or when a completion fails, the line is the tool names
+- **Fallback:** without models, or when a completion fails or trails off, the line is the tool names
   ("Running bash and read.", then "Finished …" or "… failed."); `/narrate status` shows the
   last error.
 

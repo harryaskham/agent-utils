@@ -641,7 +641,7 @@ export function createDurableAgentAudio({
     try {
       const request = buildNarrationRequest({ phase, calls, results });
       const response = await runTextTurn(ctx, { model, ...request, signal: controller.signal, abortedMessage: "narration superseded" });
-      return controller.signal.aborted ? "" : normalizeNarrationText(response?.text, phase);
+      return controller.signal.aborted ? "" : normalizeNarrationText(response?.text, phase, response?.stopReason);
     } catch (error) {
       if (!controller.signal.aborted) report(session, "narrate inference", error);
       return "";
@@ -742,6 +742,9 @@ export function createDurableAgentAudio({
       speakChoice(session, intro);
       return;
     }
+    // A script can emit many nested starts at once. Its batch already
+    // owns narration; children aren't missing top-level assistant turns.
+    if (event.parentToolCallId) return;
     // A tool whose assistant message was coalesced away still gets a before line.
     if (!session.narrate.enabled || !phaseEnabled(session.narrate.phases, "before") || !id) return;
     if (session.batches.has(id) || session.ledger.has(`start:${id}`)) return;

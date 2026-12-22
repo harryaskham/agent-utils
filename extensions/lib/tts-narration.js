@@ -162,15 +162,23 @@ export function buildNarrationRequest({ phase, calls = [], results = [] } = {}) 
   };
 }
 
-export function normalizeNarrationText(text, _phase) {
+export function normalizeNarrationText(text, _phase, stopReason) {
+  if (stopReason === "error" || stopReason === "aborted") return "";
   let body = String(text ?? "").replace(/\s+/g, " ").trim().replace(/^[-#\s]+/, "").replace(/^['"]|['"]$/g, "");
   if (!body) return "";
   // Reasoning summaries commonly begin with a bold Markdown heading. Drop that
   // heading when prose follows; otherwise retain its readable text.
   body = body.replace(/^\*\*[^*]+\*\*\s+(?=\S)/, "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
   const sentence = body.match(/^.*?[.!?](?=\s|$)/)?.[0];
-  body = (sentence || body).slice(0, 320).trim();
-  if (!body) return "";
+  // Don't turn a token-limit fragment into an assertion by appending a
+  // period. A complete first sentence before a cutoff is still useful.
+  if (!sentence && stopReason === "length") return "";
+  body = (sentence || body).trim();
+  if (!body || body.length > 320 || /[,;:…]$|\.{2,}$/.test(body)) return "";
+  // Some providers return "stop" even after an unfinished list. Match
+  // dangling words, not filenames, quoted literals or grades like "A".
+  if (/\s(?:a|an|the|and|or|with|then|into|of|from|to|for|by)\.?$/.test(body)
+    || /, (?:then check|render)\.?$/.test(body)) return "";
   if (!/[.!?]$/.test(body)) body += ".";
   return body;
 }

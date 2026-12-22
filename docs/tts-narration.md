@@ -386,7 +386,10 @@ means one step; a normal ordinal stays unchanged.
 Keep recursive directory globs such as `harbour/**` intact. Distinguish
 shard labels from paths and dates, including HAB tail runs and lists of
 approved shards. Preserve both endpoints of each range. Calc task IDs stay
-whole even when a later commit has the same short spelling. A transient 503 is a response, not 503 seconds. Vote
+whole even when a later commit has the same short spelling. Step counts,
+target confidence scores and pending task lists also identify evaluation
+IDs. A merged PR and its work item can identify a numeric revision. Film
+cues use elapsed minutes and seconds rather than clock times. A transient 503 is a response, not 503 seconds. Vote
 and night counts keep their denominators in comparison tables. Evaluation
 reports distinguish scores from stop counts and step totals. A Radeon
 890M keeps its model letter; 890M tokens is a quantity. The rules
@@ -729,6 +732,9 @@ Before tools run, narration uses this preference order:
 2. The main model's plain-text tool preamble.
 3. A non-blocking request to the configured narration model using the isolated
    sanitized tool-batch payload.
+
+A cut-off response can contribute a complete first sentence, but an incomplete
+fragment (“I’ll extract and resize a”) is discarded, not given a full stop.
 
 This lets GPT-5.6 Responses reasoning summaries benefit from the main agent's
 full context and avoids a redundant before-model call. `/narrate
