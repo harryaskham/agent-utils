@@ -24,6 +24,16 @@ let selected=new Set(),anchor=null,filter='',more={sink:false,source:false},excl
 let hover=null,drag=null,frame=0,agentPoints=new Map(),noteTimer=0,undo=null,held=null;
 /** The speech panel while it is open: what is to change (a key absent: kept), and Apply pressed once. */
 let speech=null;
+/**
+ * What was last drawn, so a board that changes one agent's dot redraws that row alone, and
+ * one that changes nothing shown draws nothing (Harry's e-ink Palma, where each change of
+ * the page costs a panel update: harbour-palma, 13 Dec 2026). Each row and port column is
+ * kept by its signature, the wires by their paths.
+ */
+let shownBoard='',rowCache=new Map(),rowOrder='',columnSigs={},wiresSig='';
+// Times that move on every read and that nothing here shows.
+const quiet=(key,value)=>key==='observed_at'||key==='observed_ms'||key==='active_at_ms'?undefined:value;
+const signature=value=>JSON.stringify(value,quiet);
 
 // ---- data ----------------------------------------------------------------
 const live=()=>data?data.agents.filter(a=>!a.gone):[];
@@ -35,6 +45,10 @@ function apply(next){
   if(drag){pendingData=next;return}
   data=next;pendingData=null;
   for(const key of [...selected])if(!byKey(key)||byKey(key).gone)selected.delete(key);
+  // A board that says nothing new (only its read times moved) draws nothing.
+  const said=signature(next);
+  if(said===shownBoard)return;
+  shownBoard=said;
   render();
 }
 function open(){
@@ -142,7 +156,7 @@ const voiceVerb=(keys,verb)=>{
 // ---- rendering -----------------------------------------------------------
 function status(){
   const s=$('sb-status');
-  if(!data){s.textContent=source?.readyState===1?'Reading the fleet…':'Connecting…';s.className='';return}
+  if(!data){ag.put(s,source?.readyState===1?'Reading the fleet…':'Connecting…');if(s.className)s.className='';return}
   const bits=[`${live().length} agents`,`${data.routed} routed`,data.calls?`${data.calls} on a call`:null];
   const down=data.servers.filter(x=>x.state!=='ok');
   for(const x of down)bits.push(`${x.server} ${x.state==='unread'?'not read':'unreachable'}`);
@@ -150,9 +164,10 @@ function status(){
   if(off)bits.push(`${off} offline`);
   for(const n of bad)bits.push(`${n.host}: ${n.error}`);
   if(source&&source.readyState!==1)bits.push('reconnecting…');
-  s.textContent=bits.filter(Boolean).join(' · ');
-  s.className=down.length||bad.length?'bad':'';
-  s.title=data.nodes.filter(n=>n.state!=='none').map(n=>`${n.host}: ${n.state}${n.error?' · '+n.error:''} · ${n.sessions} live`).join('\n');
+  // Written only where it differs: each board calls this.
+  ag.put(s,bits.filter(Boolean).join(' · '));
+  const cls=down.length||bad.length?'bad':'';if(s.className!==cls)s.className=cls;
+  const title=data.nodes.filter(n=>n.state!=='none').map(n=>`${n.host}: ${n.state}${n.error?' · '+n.error:''} · ${n.sessions} live`).join('\n');if(s.title!==title)s.title=title;
 }
 function portRow(port,kind){
   const row=el('div','sbp'+(port.pinned?'':' unused'));
@@ -169,6 +184,9 @@ function portRow(port,kind){
   return row;
 }
 function column(root,title,ports,kind,offLabel){
+  const sig=signature([ports,more[kind],data.servers.length===1?data.servers[0].server:'']);
+  if(columnSigs[kind]===sig&&root.childElementCount)return;
+  columnSigs[kind]=sig;
   const pinned=ports.filter(p=>p.pinned),rest=ports.filter(p=>!p.pinned);
   const head=el('h5','',title);head.append(el('span','',data.servers.length===1?data.servers[0].server:''));
   const off=el('div','sbp off',offLabel);off.dataset.off=kind;
@@ -251,9 +269,7 @@ function render(){
   column(sinksEl,'Sinks',data.sinks,'sink','Off');
   column(sourcesEl,'Microphones',data.sources,'source','Hang up');
   const shown=shownAgents();
-  const head=el('h5','','Agents');head.append(el('span','',shown.length===data.agents.length?String(shown.length):`${shown.length} of ${data.agents.length}`));
-  agentsEl.replaceChildren(head,...shown.map(agentRow));
-  if(!shown.length)agentsEl.append(el('div','empty',data.agents.length?'No agent matches':'No live agents'));
+  agentRows(shown);
   // The microphone a mic button plugs in: aliases first.
   const mic=$('sb-mic'),was=mic.value;
   if(document.activeElement!==mic){
@@ -261,13 +277,42 @@ function render(){
     if([...mic.options].some(o=>o.value===was))mic.value=was;
   }
   const assumed=live().filter(a=>a.tts.basis==='assumed'||a.narrate.basis==='assumed').length;
-  $('sb-probe').textContent=assumed?`Probe ${assumed}`:'Probe';$('sb-probe').disabled=!assumed;
+  ag.put($('sb-probe'),assumed?`Probe ${assumed}`:'Probe');if($('sb-probe').disabled!==!assumed)$('sb-probe').disabled=!assumed;
   selection();status();measure();draw();
+}
+/**
+ * The agents' rows: a row whose agent says the same as when it was drawn stays as it is,
+ * a changed one is replaced where it stands, and only a change of membership or order
+ * lays the list out again.
+ */
+function agentRows(shown){
+  const count=shown.length===data.agents.length?String(shown.length):`${shown.length} of ${data.agents.length}`;
+  const order=shown.map(a=>a.key).join('\n')+'\n'+(shown.length?'':data.agents.length?'none match':'none');
+  const next=new Map();
+  const rows=shown.map(agent=>{
+    const sig=signature(agent),had=rowCache.get(agent.key);
+    const row=had&&had.sig===sig?had.row:agentRow(agent);
+    next.set(agent.key,{sig,row});
+    return row;
+  });
+  let head=agentsEl.querySelector(':scope > h5');
+  if(order===rowOrder&&head){
+    ag.put(head.querySelector('span'),count);
+    for(const agent of shown){
+      const was=rowCache.get(agent.key)?.row,now=next.get(agent.key).row;
+      if(was&&was!==now&&was.parentNode===agentsEl)was.replaceWith(now);
+    }
+  }else{
+    head=el('h5','','Agents');head.append(el('span','',count));
+    agentsEl.replaceChildren(head,...rows);
+    if(!shown.length)agentsEl.append(el('div','empty',data.agents.length?'No agent matches':'No live agents'));
+  }
+  rowCache=next;rowOrder=order;
 }
 function selection(){
   const n=selected.size,bar=$('sb-selection');
   bar.classList.toggle('idle',!n);
-  for(const row of agentsEl.querySelectorAll('.sba'))row.setAttribute('aria-selected',String(selected.has(row.dataset.key)));
+  for(const row of agentsEl.querySelectorAll('.sba')){const is=String(selected.has(row.dataset.key));if(row.getAttribute('aria-selected')!==is)row.setAttribute('aria-selected',is)}
   if(speech){if(n&&data)speechUpdate();else speechClose()}
   if(!n||!data)return;
   $('sb-count').textContent=`${n} selected`;
@@ -470,7 +515,9 @@ function draw(){
     }
   }
   wires.classList.toggle('focus',focus);
-  wires.replaceChildren(...paths);
+  // The same wires as last time: leave them be.
+  const sig=paths.map(p=>p.getAttribute('class')+' '+p.getAttribute('d')).join('\n');
+  if(sig!==wiresSig||wires.childElementCount!==paths.length){wiresSig=sig;wires.replaceChildren(...paths)}
   for(const row of grid.querySelectorAll('.sbp[data-port]'))row.classList.toggle('hot',hover?.port===row.dataset.port);
 }
 const redraw=()=>{if(!frame)frame=requestAnimationFrame(draw)};
@@ -563,7 +610,9 @@ function end(e){
   }
   finish();
 }
-function finish(){if(pendingData&&!busy)apply(pendingData);else{selection();redraw()}}
+// After a gesture: the board held back meanwhile, and the selection and wires as they are now
+// (a board that says nothing new draws nothing, so the gesture's own cable goes here).
+function finish(){if(pendingData&&!busy)apply(pendingData);selection();redraw()}
 function click(d,e){
   if(d.kind==='bg'){if(selected.size){selected.clear();anchor=null}return}
   if(d.kind==='port'){
