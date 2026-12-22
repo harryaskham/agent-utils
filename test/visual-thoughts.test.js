@@ -1,7 +1,7 @@
 // Visual thoughts: images of the agent's work crossfading behind the screen.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
@@ -1150,6 +1150,56 @@ test("engine slot mode: what shows stays until the slot has an image to replace 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("frame files: held open until the terminal deleted them, then emptied before the close (no disk writes)", async () => {
+  const { FILE_GRACE_MS, FILE_RELEASE_MS } = await import("../extensions/lib/visual-thoughts/render-core.js");
+  const dir = mkdtempSync(join(tmpdir(), "vt-held-"));
+  const fds = [];
+  try {
+    let clock = 0;
+    let tick = null;
+    const timers = { setInterval: (run) => { tick = run; return 1; }, clearInterval: () => { tick = null; } };
+    const core = createRenderCore({ dir, transport: "file", pid: 14, now: () => clock, timers });
+    core.handle({ type: "configure", area: { width: 40, height: 20 }, txPixels: 5_000, fit: "cover", feather: 0, opacity: 0.5 });
+    const { payload } = core.handle({ type: "add", id: "a", png: solidPng(8, 8, [1, 2, 3]) });
+    // The terminal opens it, deletes it, and goes on reading for a moment.
+    fds.push(openSync(payload.path, "r"));
+    const { size } = fstatSync(fds[0]);
+    assert.equal(size, payload.width * payload.height * 4);
+    tick();
+    assert.equal(core.files().consumed, 0, "still there: waiting for the terminal");
+    rmSync(payload.path);
+    clock += FILE_RELEASE_MS;
+    tick();
+    assert.equal(core.files().consumed, 1);
+    assert.equal(fstatSync(fds[0]).size, size, "the terminal may still be reading");
+    clock += FILE_RELEASE_MS;
+    tick();
+    assert.equal(fstatSync(fds[0]).size, 0, "emptied, so closing writes nothing");
+    assert.equal(tick, null, "nothing held: the sweeper stops");
+    // One the terminal never takes is deleted after its grace, and emptied the same way.
+    const kept = core.handle({ type: "hold", id: "a" }).payload;
+    fds.push(openSync(kept.path, "r"));
+    clock += FILE_GRACE_MS;
+    tick();
+    assert.equal(existsSync(kept.path), false);
+    assert.equal(fstatSync(fds[1]).size, size);
+    clock += FILE_RELEASE_MS;
+    tick();
+    assert.equal(fstatSync(fds[1]).size, 0);
+    assert.equal(tick, null);
+  } finally {
+    for (const fd of fds) closeSync(fd);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("pi-client pane: the transport setting is honoured; auto leaves it to the client", async () => {
+  const { hostSurface } = await import("../extensions/lib/visual-thoughts-extension.js");
+  const backdrop = { transport: () => "file", clear() {} };
+  const wanted = (transport) => hostSurface(backdrop, { config: { transport }, env: {} }).transport();
+  assert.deepEqual([wanted("auto"), wanted("stream"), wanted("file")], ["file", "stream", "file"]);
 });
 
 test("frame files: never left to the terminal alone; one that keeps them gets inline frames", async () => {

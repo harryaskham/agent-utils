@@ -8,7 +8,7 @@
 // was written is deleted here, and at most `MAX_OUTSTANDING_FILES` wait at once. A terminal that
 // does not delete them (one that reads `t=t` and keeps the file, as a multiplexer passing images
 // on may, or one that never reads them) makes the renderer switch to inline frames for good.
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, ftruncateSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 
@@ -19,6 +19,11 @@ import { decodeImage, encodeBackdropPng, prepareBackdrop } from "./raster.js";
 export const FILE_GRACE_MS = 5_000;
 /** Frame files waiting at once, at most (each up to a few MB): the oldest goes first. */
 export const MAX_OUTSTANDING_FILES = 48;
+/**
+ * A deleted frame file is kept open this long before it is emptied and closed: the terminal may
+ * still have it mapped (kitty deletes it before it is done with the bytes).
+ */
+export const FILE_RELEASE_MS = 500;
 /** Files found undeleted after their grace (and none deleted by the terminal) before frames go inline. */
 const UNCONSUMED_LIMIT = 3;
 
@@ -56,28 +61,56 @@ export function createRenderCore({ dir, transport = "file", pid = process.pid, n
   const contexts = new Map();
   let fileSeq = 0;
   let medium = transport;
-  /** Frame files written and not yet seen gone: { path, at }, oldest first. */
-  const outstanding = [];
+  /**
+   * Frame files still held open, oldest first: { path, fd, at, goneAt }. macOS writes a file's
+   * bytes to the disk when it is closed, deleted or not, so a frame closed at once costs its full
+   * size in disk writes (1.6 MB a frame, tens of GB an hour). Held open until the terminal has
+   * deleted it and emptied before the close, it never leaves memory.
+   */
+  const held = [];
   const files = { written: 0, consumed: 0, unconsumed: 0, fellBack: false };
   let sweeper = null;
+  const waiting = () => held.reduce((count, file) => count + (file.goneAt === null ? 1 : 0), 0);
 
-  /** Files past their grace (or beyond the cap) are checked: gone (the terminal took them) or deleted here. */
+  function remove(file, at) {
+    files.unconsumed += 1;
+    file.goneAt = at;
+    try { rmSync(file.path, { force: true }); } catch {}
+  }
+
+  /** Files the terminal took are noted; those past their grace (or beyond the cap) are deleted here; deleted ones are let go. */
   function sweep(all = false) {
     const at = now();
-    while (outstanding.length && (all || outstanding.length > MAX_OUTSTANDING_FILES || at - outstanding[0].at >= FILE_GRACE_MS)) {
-      const { path } = outstanding.shift();
-      if (existsSync(path)) {
-        files.unconsumed += 1;
-        try { rmSync(path, { force: true }); } catch {}
-      } else {
+    for (const file of held) {
+      if (file.goneAt !== null) continue;
+      let gone = true;
+      try { gone = fstatSync(file.fd).nlink === 0; } catch {}
+      if (gone) {
+        file.goneAt = at;
         files.consumed += 1;
       }
+    }
+    let excess = waiting() - MAX_OUTSTANDING_FILES;
+    for (const file of held) {
+      if (file.goneAt !== null) continue;
+      if (all || excess > 0 || at - file.at >= FILE_GRACE_MS) {
+        remove(file, at);
+        excess -= 1;
+      }
+    }
+    for (let i = 0; i < held.length;) {
+      const file = held[i];
+      const settled = file.goneAt !== null && at - file.goneAt >= FILE_RELEASE_MS;
+      if (!settled && !all) { i += 1; continue; }
+      held.splice(i, 1);
+      if (settled) try { ftruncateSync(file.fd, 0); } catch {}
+      try { closeSync(file.fd); } catch {}
     }
     if (!files.fellBack && medium === "file" && files.consumed === 0 && files.unconsumed >= UNCONSUMED_LIMIT) {
       medium = "stream";
       files.fellBack = true;
     }
-    if (!outstanding.length && sweeper) { timers.clearInterval(sweeper); sweeper = null; }
+    if (!held.length && sweeper) { timers.clearInterval(sweeper); sweeper = null; }
   }
 
   function context(name = "default") {
@@ -94,9 +127,10 @@ export function createRenderCore({ dir, transport = "file", pid = process.pid, n
       sweep();
       fileSeq += 1;
       const path = join(dir, `tty-graphics-protocol-vt-${pid}-${fileSeq}.rgba`);
-      writeFileSync(path, rgba, { mode: 0o600 });
+      const fd = openSync(path, "w", 0o600);
+      held.push({ path, fd, at: now(), goneAt: null });
+      writeFileSync(fd, rgba);
       files.written += 1;
-      outstanding.push({ path, at: now() });
       if (!sweeper) {
         sweeper = timers.setInterval(() => sweep(), 1_000);
         sweeper?.unref?.();
@@ -191,11 +225,11 @@ export function createRenderCore({ dir, transport = "file", pid = process.pid, n
 
   return {
     /** Frame files: written, taken by the terminal, deleted here; whether frames went inline. */
-    files: () => ({ ...files, outstanding: outstanding.length, medium }),
+    files: () => ({ ...files, outstanding: waiting(), medium }),
     /** Delete every frame file still waiting (closing). */
     dispose() { sweep(true); },
     handle(message) {
-      if (message?.type === "files") return { type: "files", ref: message.ref, ...files, outstanding: outstanding.length, medium };
+      if (message?.type === "files") return { type: "files", ref: message.ref, ...files, outstanding: waiting(), medium };
       const handler = handlers[message?.type];
       if (!handler) return { type: "error", ref: message?.ref, error: `unknown message ${message?.type}` };
       try {

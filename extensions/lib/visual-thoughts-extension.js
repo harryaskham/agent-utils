@@ -85,7 +85,7 @@ export function hostSurface(backdrop, { config, env = process.env, onResize, onL
   ].filter((stop) => typeof stop === "function");
   return {
     size: () => { region(); return backdrop.size() ?? null; },
-    transport: () => backdrop.transport(),
+    transport: () => (config.transport === "file" || config.transport === "stream" ? config.transport : backdrop.transport()),
     has: (key) => backdrop.has(key),
     upload: (key, payload) => backdrop.upload(key, payload),
     show: (key) => { region(); return backdrop.show(key, { layer: backdropLayer(config.layer, env) }); },
