@@ -581,6 +581,12 @@ function speechLabels(text) {
     .replace(/^[ \t]*\|.*\|[ \t]*$/gm, row => row.replace(/(?<=\|)[ \t]*(?:([–—])|(✅)\uFE0F?|(❌)\uFE0F?)[ \t]*(?=\|)/g,
       (_, dash, yes) => dash ? " no data " : yes ? " yes " : " no ").replace(/(?<=\|[ \t]*)✅\uFE0F? +(?=\S)/g, ""))
     .replace(/(\b(?:deploy(?:ment)?|build|run|pipeline),? \(?)`(\d{3,5})\/(\d{7,})`/gi, "$1$2 slash $3")
+    .replace(/(?<![/.-])\b(?:A–Z|a–z)\b(?![/-]|\.\w)/g, span => span.replace("–", " to "))
+    // "Falls from 789/344 to 203/137" is a value for each seed, not a score.
+    .replace(/(?<![\w/.-])(\d{1,6})\/(\d{1,6}) to (\d{1,6})\/(\d{1,6})(?![\w/-]|\.\d)/g, (span, a, b, c, d) =>
+      (+a > +b || +c > +d) && (/\b(?:both|each) seeds?\b/.test(text) || [a, b, c, d].some(n => n.length > 2)) ? a + " and " + b + " to " + c + " and " + d : span)
+    // Beside a full build number, the editor would expand ".8".
+    .replace(/(?<![\w.–-]|\bto )`\.(\d{1,3})`(?!\w)/g, (span, n) => /\b20\d{6}\.\d+\b/.test(text) ? "point " + n : span)
     // Four characters identify an Outbox draft, as they do a commit.
     .replace(/(\bdrafts? (?:\*\*)?)?(?:`ob_([a-z\d]{8})`|(?<![\w`/.=-])ob_([a-z\d]{8})(?![\w`/-]|\.\w))(?: r(\d{1,3})\b)?/gi, (span, noun, code, bare, revision) =>
       /\d/.test(code ?? bare) || /outbox/i.test(text) ? (noun ?? "draft ") + numericPrefix(code ?? bare) + (revision ? " revision " + revision : "") : span);
@@ -596,7 +602,7 @@ function speechLabels(text) {
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )`?([45]\d\d)`?s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1$2 responses")
     // "Some 404s", "no 403s or 429s" and "the brief 404s" count responses.
     // A bare "404s" after a verb or a colon can still be a duration.
-    .replace(/\b(?:some|any|no|these|those|the|more|fewer|further|remaining|repeated|occasional|briefs?|notes?|quick-notes?|visits?|merlin|gateway|proxy) (?:new )?(?:`?[45]\d\d`?s(?:, |,? (?:and|or) ))*`?[45]\d\d`?s\b(?!\/| (?:to|per|elapsed|duration|budget|limit|timeout|window|cap|wait|delay|pause|gap|run|mark)\b)/gi,
+    .replace(/\b(?:some|any|no|one|two|three|four|five|six|seven|eight|nine|ten|several|few|these|those|the|more|fewer|further|remaining|repeated|occasional|briefs?|notes?|quick-notes?|visits?|merlin|gateway|proxy) (?:new )?(?:`?[45]\d\d`?s(?:, |,? (?:and|or) ))*`?[45]\d\d`?s\b(?!\/| (?:to|per|elapsed|duration|budget|limit|timeout|window|cap|wait|delay|pause|gap|run|mark)\b)/gi,
       list => list.replace(/`?\b([45]\d\d)`?s\b/g, "$1 responses"))
     .replace(/(\b\d+`? Merlin )`?503`?s\b(?! (?:to finish|elapsed|per )|\/)/g, (_, lead) => lead + "503 responses")
     .replace(/(\b\d+`? `?queue[ _]full`?) 429s\b(?! per )/gi, "$1 429 responses")
