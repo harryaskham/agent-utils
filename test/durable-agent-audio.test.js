@@ -387,6 +387,21 @@ test("/narrate infers its sentences with the host's models, as TUI narration doe
   assert.match(host.notifications.at(-1).text, /model must be provider\/id/);
 });
 
+test("/narrate falls back once for a truncated script summary, not once per nested call", async t => {
+  const host = fakeHost({ modelRegistry: {
+    find: (provider, id) => ({ provider, id }),
+    complete: async () => ({ role: "assistant", stopReason: "length", content: [text("I’ll extract and resize the first")] }),
+  } });
+  t.after(() => host.audio.dispose());
+  await host.command("s1", "/narrate on");
+  await host.emit("s1", assistantEnd([toolCall("script", "codemode")]));
+  for (let i = 0; i < 6; i++) {
+    await host.emit("s1", { ...toolStart("child" + i, "read"), parentToolCallId: "script" });
+  }
+  await host.emit("s1", { ...toolStart("late", "write"), parentToolCallId: "coalesced" });
+  assert.deepEqual(host.spoken.map(({ text }) => text), ["Running codemode."]);
+});
+
 test("/narrate covers a tool whose assistant message was coalesced away", async () => {
   const host = fakeHost();
   await host.command("s1", "/narrate on");

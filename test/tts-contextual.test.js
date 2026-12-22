@@ -797,6 +797,79 @@ test("keep both endpoints of each labelled range and distinguish task lists, dat
   }
 });
 
+test("keep task IDs, shard handoffs, calendar adjustments and film cues distinct from dates and revisions", async () => {
+  const lookup = createCommitLookup(async () => [["149970965bd9922c9d8ce169e5e29239009d197e", "14997", "Merge accessibility work"]]);
+  for (const [original, full] of [
+    ["Merged [#420](https://github.com/harryaskham/suplex/pull/420) into `main` (`149970965`).", "Merged number 420 into main (one four nine nine)."],
+    ["**Linux `U186` `#420` (`149970965`, `bd-ce7eed`) merged:** AT-SPI2 Open Here.", "Linux U186 number 420 (one four nine nine, bead ce7eed) merged: AT-SPI2 Open Here."],
+    ["Noted Linux’s `U186` Open-here sheet AT-SPI landing as PR `#420` (`149970965`, `SX-N515` `bd-ce7eed`).", "Noted Linux’s U186 Open-here sheet AT-SPI landing as PR 420 (one four nine nine, SX-N515 bead ce7eed)."],
+    ["Suplex Linux merged #420 (`149970965`, `SX-N515`) exposing `suplex.sheet.open`.", "Suplex Linux merged number 420 (one four nine nine, SX-N515) exposing suplex.sheet.open."],
+    ["Just swept **2/2 Thunderbird** (`dfac9ee8` 5st PASS + **first-ever pass on `15c3b339`** 6st PASS!).", "Just swept 2 of 2 Thunderbird (dfac9ee8 5 steps PASS + first-ever pass on 15c3b339 6 steps PASS!)."],
+    ["Final **2 VS Code tasks** (`53ad5833`, `276cc624`) running now.", "Final 2 VS Code tasks (53ad5833, 276cc624) running now."],
+    ["`decision: target < 0.85` into `Choose an action` (`bb5e4c0d` `0.78`, `35253b65` `0.77`, `a96b564e` `0.68`).", "decision: target < 0.85 into Choose an action (bb5e4c0d 0.78, 35253b65 0.77, a96b564e 0.68)."],
+    ["**Domain sweeps:** **3/3 VS Code (100%)**, **2/2 Thunderbird (100%)**, **2/3 Calc (67%)**, **2/4 Chrome (50%)**, **1/1 exec OS (100%)**, **1/2 VLC (50%)**, **6/11 exec `multi_apps` (55%)**.", "Domain sweeps: 3 of 3 VS Code (100%), 2 of 2 Thunderbird (100%), 2 of 3 Calc (67%), 2 of 4 Chrome (50%), 1 of 1 exec OS (100%), 1 of 2 VLC (50%), 6 of 11 exec multi apps (55%)."],
+    ["The executable domain totals are 6/12 for multi-app and 1/2 for OS, excluding setup.", "The executable domain totals are 6 of 12 for multi-app and 1 of 2 for OS, excluding setup."],
+    ["Publishing **`50.0%` (`17/34` executable; `multi_apps` 6/12, `os` 1/2, `vs_code` 3/3, `thunderbird` 2/2)**.", "Publishing 50.0% (17 of 34 executable; multi apps 6 of 12, os 1 of 2, vs code 3 of 3, thunderbird 2 of 2)."],
+    ["Exact site denominators (`6/12` multi_apps, `1/2` OS excluding setup; `5→0` total window-change stops).", "Exact site denominators (6 of 12 multi apps, 1 of 2 OS excluding setup; 5 to 0 total window-change stops)."],
+    ["| Measurement | Original | New |\n|---|---:|---:|\n| Audible burst duration | 6.5 ms | 16.5 ms |\n| Correctly identified final T | 6/8 | 7/8 |", "Measurement, Original, New\n\nAudible burst duration, 6.5 milliseconds, 16.5 milliseconds\nCorrectly identified final T, 6 of 8, 7 of 8"],
+    ["| Blind listening test | Previous | New |\n|---|---:|---:|\n| Correct B in beat/wheat contrasts | 1/8 | 7/8 |\n| Audible L in blue/boo contrasts | 0/8 | 8/8 |\n| Correct final T/D | 9/16 | 10/16 |\n| Entire phrase identified correctly | 1/16 | 10/16 |", "Blind listening test, Previous, New\n\nCorrect B in beat/wheat contrasts, 1 of 8, 7 of 8\nAudible L in blue/boo contrasts, 0 of 8, 8 of 8\nCorrect final T/D, 9 of 16, 10 of 16\nEntire phrase identified correctly, 1 of 16, 10 of 16"],
+    ["| Date | Original | New |\n|---|---|---|\n| 1/2 | 6/12 | 9/18 |", "Date, Original, New\n\n1/2, 6/12, 9/18"],
+    ["| Date | Suggested start | Adjustment |\n|---|---:|---:|\n| Wed 23 Dec | 17:00 | −30m |\n| Sun 27 Dec | 17:30 | Exact |\n| Tue 29 Dec | 18:00 | +30m |", "Date, Suggested start, Adjustment\n\nWed 23 Dec, 17:00, minus 30 minutes\nSun 27 Dec, 17:30, Exact\nTue 29 Dec, 18:00, plus 30 minutes"],
+    ["HAB 8/18 is still running, with TAP deletion verified.", "HAB shard 8 of 18 is still running, with TAP deletion verified."],
+    ["HAB Shard `8/18` finished clean. Relayed to Services for independent teardown CLEAR for `9/18`.", "HAB Shard 8 of 18 finished clean. Relayed to Services for independent teardown CLEAR for shard 9 of 18."],
+    ["**HAB 8/18 passed independent teardown verification.** I’ve issued CLEAR to Evals for 9/18.", "HAB shard 8 of 18 passed independent teardown verification. I’ve issued CLEAR to Evals for shard 9 of 18."],
+    ["**HAB Shard `8/18` clean (`05:16Z`) & `9/18` active (`05:18Z`):** `8/18` finished clean (`exit 0`, `8/8` graded).", "HAB Shard 8 of 18 clean (05:16) & shard 9 of 18 active (05:18): shard 8 of 18 finished clean (exit 0, 8 of 8 graded)."],
+    ["**HAB `9/18` & Main/CI:** HAB `9/18` is running with ordered TAP cleanup verified.", "HAB shard 9 of 18 & Main/CI: HAB shard 9 of 18 is running with ordered TAP cleanup verified."],
+    ["HAB comparison run passed halfway: `8/18` clean exit `0`, `9/18` active (`05:18Z`, TAP zero `m2006`).", "HAB comparison run passed halfway: shard 8 of 18 clean exit 0, shard 9 of 18 active (05:18, TAP zero m2006)."],
+    ["Date: `9/18`. Send by 6/12. Keep `logs/9/18` and `649/5434624`.", "Date: 9/18. Send by 6/12. Keep logs/9/18 and 649/5434624."],
+    ["45.71 settled job-min. This window’s `synthesis/test-data` jobs (**`15.87 m` = `34.7%` of all spend!**). Walked 15.87 m.", "45.71 settled job minutes. This window’s synthesis/test-data jobs (15.87 minutes = 34.7% of all spend!). Walked 15.87 m."],
+    ["The archive (`~6.7 GB` for `10v1–27`, up to `~20–25 GiB` max total keeping Helsinki `>=135 GiB` free) is feasible.", "The archive (about 6.7 gigabytes for track 10 versions 1 to 27, up to about 20 to 25 gigs max total keeping Helsinki at least 135 gigs free) is feasible."],
+    ["Still running for `.1163` (`1816–1819`).", "Still running for .1163 (lines 1816 to 1819)."],
+    ["Full `docs/design.md` §§1–16 audit finished. Next: §6 (`316–631`, the lifetime of `synth up`). Also the §7 `789–796` scheduled-reset fix.", "Full docs/design.md sections 1 to 16 audit finished. Next: section 6 (lines 316 to 631, the lifetime of synth up). Also the section 7 lines 789 to 796 scheduled-reset fix."],
+    ["The bends shorten from 60 to 29 to 19 ticks against a sustained F♯3.", "The bends shorten from 60 to 29, then to 19 ticks against a sustained F♯3."],
+    ["[Black Mass Transit — complete song, 720p60](https://example.org/film.mp4) Start at 1:10 and keep an eye on the shorter passenger.", "Black Mass Transit — complete song, 720p at 60 frames per second. Start at 1 minute 10 seconds and keep an eye on the shorter passenger."],
+    ["The phone has 16K textures and a 1080p frame. Keep `film/720p60` and `1:10` aspect ratio.", "The phone has 16K textures and a 1080p frame. Keep film/720p60 and 1:10 aspect ratio."],
+    ["The `149970965` records passed. Merged #420 (`149970965`, `SX-N515`).", "The 149,970,965 records passed. Merged number 420 (one four nine nine, SX-N515)."],
+    ["[Minefield Disco — complete song, 720p60](https://example.org/demo.mp4) Watch 1:24–1:39 for the split between the dancer and the reflection, then 2:49 for the footwork.", "Minefield Disco — complete song, 720p at 60 frames per second. Watch 1 minute 24 seconds to 1 minute 39 seconds for the split between the dancer and the reflection, then 2 minutes 49 seconds for the footwork."],
+    ["HAB archive `logs/9/18` active (`05:18Z`). Date: 9/18.", "HAB archive logs/9/18 active (05:18). Date: 9/18."],
+    ["A 1:10 aspect ratio. Keep `logs/720p60.mp4`.", "A 1:10 aspect ratio. Keep logs/720p60.mp4."],
+    ["Archive `video/720p60/frame`. Check `720p60.json`.", "Archive video/720p60/frame. Check 720p60.json."],
+    ["`149970965` records. Run `149970965`.", "149,970,965 records. Run 149970965."],
+    ["The OS is due on 1/2. Keep `logs/2/4` Chrome (50%).", "The OS is due on 1/2. Keep logs/2/4 Chrome (50%)."],
+  ]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: full });
+    } });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), full);
+    if (original.includes("149970965")) {
+      assert.equal(Object.hasOwn(await lookup("/repo", original), "149970965"), full.includes("one four nine nine"));
+      assert.equal(sent.includes("one four nine nine"), full.includes("one four nine nine"));
+    }
+    if (original.includes("720p60") && original.includes("complete song")) assert.match(sent, /1 minute \d+ seconds/);
+    assert.doesNotMatch(sent, /(?:5st|6st) PASS|\bHAB `?\d+\/18|`9\/18` active|−30m|\| 7\/8 \||6\/12 for multi-app|6\/11 exec|2\/4 Chrome \(50%\)\*\*/);
+  }
+});
+
+test("shortened task IDs, missing numeric revisions and reversed calendar adjustments fail closed", async () => {
+  for (const [original, bad] of [
+    ["Merged [#420](https://github.com/harryaskham/suplex/pull/420) into `main` (`149970965`).", "Merged number 420 into main (149970965)."],
+    ["**Linux `U186` `#420` (`149970965`, `bd-ce7eed`) merged:** AT-SPI2 Open Here.", "Linux U186 number 420 (149970965, bead ce7eed) merged: AT-SPI2 Open Here."],
+    ["Noted Linux’s `U186` Open-here sheet AT-SPI landing as PR `#420` (`149970965`, `SX-N515` `bd-ce7eed`).", "Noted Linux’s U186 Open-here sheet AT-SPI landing as PR 420 (149970965, SX-N515 bead ce7eed)."],
+    ["Suplex Linux merged #420 (`149970965`, `SX-N515`) exposing `suplex.sheet.open`.", "Suplex Linux merged number 420 (149970965, SX-N515) exposing suplex.sheet.open."],
+    ["Just swept **2/2 Thunderbird** (`dfac9ee8` 5st PASS + **first-ever pass on `15c3b339`** 6st PASS!).", "Just swept 2 of 2 Thunderbird (D F A C 5 steps PASS + first-ever pass on 15c3b339 6 steps PASS!)."],
+    ["Final **2 VS Code tasks** (`53ad5833`, `276cc624`) running now.", "Final 2 VS Code tasks (five three A D, 276cc624) running now."],
+    ["`decision: target < 0.85` into `Choose an action` (`bb5e4c0d` `0.78`, `35253b65` `0.77`, `a96b564e` `0.68`).", "decision: target < 0.85 into Choose an action (B B five E 0.78, 35253b65 0.77, a96b564e 0.68)."],
+    ["| Date | Suggested start | Adjustment |\n|---|---:|---:|\n| Wed 23 Dec | 17:00 | −30m |\n| Sun 27 Dec | 17:30 | Exact |\n| Tue 29 Dec | 18:00 | +30m |", "Date, Suggested start, Adjustment\n\nWed 23 Dec, 17:00, plus 30 minutes\nSun 27 Dec, 17:30, Exact\nTue 29 Dec, 18:00, plus 30 minutes"],
+    ["**HAB 8/18 passed independent teardown verification.** I’ve issued CLEAR to Evals for 9/18.", "HAB shard 8 of 18 passed independent teardown verification. I’ve issued CLEAR to Evals for September 18."],
+    ["The `149970965` records passed. Merged #420 (`149970965`, `SX-N515`).", "The 149,970,965 records passed. Merged number 420 (149970965, SX-N515)."],
+  ]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: bad }) });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), "fallback " + original);
+  }
+});
+
 test("the merge is a commit; an identical run number or task ID is not", async () => {
   const merge = "Devices merged #5303 (`5617757873`, `bd-84821a`, help). Run `5617757873`.";
   const calc = "**2/3 `libreoffice_calc`**: `357ef137` + `abed40dc`. Fixed in `357ef137`.";

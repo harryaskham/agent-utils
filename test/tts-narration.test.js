@@ -174,6 +174,23 @@ test("assistant reasoning summaries extract visible native thinking and skip red
   assert.equal(assistantReasoningSummary({ role: "assistant", api: "anthropic-messages", content: message.content }), "", "raw non-Responses thinking is never spoken as a reasoning summary");
 });
 
+test("narration never punctuates a dangling fragment or speaks a partial word", () => {
+  for (const fragment of [
+    "I’ll run the installer, compare partial video downloads with.",
+    "I’ll lint and format the script, render the selected still frames, and generate a.",
+    "I’ll commit the files and prepare an.", "I’ll extract and resize a",
+    "I’ll render selected city stills and.", "I’ll check the existing files, render the.",
+    "I’ll test file integrity, then link the.", "I’ll check prerequisites and disk space, render.",
+    "I’ll inspect the scripts, then check.", "I’ll check,", "working ".repeat(41),
+  ]) assert.equal(normalizeNarrationText(fragment, "before"), "", fragment);
+  assert.equal(normalizeNarrationText("I’ll check file integrity", "before", "length"), "");
+  assert.equal(normalizeNarrationText("Done. Next I’ll", "after", "length"), "Done.");
+  assert.equal(normalizeNarrationText("Partial output.", "after", "error"), "");
+  for (const line of ["I’ll check file A.", "Look at src/from.", "Complete the render.", "Testing the link."]) {
+    assert.equal(normalizeNarrationText(line, "before"), line);
+  }
+});
+
 test("narration helpers redact secrets, bound output, and produce one natural sentence", () => {
   assert.equal(redactNarrationText("Authorization: abc token=xyz Bearer top.secret"), "Authorization: [REDACTED] token=[REDACTED] Bearer [REDACTED]");
   assert.deepEqual(sanitizeNarrationValue({ password: "x", nested: { token: "y", ok: "z" } }), { password: "[REDACTED]", nested: { token: "[REDACTED]", ok: "z" } });

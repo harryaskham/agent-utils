@@ -352,7 +352,7 @@ export function createTtsNarrationExtension({
           abortedMessage: "narration superseded",
         });
         if (!narrateEnabled || generation !== narrationGeneration || controller.signal.aborted) return "";
-        const text = normalizeNarrationText(response.text, phase);
+        const text = normalizeNarrationText(response.text, phase, response.stopReason);
         if (!text) return "";
         return publishNarration(batch, phase, text, ctx, response.model);
       } catch (error) {

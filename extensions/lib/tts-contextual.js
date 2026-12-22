@@ -99,6 +99,11 @@ function markedCommit(text, offset) {
     && /^\d+`[:,] [^)\n]{1,240}[\d,]+ CLI tests\b/i.test(after)) return true;
   if (/\bbatch \d+ (?:now )?includes both fixes: `$/i.test(before)
     && /^\d+` for [^`\n]{1,100} and `[a-f\d]{7,40}` for /i.test(after)) return true;
+  // A linked PR, a merged ticket or a work-item identifier corroborates
+  // this numeric revision. The same digits may also name a run.
+  if (/\bmerged (?:#\d+|\[#\d+\]\([^\s()]+\)) into `main` \(`$/i.test(before) && /^\d+`\)/.test(after)) return true;
+  if (/(?:\bmerged #\d+|(?:\bPR |`U\d+` )`#\d+`) \(`$/i.test(before)
+    && /^\d+`, (?:`SX-[A-Z]\d+`(?: `bd-[a-f\d]+`)?\)|`bd-[a-f\d]+`\) merged\b)/.test(after)) return true;
   if (/\bmerged (?:\*\*)?#\d+(?:\*\*)? \(`$/i.test(before) && /^\d+`, `bd-[a-f\d]{4,8}`[,)]/i.test(after)) return true;
   if (/\bmerged (?:\*\*)?PR #\d+(?:\*\*)? \(`$/i.test(before) && /^\d+`, [A-Za-z]/.test(after)) return true;
   if (/\.pipelines\/[\w./-]+` move at `$/i.test(before) && /^\d+` \(`#\d+`\)/.test(after)) return true;
@@ -220,7 +225,8 @@ function literalReferences(text) {
       const before = text.slice(0, at);
       const after = text.slice(at + span.length);
       if (!(/^\s*\(\d+ steps?\)/.test(after) && !/\b(?:commit|revision|merged as) $/i.test(before))
-        && !/\btasks \((?:`[a-f\d]{8}`, )*$/i.test(before)
+        && !/\btasks(?:\*\*)? \((?:`[a-f\d]{8}`, )*$/i.test(before)
+        && !/(?:\bThunderbird(?:\*\*)? \(|\bfirst-ever pass on |`Choose an action` \((?:`[a-f\d]{8}` `0\.\d+`, )*)$/i.test(before)
         && !/\b\d+(?:st|nd|rd|th) (?:Writer|Calc|Chrome|VS Code) pass $/i.test(before)
         && !/\b(?:active VLC video playback |typing\/launch in (?:`[a-f\d]{8}`\/)?)$/i.test(before)
         && !/\b\d+\/\d+ `libreoffice_calc`(?:\*\*)?: (?:`[a-f\d]{8}` \+ )?$/i.test(before)
@@ -272,6 +278,9 @@ function evaluationLabels(text) {
   const tally = (span, part, total) => +total > 0 && +part <= +total ? part + " of " + total : span;
   // A pipeline/build pair (649/5434624) can have a job label too.
   const shard = (span, part, total) => total.length < 7 && +part > 0 && +part <= +total ? "shard " + part + " of " + total : span;
+  if (text.includes("executable; ")) {
+    text = text.replace(/(?<=`(?:multi_apps|os|vs_code|thunderbird)` )(\d+)\/(\d+)(?![\w/])/g, tally);
+  }
   // Two separately marked ranges can share a shard count. Never carry
   // that denominator into a mismatched range or a file name.
   text = text.replace(/\bmod-([1-9]\d{0,5}) shards `\d+\/\d+\.\.\d+\/\d+`(?: & `\d+\/\d+\.\.\d+\/\d+`)+/g, (list, total) =>
@@ -286,11 +295,12 @@ function evaluationLabels(text) {
       const prev = left.match(/(?:approved running (?:`\d+\/\d+`, ){0,12}`\d+\/(\d+)`(?:, | \(and )|(?:pause after|cleared|Shards) `\d+\/(\d+)`(?: or | and | \([^()\n]{1,120}\) for ))$/);
       if ((prev && (prev[1] || prev[2]) === total)
         || /\b(?:cleared|pause after|prune (?:allowlisted archives after|after|before|prior to)|free (?:check|measurement|reading) after|approved running|unstarted) $/i.test(left)
+        || (!/\bshard $/i.test(left) && /^(?: active \(`\d\d:\d\dZ`| finished clean \(`exit | clean exit `0`)/.test(right))
         || /^(?: watcher active\b|: (?:\*\*)?\d+\/\d+ graded\b)/.test(right)) return shard(span, part, total);
       return span;
     });
   }
-  if (/\| *(?:Preferred new model|Exact nights|All sources|Passes|Acted \/ Steps|Review \/ Target \/ Empty \/ WSC stops) *\|/i.test(text)) {
+  if (/\| *(?:Adjustment|Preferred new model|Exact nights|All sources|Passes|Acted \/ Steps|Review \/ Target \/ Empty \/ WSC stops) *\|/i.test(text)) {
     let columns;
     text = text.split("\n").map(line => {
       if (!line.trimStart().startsWith("|")) { columns = undefined; return line; }
@@ -298,6 +308,9 @@ function evaluationLabels(text) {
       if (!columns) columns = cells.map(cell => cell.trim().toLowerCase().replace(/^\[omit busiest source\]\(.*\)$/, "omit busiest source"));
       return cells.map((cell, i) => {
         switch (columns[i]) {
+          case "adjustment":
+            return columns.includes("suggested start") ? cell.replace(/^ *([−+-])(\d+)m *$/, (_, sign, minutes) =>
+              (sign === "+" ? " plus " : " minus ") + minutes + (minutes === "1" ? " minute " : " minutes ")) : cell;
           case "passes":
             return cell.replace(/(?<=^ *(?:\*\*)?`?)(\d+)\/(\d+)(?=`?(?:\*\*)? *(?:\(|$))/, tally);
           case "acted / steps":
@@ -314,6 +327,11 @@ function evaluationLabels(text) {
     }).join("\n");
   }
   return text
+    .replace(/(?<=`[a-f\d]{8}`(?:\*\*)? )(\d+)st(?= PASS\b)/gi, (_, n) => n + (n === "1" ? " step" : " steps"))
+    .replace(/(?<![\w./])(\d+)\/(\d+)(?= (?:exec )?(?:Calc|Chrome|VLC|OS|`multi_apps`|VS Code|Thunderbird) \(\d+%\))/g, tally)
+    .replace(/(?<=\bexecutable domain totals are (?:\d+\/\d+ for multi-app and )?)(\d+)\/(\d+)(?= for (?:multi-app|OS)\b)/gi, tally)
+    .replace(/(?<=\bsite denominators \((?:`\d+\/\d+` multi_apps, )?)`(\d+)\/(\d+)`(?= (?:multi_apps,|OS excluding setup\b))/gi, tally)
+    .replace(/(?<=\bindependent teardown CLEAR for )`(\d+)\/(\d+)`/g, shard)
     .replace(/\b(\d+)\/(\d+)(?= `libreoffice_calc`(?:\*\*)?: `[a-f\d]{8}` \+ `[a-f\d]{8}`)/g, tally)
     .replace(/(?<=\b(?:teardown check and CLEAR|issued `CLOUD CLEAR ONLY`) for )`(\d+)\/(\d+)`/g, shard)
     .replace(/`(\d+)\/(\d+)`(?= hit `synth-desktop`(?:'s enabled `\d\d:\d\d UTC`)? auto-shutdown\b)/g, shard)
@@ -342,9 +360,9 @@ function evaluationLabels(text) {
     .replace(/(?<!\bshard )`(\d+)\/(\d+)`(?= \(`hab-[\w-]+`| also shows `no_executor`| \+ `\d+\/\d+-tail)/gi, shard)
     .replace(/(?<=\bHAB )([1-9]\d*)\/([1-9]\d{0,5})-tail\b/g,
       (span, a, n) => +a <= +n ? shard(span, a, n) + " tail" : span)
-    .replace(/(?<=\bHAB )`?(\d+)\/(\d+)`?(?=:| retry\b| independently verified\b| running\b| is underway\b| (?:was )?interrupted\b| cleared for\b| → mid-series prune\b| \(`\d{6}z`\) guest cleanup\b)/g, shard)
+    .replace(/(?<=\bHAB )`?(\d+)\/(\d+)`?(?=:| retry\b| independently verified\b| running\b| is (?:still )?running\b| passed independent teardown verification\b| & Main\/CI\b| is underway\b| (?:was )?interrupted\b| cleared for\b| → mid-series prune\b| \(`\d{6}z`\) guest cleanup\b)/g, shard)
     .replace(/(?<=\bHAB shard \d+ of \d+ (?:tail )?(?:independently verified\. (?:Teardown )?CLEAR sent for|cleared for) )`?(\d+)\/(\d+)`?(?![\w/-])/g, shard)
-    .replace(/^(\| *(?:Passed|Tasks with actions) *\| *)(\d+)\/(\d+)( *\| *)(\d+)\/(\d+)(?= *\|)/gmi,
+    .replace(/^(\| *(?:Passed|Tasks with actions|Correctly identified final T|Correct B in beat\/wheat contrasts|Audible L in blue\/boo contrasts|Correct final T\/D|Entire phrase identified correctly) *\| *)(\d+)\/(\d+)( *\| *)(\d+)\/(\d+)(?= *\|)/gmi,
       (span, label, a, n, sep, b, m) => n === m && +n && +a <= +n && +b <= +n ? label + a + " of " + n + sep + b + " of " + n : span)
     .replace(/`(\d+)\/(\d+)` of the (`\d\d:\d\d–\d\d:\d\dZ`)( \d{1,2} [A-Z][a-z]{2})? failed visits\b/g,
       (span, a, n, time, date) => +n && +a <= +n ? a + " of " + n + " failed visits from " + time + (date || "") : span)
@@ -356,8 +374,19 @@ function evaluationLabels(text) {
 // handle following its label is opaque, not another "choice" or a quantity.
 // Only collapse a complete standalone handle, never a path component.
 function speechLabels(text) {
-  text = evaluationLabels(text);
+  text = evaluationLabels(text)
+    .replace(/(?<![\w./-])(720|1080|2160)p(24|25|30|50|60)\b(?![/-]|\.\w)/g, "$1p at $2 frames per second");
+  if (text.includes("complete song, ") && text.includes(" frames per second")) {
+    const elapsed = (m, s) => [
+      +m && m + (+m === 1 ? " minute" : " minutes"), +s && +s + (+s === 1 ? " second" : " seconds"),
+    ].filter(Boolean).join(" ") || "0 seconds";
+    text = text.replace(/\bStart at (\d+):([0-5]\d) and keep\b/g, (_, m, s) => "Start at " + elapsed(m, s) + " and keep")
+      .replace(/\bWatch (\d+):([0-5]\d)–(\d+):([0-5]\d) for ([^.!?\n]{1,100}), then (\d+):([0-5]\d) for\b/g,
+        (_, a, b, c, d, why, e, f) => "Watch " + elapsed(a, b) + " to " + elapsed(c, d) + " for " + why + ", then " + elapsed(e, f) + " for");
+  }
   if (text.includes("HAB shard ")) {
+    text = text.replace(/(?<=\bissued CLEAR to Evals for )([1-9]\d*)\/([1-9]\d{0,5})(?![\w/])/g,
+      (span, a, n) => +a <= +n ? "shard " + a + " of " + n : span);
     text = text.replace(/(?<=\bEvals before )(\d+)\/(\d+)(?= continues\b)/g, (span, a, n) =>
       +a > 0 && +a <= +n && n.length < 7 ? "shard " + a + " of " + n : span);
     text = text.replace(/(?<=\brecheck disk capacity after )([1-9]\d*)\/([1-9]\d{0,5})\b(?!\/)/g,
@@ -373,6 +402,13 @@ function speechLabels(text) {
     .replace(/\b(\d+)h\/(\d+)h\/(\d+)h windows\b/g, "$1-hour, $2-hour and $3-hour windows")
     .replace(/\bwithin ±(\d+)m\b/g, "within plus or minus $1 minutes")
     .replace(/\bscrollable `\?` list\b/g, "scrollable question mark list")
+    .replace(/§§(\d+)–(\d+) audit\b/g, "sections $1 to $2 audit")
+    .replace(/§(\d+) \(`(\d+)–(\d+)`, /g, "section $1 (lines $2 to $3, ")
+    .replace(/§(\d+) `(\d+)–(\d+)` scheduled-reset fix\b/g, "section $1 lines $2 to $3 scheduled-reset fix")
+    .replace(/\bfor `(\d+)v(\d+)–(\d+)`, up to /g, "for track $1 versions $2 to $3, up to ")
+    .replace(/`(\.\d{3,})` \(`(\d+)–(\d+)`\)/g, "$1 (lines $2 to $3)")
+    .replace(/`(\d+\.\d+) m`(?= = `\d+(?:\.\d+)?%` of all spend\b)/g, "$1 minutes")
+    .replace(/\bshorten from (\d+) to (\d+) to (\d+) ticks\b/g, "shorten from $1 to $2, then to $3 ticks")
     .replace(/§§(\d+)–(\d+) \(`(\d+)–(\d+)`\)/g, "sections $1 to $2 (lines $3 to $4)")
     .replace(/§(\d+) \(`(\d+)–(\d+)`\)/g, "section $1 (lines $2 to $3)")
     .replace(/\b(speech split|singing|preferred the existing version) (\d+)–(\d+)(?= in favor of|, with \w+ ties\b)/gi, "$1 $2 to $3")
@@ -717,6 +753,13 @@ function preservesValues(original, said, commits) {
   }
   for (const [, path, code] of original.matchAll(/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/[^\s`]*)`? ([45]\d\d) responses\b/g)) {
     if (!said.includes(path) || said.includes(path + " " + code + " seconds")) return false;
+  }
+  // Matching the numbers alone would allow flipping both adjustments.
+  let adjustmentAt = 0;
+  for (const [, adjustment] of original.matchAll(/\| ((?:plus|minus) \d+ minutes?) \|/g)) {
+    const at = said.toLowerCase().indexOf(adjustment, adjustmentAt);
+    if (at < 0) return false;
+    adjustmentAt = at + adjustment.length;
   }
   // The same digits can be an elapsed interval. "503 responses per
   // loop" preserves the number but changes the measurement.
