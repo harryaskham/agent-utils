@@ -581,7 +581,8 @@ test("events older than module load are skipped when the host has no durable sta
 });
 
 test("shared reply names follow settings across restarts, not session snapshots", async t => {
-  const store = durableStore(), feed = [], names = { a: "harbour", b: "ag-tts", c: "linux" };
+  // A run's timestamp in a session name is not spoken.
+  const store = durableStore(), feed = [], names = { a: "harbour", b: "ag-tts", c: "linux · 20261222-1544" };
   const defaults = prefix => ({
     store, names, appendFeed: row => feed.push(row.text),
     persistedSettings: { tts: { enabled: true, prefixWithSessionName: true, prefix } },

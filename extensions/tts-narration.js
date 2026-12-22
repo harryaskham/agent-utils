@@ -35,7 +35,7 @@ import {
 import { createSessionRuntimeSettings } from "./lib/session-runtime-settings.js";
 import { rejectSurfaceAuthKeys, bindAudioProviders } from "./lib/audio-providers.js";
 import { resolveSessionSpeechAssignment, resolveSessionSpeechPolicy, sessionSpeechIdentity } from "./lib/tts-identity.js";
-import { fallbackSessionLabel, speechPrefix } from "./lib/tts-prefix.js";
+import { fallbackSessionLabel, speechPrefix, spokenSessionName } from "./lib/tts-prefix.js";
 import { DEFAULT_TTS_EMBEDDING, DEFAULT_TTS_VOICE, isAzureSpeechProvider, usesDaemonPlayback } from "./lib/tts.js";
 import { speechCredentialStatus } from "./lib/tts-provider-config.js";
 import { bindSpeechOutputRouting, speechRoutingStatus } from "./lib/speech-output-routing.js";
@@ -117,7 +117,7 @@ export function createTtsNarrationExtension({
     // its style is decided, in the session's directory, with its name as PI_TTS_SESSION_NAME.
     const fallbackNames = new Map();
     const spokenName = () => {
-      const named = String(pi.getSessionName?.() || "").trim();
+      const named = spokenSessionName(pi.getSessionName?.());
       if (named) return named;
       const cwd = styleCtx?.cwd || process.cwd();
       if (!fallbackNames.has(cwd)) fallbackNames.set(cwd, fallbackSessionLabel(cwd));

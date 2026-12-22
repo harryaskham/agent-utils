@@ -669,7 +669,9 @@ both `agentUtils.tts` and `agentUtils.narrate`. At speech time the extension
 prepends, in priority order, the live Pi session name, the GitHub repository
 root name, or the current directory name. An exact home-directory cwd is called
 `home`. The configured prefix remains concatenative, so session `release` plus
-`: ` becomes `release: `. Session renames take effect without restarting Pi.
+`: ` becomes `release: `. A date or time that ends the name, as in
+`release · 20261222-1544`, isn't spoken. Session renames take effect without
+restarting Pi.
 Environment overrides are `PI_TTS_PREFIX_WITH_SESSION_NAME` and
 `PI_NARRATE_PREFIX_WITH_SESSION_NAME`; runtime commands accept
 `prefix_with_session_name=true`.

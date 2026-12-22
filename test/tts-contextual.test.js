@@ -1069,6 +1069,27 @@ test("end-to-end, merged-too revisions and measured gaps survive the edit", asyn
   }
 });
 
+test("a named task keeps its ID everywhere, and key symbols reach the editor as words", async () => {
+  for (const [original, said, accepted, ...labels] of [
+    ["- **`multi_apps/4e9f0faf` and `897e3b53`:** hit a setup error.", "multi_apps/4e9f0faf and 897e3b53: hit a setup error.", true, "`897e3b53`"],
+    ["- **`multi_apps/4e9f0faf` and `897e3b53`:** hit a setup error.", "multi_apps/4e9f0faf and eight nine seven E: hit a setup error.", false],
+    ["| Task | Steps |\n|---|---|\n| `48d05431` | 18 |\n\n`48d05431` passed.", "Task 48d05431, 18 steps. four eight D zero passed.", false],
+    ["Fifteen tasks remain, starting with `eb303e01`.", "Fifteen tasks remain, starting with E B three zero.", false, "`eb303e01`"],
+    ["`chrome/eb303e01` passed at commit `eb303e01`.", "chrome/eb303e01 passed at commit E B three zero.", true],
+    ["Commit `15c3b339` and `dfac9ee8`. Keep `thunderbird/dfac9ee8`.", "Commit one five C three and D F A C. Keep thunderbird/dfac9ee8.", true],
+    ["The F2–G♭3 climb and high G♯ last 46⅔ seconds, ⅔ of it held.", "The F2 to G flat 3 climb and high G sharp last 46 and two thirds seconds, two thirds of it held.", true, "F2–G flat 3 climb and high G sharp last 46 and two thirds seconds, two thirds of it"],
+    ["Hold **⌃⌥Space** or Right ⌥, press ⇧Tab, ⌘K or ⌘ + click.", "Hold Control Option Space or Right Option, press Shift Tab, Command K or Command click.", true, "**Control Option Space** or Right Option, press Shift Tab, Command K or Command + click"],
+  ]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: said });
+    } });
+    assert.equal(await w.rewrite(original, { priority: "p1" }), accepted ? said : "fallback " + original);
+    for (const label of labels) assert.ok(sent.includes(label), label + ": " + sent);
+  }
+});
+
 test("a timed domain task can lead a list of bare task IDs but not a later commit", async () => {
   for (const [original, full] of [
     ["Just passed `multi_apps/a74b607e` (`87.8 s`, 10 spans), `2b9493d7` (`68.3 s`, 5 spans), `510f64c8` (`52.9 s`, 10 spans), plus `libreoffice_writer/0a0faba3` scored `0.9994`.", "Just passed multi_apps/a74b607e (87.8 seconds, 10 spans), 2b9493d7 (68.3 seconds, 5 spans), 510f64c8 (52.9 seconds, 10 spans), plus libreoffice_writer/0a0faba3 scored 0.9994."],

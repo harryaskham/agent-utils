@@ -17,8 +17,15 @@ export function fallbackSessionLabel(cwd, { home = homedir(), spawnImpl = spawnS
   return githubRepoName(cwd, spawnImpl) || basename(resolve(cwd)) || "home";
 }
 
+// "harbour-apple · 20261222-1544": the time a run started isn't part of its
+// name, and takes about five seconds to say before every message.
+export function spokenSessionName(name) {
+  const text = String(name ?? "").trim();
+  return text.replace(/(?:\s*[·•|:–—-]\s*|\s+)\(?20\d{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])(?:[-T_ ]?(?:[01]\d|2[0-3]):?[0-5]\d(?::?[0-5]\d)?Z?)?\)?$/, "") || text;
+}
+
 export function speechPrefix({ enabled, configuredPrefix = "", sessionName, cwd, home, spawnImpl } = {}) {
   if (!enabled) return String(configuredPrefix || "");
-  const name = String(sessionName || "").trim() || fallbackSessionLabel(cwd || process.cwd(), { home, spawnImpl });
+  const name = spokenSessionName(sessionName) || fallbackSessionLabel(cwd || process.cwd(), { home, spawnImpl });
   return `${name}${String(configuredPrefix || "")}`;
 }

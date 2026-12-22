@@ -53,6 +53,7 @@ import { ttsFeedEnabled } from "./privacy.js";
 import { artifactIdentity } from "./artifact-state.js";
 import { callOutput, callOutputFrom, callSpeechOverrides, describeCallOutput, isCallConversation, noteSpeechActivity, setCallOutput } from "./call-audio.js";
 import { sessionLabel, speechStreamName } from "./stream-names.js";
+import { spokenSessionName } from "./tts-prefix.js";
 
 export const DURABLE_AUDIO_SETTINGS_KEY = "settings";
 export const DURABLE_AUDIO_LEDGER_KEY = "spoken";
@@ -499,7 +500,7 @@ export function createDurableAgentAudio({
   };
 
   /** How a rewrite profile names the session (PI_TTS_SESSION_NAME): its name, else its directory. */
-  const spokenName = (session) => session.name || (session.cwd ? basename(session.cwd) : "") || session.label || "";
+  const spokenName = (session) => spokenSessionName(session.name) || (session.cwd ? basename(session.cwd) : "") || session.label || "";
 
   const replyPrefix = (session, callReply = false) => {
     const { prefix, prefixWithSessionName } = session.tts;
@@ -516,7 +517,7 @@ export function createDurableAgentAudio({
     const worktree = session.cwd && (env.CACO_AGENT_ID || env.CACOPHONY_AGENT_ID || env.CACOPHONY_AGENT
       || session.cwd.includes("/pi-daemon/worktrees/")
       || /\/\.(?:herdr|pi)\/worktrees\/[^/]+\/[^/]+\/?$/.test(session.cwd));
-    const name = session.name || agent || (worktree && session.cwd !== env.HOME ? basename(session.cwd) : "");
+    const name = spokenSessionName(session.name) || agent || (worktree && session.cwd !== env.HOME ? basename(session.cwd) : "");
     return name ? name + separator : "";
   };
 

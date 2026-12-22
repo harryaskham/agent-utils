@@ -223,10 +223,21 @@ function inTaskColumn(before) {
   return /\btasks?\**\s*$/i.test(header?.split("|")[row.split("|").length - 1] ?? "");
 }
 
+// Once a report names a task, a later mention of the same ID isn't a commit.
+const TASK_DOMAIN = "(?:chrome|gimp|multi_apps|vs_code|vlc|os|writer|calc|impress|thunderbird|libreoffice_\\w+)";
+const DOMAIN_TASK = new RegExp("\\b" + TASK_DOMAIN + "/([a-f\\d]{8})\\b", "g");
+const TASK_CHAIN = new RegExp("`" + TASK_DOMAIN + "/[a-f\\d]{8}`(?:\\*\\*)?(?:(?:,? and |,? or |, )(?:\\*\\*)?`[a-f\\d]{8}`(?:\\*\\*)?)*(?:,? and |,? or |, )(?:\\*\\*)?$");
+function namedTasks(text) {
+  const named = [...text.matchAll(DOMAIN_TASK)].map(m => m[1]);
+  const listed = [...text.matchAll(/`([a-f\d]{8})`/g)].filter(m => inTaskColumn(text.slice(0, m.index))).map(m => m[1]);
+  return new Set([...named, ...listed]);
+}
+
 // Task IDs sometimes look just like short Git revisions. Protect only
 // explicitly named cases and task lists, not a whole evaluation report.
 function literalReferences(text) {
   const refs = [];
+  const tasks = namedTasks(text);
   const lookupText = text.replace(/`([^`\n]+)`|\b(?:[a-fA-F\d]{2}:){5}[a-fA-F\d]{2}\b|(?<![\w./])\d{3,}(?:\/\d{3,}){2,}(?= runs\b)|\b(?:attempt\/outcome|note\/brief|chat\/eval|review\/target\/(?:empty-plan|WSC))\b/g, (span, name, at) => {
     if (!name) {
       refs.push(span);
@@ -250,6 +261,8 @@ function literalReferences(text) {
       if (!(/^\s*\(\d+ steps?\)/.test(after) && !/\b(?:commit|revision|merged as) $/i.test(before))
         && !inTaskList(before)
         && !inTaskColumn(before)
+        && !((tasks.has(name) || TASK_CHAIN.test(before) || /\btasks? (?:remain|remaining|left|to go)\b[^.\n`]{0,40}$/i.test(before))
+          && !/\b(?:commits?|revisions?|merged as) (?:`[a-f\d]{7,40}`(?:,? and |,? or |, ))*$/i.test(before))
         && !/\btasks(?:\*\*)? \((?:`[a-f\d]{8}`, )*$/i.test(before)
         && !/(?:\bThunderbird(?:\*\*)? \(|\bfirst-ever pass on |`Choose an action` \((?:`[a-f\d]{8}` `0\.\d+`, )*)$/i.test(before)
         && !/\b\d+(?:st|nd|rd|th) (?:Writer|Calc|Chrome|VS Code) pass $/i.test(before)
@@ -548,6 +561,13 @@ function speechLabels(text) {
   // Keep each pipeline/build reference together, including linked labels.
   text = text.replace(/(\b(?:scheduled|pin-matched|resourceTrigger`?) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3")
     // Both parts name one run: never "478 and 5480764".
+    // The voice garbles key symbols and skips a lone ⌥.
+    .replace(/([⌃⌥⇧⌘]+)([ +]?)(?=(\w|[←→↑↓↩⏎⌫⎋⇥])?)/g, (_, keys, gap, key) =>
+      [...keys].map(k => ({ "⌃": "Control", "⌥": "Option", "⇧": "Shift", "⌘": "Command" })[k]).join(" ") + (key ? " " : gap))
+    // It also skips sharps and thirds, and garbles flats.
+    .replace(/\b([A-G])([♯♭])(\d?)/g, (_, note, sign, octave) => note + (sign === "♯" ? " sharp" : " flat") + (octave && " " + octave))
+    .replace(/(\d*)([⅓⅔¼½¾⅛⅜⅝⅞])/g, (_, whole, part) => (whole && whole + " and ") + ({ "⅓": "one third", "⅔": "two thirds", "¼": "a quarter",
+      "½": "a half", "¾": "three quarters", "⅛": "an eighth", "⅜": "three eighths", "⅝": "five eighths", "⅞": "seven eighths" })[part])
     // The voice reads a tick as "check mark button", and the editor can
     // read an empty cell as "dash".
     .replace(/^([ \t]*(?:[-*] |\d+[.)] )?(?:\*\*)?)✅\uFE0F? +(?=\S)/gm, "$1")
