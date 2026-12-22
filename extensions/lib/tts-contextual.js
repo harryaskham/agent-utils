@@ -91,6 +91,7 @@ function markedCommit(text, offset) {
   if (/\bat `$/i.test(before) && /^\d+`[.,] (?:local )?commit\b/i.test(after)) return true;
   // An eight-digit build date or a count isn't a revision.
   if (/\b(?:is|are|now|went) live in `$/i.test(before) && /^(?!20\d{6}`)\d+`(?:[.,;:!?)]|\s*$|\s*\n| \()/.test(after)) return true;
+  if (/(?:^|[\s*])#\d+(?:\*\*)? (?:has |is |was )?(?:now |also )?merged(?: too| as well| now)?(?:\*\*)? \(`$/i.test(before) && /^(?!20\d{6}`)\d+`\)/.test(after)) return true;
   // Keep a revision through the initial commit, offline checks and
   // release queue. A batch number or an unlabelled count isn't enough.
   if (/\bcommitted `$/i.test(before) && /^\d+`(?: [—–] |[.,:;]|$| to (?:improve|fix|reduce|add|remove|prevent)\b)/i.test(after)) return true;
@@ -547,6 +548,11 @@ function speechLabels(text) {
   // Keep each pipeline/build reference together, including linked labels.
   text = text.replace(/(\b(?:scheduled|pin-matched|resourceTrigger`?) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3")
     // Both parts name one run: never "478 and 5480764".
+    // The voice reads a tick as "check mark button", and the editor can
+    // read an empty cell as "dash".
+    .replace(/^([ \t]*(?:[-*] |\d+[.)] )?(?:\*\*)?)✅\uFE0F? +(?=\S)/gm, "$1")
+    .replace(/^[ \t]*\|.*\|[ \t]*$/gm, row => row.replace(/(?<=\|)[ \t]*(?:([–—])|(✅)\uFE0F?|(❌)\uFE0F?)[ \t]*(?=\|)/g,
+      (_, dash, yes) => dash ? " no data " : yes ? " yes " : " no ").replace(/(?<=\|[ \t]*)✅\uFE0F? +(?=\S)/g, ""))
     .replace(/(\b(?:deploy(?:ment)?|build|run|pipeline),? )`(\d{3,5})\/(\d{7,})`/gi, "$1$2 slash $3");
   // Read a counted HTTP route's status as a response, not elapsed seconds.
   text = text.replace(/(\b\d+`? `?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/[^\s`]*`? )([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b))/g, "$1$2 responses")
@@ -793,16 +799,18 @@ function preservesValues(original, said, commits) {
     .replace(/\b(?:3|three)[ -]eighths?[ -]inch\b/gi, "3/8 inch");
   // Opaque task IDs are checked literally. Their individual digits
   // cannot make up for a missing step or score in the same result.
-  const numbers = text => text.replace(/(?<=\/)(?=\d*[a-f])[a-f\d]{8}\b/gi, "")
+  // "E2E" and "A2A" can be read as "end-to-end" and "agent-to-agent".
+  const numbers = text => text.replace(/(?<=\/)(?=\d*[a-f])[a-f\d]{8}\b|\b([a-z])2\1\b/gi, "")
     .replace(/(?<=\d),(?=\d{3}\b)/g, "").match(/\d+(?:\.\d+)*/g) ?? [];
   if (/\b(?:1\/4|3\/8) inch\b/.test(expanded)) {
     const sizes = text => text.match(/\b(?:1\/4|3\/8) inch\b/g)?.join(",");
     said = hardware(said);
     if (sizes(expanded) !== sizes(said)) return false;
   }
-  // "$1.75" can be read as dollars and cents.
-  if (/\$\d+\.\d\d\b/.test(expanded)) {
-    said = said.replace(/\b(\d+) dollars?,?(?: and)? (\d\d) cents\b/gi, "$1.$2").replace(/(?<![\d.])(\d\d) cents\b/gi, "0.$1");
+  // "$1.75" can be read as dollars and cents, "£575.27" as pounds and pence.
+  if (/[$£€]\d[\d,]*\.\d\d\b/.test(expanded)) {
+    said = said.replace(/\b(\d[\d,]*) (?:dollars?|pounds?|euros?),?(?: and)? (\d\d) (?:cents|pence)\b/gi, "$1.$2")
+      .replace(/(?<![\d.])(\d\d) (?:cents|pence)\b/gi, "0.$1");
   }
   const spoken = new Map();
   for (const n of numbers(said)) spoken.set(n, (spoken.get(n) ?? 0) + 1);
