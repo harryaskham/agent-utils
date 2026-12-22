@@ -1083,6 +1083,11 @@ test("a named task keeps its ID everywhere, and key symbols reach the editor as 
     ["The `synthesis-ci` run `94664007` passed.", "The synthesis-ci run nine four six six passed.", false, "`94664007`"],
     ["Do you use `cursive | pbcopy`? See how 6/18-tail was settled.", "Do you use cursive pipe pbcopy? See how 6 of 18 tail was settled.", true, "`cursive pipe pbcopy`", "how 6 of 18 tail was"],
     ["| `a` | `b` |\n|---|---|\n| `c` | 2 |", "a, b. c, 2.", true, "| `a` | `b` |"],
+    ["**Approve Outbox draft `ob_7zhz38gw` r7 first,** then `ob_e9xa3p3j`.", "Approve Outbox draft seven Z H Z revision 7 first, then draft E nine X A.", true, "Outbox draft seven Z H Z revision 7 first,** then draft E nine X A."],
+    ["Send `ob_a47qspkz` tonight.", "Send the draft tonight.", false, "Send draft A four seven Q tonight."],
+    ["Call `ob_callback` in `drafts/ob_7zhz38gw.json`.", "Call ob callback in drafts/ob_7zhz38gw.json.", true, "`ob_callback` in `drafts/ob_7zhz38gw.json`"],
+    ["No new 404s; the total is 620.", "No new 404 responses; the total is 620.", true, "No new 404 responses"],
+    ["The deploy (`478/5503772`) matches.", "The deploy (478 slash 5503772) matches.", true, "deploy (478 slash 5503772) matches"],
     ["A separate 46⅔–53⅓-second window.", "A separate 46 and two thirds to 53 and one third second window.", true, "46 and two thirds to 53 and one third-second window"],
     ["Hold **⌃⌥Space** or Right ⌥, press ⇧Tab, ⌘K or ⌘ + click.", "Hold Control Option Space or Right Option, press Shift Tab, Command K or Command click.", true, "**Control Option Space** or Right Option, press Shift Tab, Command K or Command + click"],
   ]) {
