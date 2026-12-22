@@ -99,6 +99,7 @@ function markedCommit(text, offset) {
     && /^\d+`[:,] [^)\n]{1,240}[\d,]+ CLI tests\b/i.test(after)) return true;
   if (/\bbatch \d+ (?:now )?includes both fixes: `$/i.test(before)
     && /^\d+` for [^`\n]{1,100} and `[a-f\d]{7,40}` for /i.test(after)) return true;
+  if (/\bmerged (?:\*\*)?#\d+(?:\*\*)? \(`$/i.test(before) && /^\d+`, `bd-[a-f\d]{4,8}`[,)]/i.test(after)) return true;
   if (/\bmerged (?:\*\*)?PR #\d+(?:\*\*)? \(`$/i.test(before) && /^\d+`, [A-Za-z]/.test(after)) return true;
   if (/\.pipelines\/[\w./-]+` move at `$/i.test(before) && /^\d+` \(`#\d+`\)/.test(after)) return true;
   if (/\bprojections clean on `$/i.test(before) && /^\d+`: `#\d+` \(`[a-f\d]{7,40}`\)/i.test(after)) return true;
@@ -210,7 +211,8 @@ function literalReferences(text) {
       && (/`b\d+` \($/.test(text.slice(0, at)) || /^ \(`b\d+`\)/.test(text.slice(at + span.length)));
     const timedPath = /^\/?(?:[\w.-]+\/)+(?:PT\d+M|\d+m)(?:\/[\w./-]+)?$/.test(name);
     const stopList = /^review(?:=\d+\/target=\d+\/empty=\d+|\/target\/(?:empty-plan|WSC))$/.test(name);
-    if (route || pipelineJob || timedPath || stopList || /^[\w.]+\._\w+\/[\w./-]+$/.test(name) || /^[\w.-]+-\d+\/\d+$/.test(name) || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
+    const reportedDate = /^\d{1,2}\/\d{1,2}$/.test(name) && /\b(?:report on|date[:]?|due by) $/i.test(text.slice(0, at));
+    if (route || pipelineJob || timedPath || stopList || reportedDate || /^[\w.]+\._\w+\/[\w./-]+$/.test(name) || /^[\w.-]+-\d+\/\d+$/.test(name) || (/^\d{3,}(?:\/\d{3,}){2,}$/.test(name) && /^ runs\b/.test(text.slice(at + span.length)))) {
       refs.push(route?.[1] ?? name);
       return "literal";
     }
@@ -221,6 +223,7 @@ function literalReferences(text) {
         && !/\btasks \((?:`[a-f\d]{8}`, )*$/i.test(before)
         && !/\b\d+(?:st|nd|rd|th) (?:Writer|Calc|Chrome|VS Code) pass $/i.test(before)
         && !/\b(?:active VLC video playback |typing\/launch in (?:`[a-f\d]{8}`\/)?)$/i.test(before)
+        && !/\b\d+\/\d+ `libreoffice_calc`(?:\*\*)?: (?:`[a-f\d]{8}` \+ )?$/i.test(before)
         && !/(?:`?\bnext-turn`? note \(|\bthread |\bunblocked `[\w.-]+\/[\w.-]+` \()$/i.test(before)) return span;
     } else if (!/^(?:(?:[\w.-]+\/)+\*\*|[\w.-]+\/(?:\{[a-f\d]{8}(?:, *[a-f\d]{8})+\}|[a-f\d]{8})|(?:libreoffice_\w+|multi_apps|vs_code)-[a-f\d]{8}|[a-f\d]{8}…[a-f\d]{4}|[\w.-]+\.py:[A-Za-z_]\w*|\*\.[\w-]+|[\w.-]+[-_]\*)$/i.test(name)) return span;
     refs.push(name);
@@ -269,6 +272,11 @@ function evaluationLabels(text) {
   const tally = (span, part, total) => +total > 0 && +part <= +total ? part + " of " + total : span;
   // A pipeline/build pair (649/5434624) can have a job label too.
   const shard = (span, part, total) => total.length < 7 && +part > 0 && +part <= +total ? "shard " + part + " of " + total : span;
+  // Two separately marked ranges can share a shard count. Never carry
+  // that denominator into a mismatched range or a file name.
+  text = text.replace(/\bmod-([1-9]\d{0,5}) shards `\d+\/\d+\.\.\d+\/\d+`(?: & `\d+\/\d+\.\.\d+\/\d+`)+/g, (list, total) =>
+    list.replace(/`([1-9]\d*)\/(\d+)\.\.([1-9]\d*)\/(\d+)`/g, (span, a, n, b, m) =>
+      n === total && m === n && +a <= +b && +b <= +n ? a + " of " + n + " through " + b + " of " + n : span).replaceAll(" & ", " and "));
   // The marked items in a shard series share a denominator. A nearby
   // date or an unrelated pipeline job is not part of the series.
   if (/\b(?:shards?|HAB|allowlisted (?:mid-series )?prune)\b/i.test(text)) {
@@ -306,6 +314,10 @@ function evaluationLabels(text) {
     }).join("\n");
   }
   return text
+    .replace(/\b(\d+)\/(\d+)(?= `libreoffice_calc`(?:\*\*)?: `[a-f\d]{8}` \+ `[a-f\d]{8}`)/g, tally)
+    .replace(/(?<=\b(?:teardown check and CLEAR|issued `CLOUD CLEAR ONLY`) for )`(\d+)\/(\d+)`/g, shard)
+    .replace(/`(\d+)\/(\d+)`(?= hit `synth-desktop`(?:'s enabled `\d\d:\d\d UTC`)? auto-shutdown\b)/g, shard)
+    .replace(/(?<=\blaunch Shard )`(\d+)\/(\d+)`/g, tally)
     .replace(/\bpre-`([1-9]\d*)\/([1-9]\d{0,5})` read-only `C:` check\b/g,
       (span, part, total) => +part <= +total ? "read-only `C:` check before shard " + part + " of " + total : span)
     .replace(/`(\d+)\/(\d+)`(?= PatientIQ HTTP | passes; running CUA-exercised | passes (?:on the exact same |with `review=))/g, tally)
@@ -346,12 +358,28 @@ function evaluationLabels(text) {
 function speechLabels(text) {
   text = evaluationLabels(text);
   if (text.includes("HAB shard ")) {
+    text = text.replace(/(?<=\bEvals before )(\d+)\/(\d+)(?= continues\b)/g, (span, a, n) =>
+      +a > 0 && +a <= +n && n.length < 7 ? "shard " + a + " of " + n : span);
     text = text.replace(/(?<=\brecheck disk capacity after )([1-9]\d*)\/([1-9]\d{0,5})\b(?!\/)/g,
       (span, a, n) => +a <= +n ? "shard " + a + " of " + n : span);
   }
   text = text.replace(/(?<=\b(?:Radeon|on the|only the|use the|leaving the|and the) )890M(?=[.,;)](?:\s|$)|$| and (?:port|separate CPU|loaded)\b| in the test environment\b| is free\b)/gi, "890 M")
     .replace(/(?<=voices and )890M(?= settings\b)|(?<=The )890M(?= is free for the trial\b)/g, "890 M")
-    .replace(/\bfull `(\d+)–(\d+)` stack ready/gi, s => s.replace("–", " to "))
+    .replace(/`(\d+)–(\d+)`(?= stack ready\b)|(?<=\bwhole-stack )`(\d+)–(\d+)`(?= slim check\b)/gi, s => s.replace("–", " to "))
+    .replace(/`ms-dev-([0-9a-z])`–`([0-9a-z])`/g, (span, a, b) =>
+      /\d/.test(a) === /\d/.test(b) ? "ms-dev-" + a + " through ms-dev-" + b : span)
+    .replace(/\b(ports|RangeInfo`?) (\d+)–(\d+)\b/g, "$1 $2 to $3")
+    .replace(/\b(\d+)K maximum output\b/g, "$1 thousand maximum output")
+    .replace(/\b(\d+)h\/(\d+)h\/(\d+)h windows\b/g, "$1-hour, $2-hour and $3-hour windows")
+    .replace(/\bwithin ±(\d+)m\b/g, "within plus or minus $1 minutes")
+    .replace(/\bscrollable `\?` list\b/g, "scrollable question mark list")
+    .replace(/§§(\d+)–(\d+) \(`(\d+)–(\d+)`\)/g, "sections $1 to $2 (lines $3 to $4)")
+    .replace(/§(\d+) \(`(\d+)–(\d+)`\)/g, "section $1 (lines $2 to $3)")
+    .replace(/\b(speech split|singing|preferred the existing version) (\d+)–(\d+)(?= in favor of|, with \w+ ties\b)/gi, "$1 $2 to $3")
+    .replace(/\bv(\d+)–(\d+) comparison FLACs\b/g, "versions $1 to $2 comparison FLACs")
+    .replace(/\btrack \d+(?: → \d+){2,}(?= transitions\b)|\btransition comparisons across tracks \d+(?: → \d+){2,}\b/gi,
+      span => span.replaceAll(" → ", ", then "))
+    .replace(/(?<![\w/])Alt\+([↑↓])(?!\/)/g, (_, key) => key === "↑" ? "Alt plus up arrow" : "Alt plus down arrow")
     .replace(/\bprune allowlist \(`([01]\d|2[0-3])([0-5]\d)([0-5]\d)z\.\.([01]\d|2[0-3])([0-5]\d)([0-5]\d)z`/g, "prune allowlist ($1:$2:$3 UTC to $4:$5:$6 UTC")
     .replace(/(\d\d:\d\d:\d\d)–(\d{1,2} [A-Z][a-z]{2} \d\d:\d\d:\d\d)/g, "$1 to $2")
     .replace(/±(\d+)\/(\d+)\/(\d+)-minute comparisons\b/g, "plus or minus $1, $2 and $3 minute comparisons")
@@ -371,6 +399,8 @@ function speechLabels(text) {
     text = text.replace(/`(20\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])`(?= HMS EV2 rollout | `\d{7}` is awaiting approval)/g,
       (_, year, month, day) => day + " " + "January February March April May June July August September October November December".split(" ")[+month - 1] + " " + year);
   }
+  text = text.replace(/^\| *Subsequent replies *\|[^\n]*(?:\n\|[^\n]*)+/gmi,
+    table => table.replace(/^(\| *)(\d+)–(\d+)(?= *\|)/gm, "$1$2 to $3").replace(/^(\| *)(\d+)\+(?= *\|)/gm, "$1$2 or more"));
   // The preobserve QA harness prints calls and sends for each gate
   // state. In particular "during 1/0" is not a pass rate.
   text = text.replace(/`valid \d+\/\d+, closed \d+\/\d+, reopened \d+\/\d+, during \d+\/\d+, new speech \d+\/\d+, clear \d+\/\d+`/g,
@@ -624,7 +654,7 @@ function expandReleaseUpdates(text) {
 
 function numericPrefix(id) {
   const digits = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
-  return [...id.slice(0, 4)].map(n => digits[n]).join(" ");
+  return [...id.slice(0, 4)].map(n => digits[n] ?? n.toUpperCase()).join(" ");
 }
 
 // Reject obvious data loss rather than trusting a structurally valid summary.
@@ -710,6 +740,11 @@ function preservesValues(original, said, commits) {
   for (const [, threads, size] of original.matchAll(/\b(\d+) threads, (\d+) (?:MiB|GiB|MB|GB)\b/g)) {
     if (new RegExp("\\b" + threads + " (?:out )?of " + size + "\\b", "i").test(said)) return false;
   }
+  // A slash range left unresolved by the shard rules (e.g. different
+  // denominators) is not a license to invent a new tally.
+  for (const [, range] of original.matchAll(/`(\d+\/\d+\.\.\d+\/\d+)`/g)) {
+    if (!said.includes(range)) return false;
+  }
   // The two parts identify a single pipeline run, not two independent measurements.
   for (const [, pipeline, build] of original.matchAll(/\b(\d{3,5})(?: slash |\/(?=\d{7,}`))(\d{7,})\b/g)) {
     if (!new RegExp("\\b" + pipeline + " *(?:/|slash) *" + build + "\\b", "i").test(said)) return false;
@@ -718,7 +753,7 @@ function preservesValues(original, said, commits) {
   for (const [models] of original.matchAll(/\b[A-Za-z][\w.-]*-\d+B\/\d+B\b/g)) {
     if (!said.includes(models)) return false;
   }
-  for (const keys of ["Fn plus left arrow or Fn plus right arrow", "left arrow or right arrow",
+  for (const keys of ["Alt plus up arrow", "Alt plus down arrow", "Fn plus left arrow or Fn plus right arrow", "left arrow or right arrow",
     "Alt plus left bracket or Alt plus right bracket"]) {
     if (original.includes(keys) && original.split(keys).length !== said.split(keys).length) return false;
   }
@@ -773,7 +808,16 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
   // the unmodified reference for validation and for local title lookups.
   const spoken = expanded.replace(/\b\d{7,40}\b/g, (id, offset) =>
     !Object.hasOwn(context.commits, id) && markedCommit(expanded, offset) ? numericPrefix(id) : id);
-  const { input, lists } = controlLists(spoken);
+  // A later fix can have the same short spelling as a literal task.
+  // Spell only the independently marked, unmapped revision.
+  const taskRevisions = [];
+  const labelled = refs.length ? spoken.replace(/(\b(?:fixed in|commit) )`([a-f\d]{8})`/gi, (span, lead, id) => {
+    if (!refs.includes(id) || !/[a-f]/i.test(id) || !/\d/.test(id) || Object.hasOwn(context.commits, id)) return span;
+    const prefix = numericPrefix(id);
+    taskRevisions.push(prefix);
+    return lead + prefix;
+  }) : spoken;
+  const { input, lists } = controlLists(labelled);
   const response = await fetchImpl(`${endpoint.replace(/\/+$/, "")}/responses`, {
     method: "POST", redirect: "error", signal: stop,
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
@@ -798,6 +842,9 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
     const at = said.indexOf(list, offset);
     if (at < 0) throw new Error("changed controls");
     offset = at + list.length;
+  }
+  for (const prefix of taskRevisions) {
+    if (!said.toLowerCase().includes(prefix.toLowerCase())) throw new Error("missing revision");
   }
   if (!preservesValues(expanded, said, context.commits)) throw new Error("missing values");
   return said;

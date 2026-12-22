@@ -760,6 +760,67 @@ test("an edit must not turn a GPU into a quantity, split an outcome label or cha
   }
 });
 
+test("keep both endpoints of each labelled range and distinguish task lists, dates and controls", async () => {
+  for (const [input, full] of [
+    ["`10` remaining mod-18 shards `8/18..12/18` & `14/18..18/18`.", "`10` remaining mod-18 shards 8 of 18 through 12 of 18 and 14 of 18 through 18 of 18."],
+    ["HAB Shard `6/18-tail` finished `7/7` graded. Sent for independent teardown check and CLEAR for `8/18`.", "HAB Shard 6 of 18 tail finished `7/7` graded. Sent for independent teardown check and CLEAR for shard 8 of 18."],
+    ["Services issued `CLOUD CLEAR ONLY` for `8/18`; Evals cleared to launch Shard `8/18`.", "Services issued `CLOUD CLEAR ONLY` for shard 8 of 18; Evals cleared to launch Shard 8 of 18."],
+    ["HAB 6/18-tail: CLOUD CLEAR ONLY. I reported the caveat to ctrl and Evals before 8/18 continues.", "HAB shard 6 of 18 tail: CLOUD CLEAR ONLY. I reported the caveat to ctrl and Evals before shard 8 of 18 continues."],
+    ["`5/18-tail` done (`55/135`, `m1990`); `6/18` hit `synth-desktop`'s enabled `02:00 UTC` auto-shutdown.", "shard 5 of 18 tail done (`55/135`, `m1990`); shard 6 of 18 hit `synth-desktop`'s enabled `02:00 UTC` auto-shutdown."],
+    ["LiteLLM ports 4001–4003 returned 5.6. Port 4000 failed.", "LiteLLM ports 4001 to 4003 returned 5.6. Port 4000 failed."],
+    ["| Machines | Ready |\n|---|---|\n| `ms-dev`, `ms-dev-0`–`9`, `ms-dev-a`–`c` | Yes |", "| Machines | Ready |\n|---|---|\n| `ms-dev`, ms-dev-0 through ms-dev-9, ms-dev-a through ms-dev-c | Yes |"],
+    ["Prompt-count filters and 12h/24h/72h windows. No question recorded within ±15m.", "Prompt-count filters and 12-hour, 24-hour and 72-hour windows. No question recorded within plus or minus 15 minutes."],
+    ["The `188–192` stack ready. Their optional whole-stack `188–193` slim check.", "The `188 to 192` stack ready. Their optional whole-stack `188 to 193` slim check."],
+    ["Speech split 8–7 in favor of the original and singing 9–6 in favor of the experiment.", "Speech split 8 to 7 in favor of the original and singing 9 to 6 in favor of the experiment."],
+    ["I preferred the existing version 16–13, with three ties.", "I preferred the existing version 16 to 13, with three ties."],
+    ["The track 9 → 10 → 1 transitions remain exact. Transition comparisons across tracks 8 → 9 → 10 → 1.", "The track 9, then 10, then 1 transitions remain exact. Transition comparisons across tracks 8, then 9, then 10, then 1."],
+    ["Retire the unused v23–26 comparison FLACs while keeping all masters.", "Retire the unused versions 23 to 26 comparison FLACs while keeping all masters."],
+    ["| Subsequent replies | Sessions |\n|---|---:|\n| 2–4 | 4 |\n| 5+ | 16 |", "| Subsequent replies | Sessions |\n|---|---:|\n| 2 to 4 | 4 |\n| 5 or more | 16 |"],
+    ["Accuracy audit of `synthesis/docs/design.md` §7 (`730–798`) and §16 (`959–990`) on `main` (`0b6b3399a2`).", "Accuracy audit of `synthesis/docs/design.md` section 7 (lines 730 to 798) and section 16 (lines 959 to 990) on `main` (`0b6b3399a2`)."],
+    ["Accuracy audit of `synthesis/docs/design.md` §§8–15 (`798–958`) on `main` (`517ca54b54`).", "Accuracy audit of `synthesis/docs/design.md` sections 8 to 15 (lines 798 to 958) on `main` (`517ca54b54`)."],
+    ["Verified that **Alt+↓** reaches the last room shortcuts in keyboard help. `RangeInfo` 15–85.", "Verified that **Alt plus down arrow** reaches the last room shortcuts in keyboard help. `RangeInfo` 15 to 85."],
+    ["Clock 04:45. Paths `docs/4001–4003`, `logs/8/18`. Date 8/18. Keep `ms-dev-a`.", "Clock 04:45. Paths `docs/4001–4003`, `logs/8/18`. Date 8/18. Keep `ms-dev-a`."],
+    ["`5` remaining mod-18 shards `8/18..12/18` & `14/18..17/19`.", "`5` remaining mod-18 shards 8 of 18 through 12 of 18 and `14/18..17/19`."],
+    ["`5/18-tail` done; `6/18` hit `synth-desktop` auto-shutdown. A report on `6/18` is due.", "shard 5 of 18 tail done; shard 6 of 18 hit `synth-desktop` auto-shutdown. A report on `6/18` is due."],
+    ["**Alt+↑** and **Alt+↓**. Keep `logs/Alt+↓/file`.", "**Alt plus up arrow** and **Alt plus down arrow**. Keep `logs/Alt+↓/file`."],
+    ["| Date | Sessions |\n|---|---:|\n| 2–4 | 4 |", "| Date | Sessions |\n|---|---:|\n| 2–4 | 4 |"],
+    ["The `188–192` stack ready. Full `187–191` stack ready. See `reports/188–192`.", "The `188 to 192` stack ready. Full `187 to 191` stack ready. See `reports/188–192`."],
+  ]) {
+    let sent;
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async (_, options) => {
+      sent = JSON.parse(options.body).input;
+      return reply({ rewritten_text: full });
+    } });
+    const said = await w.rewrite(input, { priority: "p1" });
+    assert.ok(sent.endsWith("<original>" + full.replaceAll("&", "&amp;") + "</original>"), sent.slice(-420));
+    assert.equal(said, full);
+  }
+});
+
+test("the merge is a commit; an identical run number or task ID is not", async () => {
+  const merge = "Devices merged #5303 (`5617757873`, `bd-84821a`, help). Run `5617757873`.";
+  const calc = "**2/3 `libreoffice_calc`**: `357ef137` + `abed40dc`. Fixed in `357ef137`.";
+  const correct = "Devices merged number 5303 (five six one seven, bead 84821a, help). Run 5617757873.";
+  const literal = "2 of 3 libreoffice calc: 357ef137 + abed40dc. Fixed in three five seven E.";
+  const lookup = createCommitLookup(async () => [["56177578732b0d67ee82750035045f47dd45ce2f", "56177", "Name room shortcuts"]]);
+  assert.deepEqual(await lookup("/repo", merge), { 5617757873: "Name room shortcuts" });
+  assert.deepEqual(await lookup("/repo", "PR #5303, run `5617757873`, thread `5617757873`. Sample count `5617757873`."), {});
+  for (const [input, expected, wrong] of [
+    [merge, correct, correct.replace("five six one seven, ", "")],
+    [merge, correct, correct.replace("Run 5617757873", "Run five six one seven")],
+    [calc, literal, literal.replace("357ef137", "three five seven E")],
+    [calc, literal, literal.replace("three five seven E", "357ef137")],
+    ["Alt+↓ reaches the last room.", "Alt plus down arrow reaches the last room.", "Alt reaches the last room."],
+    ["A report on `6/18` is due.", "A report on 6/18 is due.", "A report on 6 of 18 is due."],
+    ["Keep `14/18..17/19`.", "Keep 14/18..17/19.", "Keep 14 of 18 through 17 of 19."],
+  ]) {
+    for (const said of [expected, wrong]) {
+      const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: said }) });
+      assert.equal(await w.rewrite(input, { priority: "p1" }), said === expected ? expected : "fallback " + input);
+    }
+  }
+});
+
 test("release jobs and queued patches keep numeric commit prefixes in real reports", async () => {
   for (const [input, hash, prefix] of [
     ["Queued `telepath-capabilities`’s **`bd-443869`** (`474915940`, `\"What’ll happen if I click it?\"` / `\"What's it going to do?\"` retain prior button: `1/18 → 18/18` correct, `18 → 0` screenshots, 2.6× faster `1,914 → 742 ms`) for `telepath-batch-143`.", "474915940", "four seven four nine"],

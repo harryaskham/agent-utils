@@ -630,6 +630,26 @@ test("automatic names only wrap agent replies, not live calls, choices or tool n
   assert.equal(h.spoken.at(-1).text, "Working.", "do not announce an arbitrary personal directory");
 });
 
+test("unnamed Herdr and Pi forks inherit a worktree label, not a prompt or a personal directory", async t => {
+  for (const [cwd, expected] of [
+    ["/home/user/.herdr/worktrees/tools/chirp-climb1", "chirp-climb1: Done."],
+    ["/home/user/.pi/worktrees/tools/stack/", "stack: Done."],
+    ["/home/user/.herdr/worktrees/tools", "Done."],
+    ["/home/user/.herdr/worktrees/tools/stack/private", "Done."],
+    ["/home/user/collective", "Done."],
+  ]) {
+    const feed = [];
+    const h = fakeHost({
+      cwd, appendFeed: row => feed.push(row.text),
+      persistedSettings: { tts: { enabled: true, prefixWithSessionName: true, prefix: ": " } },
+    });
+    t.after(() => h.audio.dispose());
+    await h.emit("legacy", assistantEnd([text("Done.")]));
+    assert.deepEqual(feed, [expected]);
+    assert.equal(h.spoken.at(-1).text, expected);
+  }
+});
+
 test("agent prefix uses only the owning session's name and never changes rewrite input", async t => {
   const spoken = [], rewritten = [];
   const h = fakeHost({
