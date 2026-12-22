@@ -89,6 +89,8 @@ function markedCommit(text, offset) {
   if (/\b(?:shipped as|local patch|landed on `?[\w.-]+`? at|merged (?:in)?to `?[\w.-]+`? at|commit) `$/i.test(before)) return true;
   if (/\bcommitted (?:[\w.-]+ ){1,8}as `$/i.test(before) && /^\d+`(?:$|[.,;)]| and (?:handed|sent|pushed)\b)/i.test(after)) return true;
   if (/\bat `$/i.test(before) && /^\d+`[.,] (?:local )?commit\b/i.test(after)) return true;
+  // An eight-digit build date or a count isn't a revision.
+  if (/\b(?:is|are|now|went) live in `$/i.test(before) && /^(?!20\d{6}`)\d+`(?:[.,;:!?)]|\s*$|\s*\n| \()/.test(after)) return true;
   // Keep a revision through the initial commit, offline checks and
   // release queue. A batch number or an unlabelled count isn't enough.
   if (/\bcommitted `$/i.test(before) && /^\d+`(?: [—–] |[.,:;]|$| to (?:improve|fix|reduce|add|remove|prevent)\b)/i.test(after)) return true;
@@ -210,6 +212,16 @@ function inTaskList(before) {
   return label && /^(?:\(?\*{0,2}`[a-f\d]{8}`(?: \([^()\n]{1,80}\)| in \d+st)?\*{0,2}, )*\(?\*{0,2}$/i.test(line.slice(label.index + label[0].length));
 }
 
+// "| Chrome task | ... |" names what its column holds, down to the last row.
+function inTaskColumn(before) {
+  const lines = before.split("\n");
+  const row = lines.pop();
+  if (!row.trimStart().startsWith("|")) return false;
+  let header;
+  while (lines.at(-1)?.trimStart().startsWith("|")) header = lines.pop();
+  return /\btasks?\**\s*$/i.test(header?.split("|")[row.split("|").length - 1] ?? "");
+}
+
 // Task IDs sometimes look just like short Git revisions. Protect only
 // explicitly named cases and task lists, not a whole evaluation report.
 function literalReferences(text) {
@@ -236,6 +248,7 @@ function literalReferences(text) {
       const after = text.slice(at + span.length);
       if (!(/^\s*\(\d+ steps?\)/.test(after) && !/\b(?:commit|revision|merged as) $/i.test(before))
         && !inTaskList(before)
+        && !inTaskColumn(before)
         && !/\btasks(?:\*\*)? \((?:`[a-f\d]{8}`, )*$/i.test(before)
         && !/(?:\bThunderbird(?:\*\*)? \(|\bfirst-ever pass on |`Choose an action` \((?:`[a-f\d]{8}` `0\.\d+`, )*)$/i.test(before)
         && !/\b\d+(?:st|nd|rd|th) (?:Writer|Calc|Chrome|VS Code) pass $/i.test(before)
@@ -532,7 +545,9 @@ function speechLabels(text) {
       a !== b && pipelines.has(a) && pipelines.has(b) ? a + " and " + b : pair);
   }
   // Keep each pipeline/build reference together, including linked labels.
-  text = text.replace(/(\b(?:scheduled|pin-matched|resourceTrigger`?) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3");
+  text = text.replace(/(\b(?:scheduled|pin-matched|resourceTrigger`?) (?:\*\*)?[`\[]?)(\d{3,5}) *\/ *(\d{7,})\b(?![/.]\d|\/)/gi, "$1$2 slash $3")
+    // Both parts name one run: never "478 and 5480764".
+    .replace(/(\b(?:deploy(?:ment)?|build|run|pipeline),? )`(\d{3,5})\/(\d{7,})`/gi, "$1$2 slash $3");
   // Read a counted HTTP route's status as a response, not elapsed seconds.
   text = text.replace(/(\b\d+`? `?(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/[^\s`]*`? )([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b))/g, "$1$2 responses")
     .replace(/(?<![\w./])(\d+)\/(\d+)(?= hosted Web `?\/[\w./-]+)/gi,
@@ -545,7 +560,7 @@ function speechLabels(text) {
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )`?([45]\d\d)`?s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1$2 responses")
     // "Some 404s", "no 403s or 429s" and "the brief 404s" count responses.
     // A bare "404s" after a verb or a colon can still be a duration.
-    .replace(/\b(?:some|any|no|these|those|the|more|fewer|further|remaining|repeated|occasional|briefs?|notes?|quick-notes?|visits?) (?:`?[45]\d\d`?s(?:, |,? (?:and|or) ))*`?[45]\d\d`?s\b(?!\/| (?:to|per|elapsed|duration|budget|limit|timeout|window|cap|wait|delay|pause|gap|run|mark)\b)/gi,
+    .replace(/\b(?:some|any|no|these|those|the|more|fewer|further|remaining|repeated|occasional|briefs?|notes?|quick-notes?|visits?|merlin|gateway|proxy) (?:`?[45]\d\d`?s(?:, |,? (?:and|or) ))*`?[45]\d\d`?s\b(?!\/| (?:to|per|elapsed|duration|budget|limit|timeout|window|cap|wait|delay|pause|gap|run|mark)\b)/gi,
       list => list.replace(/`?\b([45]\d\d)`?s\b/g, "$1 responses"))
     .replace(/(\b\d+`? Merlin )`?503`?s\b(?! (?:to finish|elapsed|per )|\/)/g, (_, lead) => lead + "503 responses")
     .replace(/(\b\d+`? `?queue[ _]full`?) 429s\b(?! per )/gi, "$1 429 responses")
@@ -784,6 +799,10 @@ function preservesValues(original, said, commits) {
     const sizes = text => text.match(/\b(?:1\/4|3\/8) inch\b/g)?.join(",");
     said = hardware(said);
     if (sizes(expanded) !== sizes(said)) return false;
+  }
+  // "$1.75" can be read as dollars and cents.
+  if (/\$\d+\.\d\d\b/.test(expanded)) {
+    said = said.replace(/\b(\d+) dollars?,?(?: and)? (\d\d) cents\b/gi, "$1.$2").replace(/(?<![\d.])(\d\d) cents\b/gi, "0.$1");
   }
   const spoken = new Map();
   for (const n of numbers(said)) spoken.set(n, (spoken.get(n) ?? 0) + 1);
