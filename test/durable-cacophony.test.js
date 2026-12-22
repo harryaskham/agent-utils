@@ -408,6 +408,100 @@ test("auto-registration infers the checkout's project on the first run, uses a s
   assert.equal(none.calls.length, 2, "asked again after the backoff");
 });
 
+test("archive removes only the visitor, and unarchive restores its saved project after a restart (bd-dd7e73)", async () => {
+  const first = fakeCaco();
+  const session = sessionContext("mine", {}, "/work/p", "Before");
+  const { ctx, env } = session;
+  ctx.env.all = async () => ({ ...env });
+  const module = createCacophonyModule({ env: {}, settings: {}, execFileImpl: first.execFileImpl });
+  await module.commands["caco-agent-register"].run("project=mine", ctx);
+  await module.onArchive(ctx);
+  await module.onArchive(ctx);
+  assert.deepEqual(first.calls.map(call => call[2]), ["register", "deregister"]);
+  assert.deepEqual(first.calls[1].slice(3), ["--id", "visiting-abc", "--json"]);
+  assert.deepEqual(env, {});
+  assert.equal(await ctx.state.get("identity"), undefined);
+  assert.equal(await ctx.state.get("deregistered"), undefined);
+  await module.commands["caco-runtime"].run("", ctx);
+  assert.match(session.notices.at(-1), /archived visiting-abc in mine/);
+
+  const second = fakeCaco({ id: "visiting-back" });
+  const again = createCacophonyModule({ env: {}, settings: { project: "other" }, execFileImpl: second.execFileImpl });
+  session.setSessionName("After");
+  await again.onUnarchive(ctx);
+  await again.onUnarchive(ctx);
+  assert.deepEqual(second.calls, [["caco", "agent", "register", "--project", "mine", "--session-id", "mine",
+    "--checkout-root", "/work/p", "--session-name", "After", "--ahp-host", "pi-daemon", "--json"]]);
+  assert.deepEqual(env, { CACO_AGENT_ID: "visiting-back", CACO_PROJECT: "mine" });
+  assert.equal((await ctx.state.get("identity")).agentId, "visiting-back");
+  assert.equal(await ctx.state.get("archivedVisitor"), undefined);
+});
+
+test("archive waits for first registration, blocks another run and respects a manual opt-out while archived", async () => {
+  const caco = fakeCaco();
+  const module = createCacophonyModule({ env: {}, settings: { autoRegister: true, project: "p" }, execFileImpl: caco.execFileImpl });
+  const { ctx, env } = sessionContext();
+  const start = () => module.observe({ type: "agent_start" }, ctx);
+  await Promise.all([start(), module.onArchive(ctx), start()]);
+  assert.deepEqual(caco.calls.map(call => call[2]), ["register", "deregister"]);
+  await module.commands["caco-agent-deregister"].run("", ctx);
+  await module.onUnarchive(ctx);
+  await start();
+  assert.deepEqual(env, {});
+  assert.equal(caco.calls.length, 2);
+  assert.equal(await ctx.state.get("archivedVisitor"), undefined);
+  assert.ok(await ctx.state.get("deregistered"));
+});
+
+test("marks ignore fresh, managed, disabled, explicitly deregistered and foreign sessions", async () => {
+  const caco = fakeCaco();
+  const options = { env: {}, settings: { autoRegister: true, project: "p" }, execFileImpl: caco.execFileImpl };
+  const module = createCacophonyModule(options);
+  const visitor = { CACO_AGENT_ID: "visiting-parent", CACO_PROJECT: "p" };
+  const clone = sessionContext("clone", visitor);
+  const parent = { sessionId: "parent", agentId: "visiting-parent", project: "p" };
+  await clone.ctx.state.set("identity", parent);
+  await clone.ctx.state.set("archivedVisitor", parent);
+  const optedOut = sessionContext("out");
+  await module.commands["caco-agent-deregister"].run("", optedOut.ctx);
+  const managed = sessionContext("native", { CACO_AGENT_ID: "controller", CACO_PROJECT: "p" });
+  for (const { ctx, env } of [clone, managed, optedOut, sessionContext("fresh")]) {
+    const before = { ...env };
+    await module.onArchive(ctx);
+    await module.onUnarchive(ctx);
+    assert.deepEqual(env, before);
+  }
+  const disabled = createCacophonyModule({ ...options, env: { DISABLE_PI_CACO: "1" } });
+  await disabled.onArchive(sessionContext("off", visitor).ctx);
+  assert.deepEqual(caco.calls, []);
+});
+
+test("archive of a migrated visitor: preserve on refusal, do not revive a stale id, retry a failed restore", async () => {
+  const visitor = { CACO_AGENT_ID: "visiting-tui", CACO_PROJECT: "original" };
+  const { ctx, env } = sessionContext("migrated", visitor);
+  const moduleFor = caco => createCacophonyModule({ env: {}, settings: {}, execFileImpl: caco.execFileImpl });
+  const refused = moduleFor(fakeCaco({ deregister: () => ({ code: "busy" }) }));
+  await assert.rejects(refused.onArchive(ctx), /busy/);
+  assert.deepEqual(env, visitor);
+  assert.equal(await ctx.state.get("archivedVisitor"), undefined);
+
+  const gone = fakeCaco({ deregister: () => ({ code: "agent_not_found" }) });
+  const stale = sessionContext("stale", visitor);
+  await moduleFor(gone).onArchive(stale.ctx);
+  await moduleFor(gone).onUnarchive(stale.ctx);
+  assert.deepEqual(gone.calls.map(call => call[2]), ["deregister"]);
+  assert.deepEqual(stale.env, {});
+
+  const ok = fakeCaco();
+  await moduleFor(ok).onArchive(ctx);
+  await assert.rejects(moduleFor(fakeCaco({ fail: true })).onUnarchive(ctx), /daemon unavailable/);
+  assert.deepEqual(env, {});
+  assert.equal((await ctx.state.get("archivedVisitor")).project, "original");
+  await moduleFor(ok).commands["caco-agent-register"].run("", ctx);
+  assert.deepEqual(env, { CACO_AGENT_ID: "visiting-abc", CACO_PROJECT: "original" });
+  assert.equal(await ctx.state.get("archivedVisitor"), undefined);
+});
+
 test("/caco-agent-deregister removes the registration, and the session stays unregistered until the operator registers it", async () => {
   const caco = fakeCaco({ id: "visiting-auto" });
   const module = createCacophonyModule({ env: { PI_CACO_AUTO_REGISTER: "1", CACO_PROJECT: "home", CACO_BIN: "/opt/caco", HOME: "/nonexistent" }, settings: {}, execFileImpl: caco.execFileImpl, now: () => 7 });

@@ -97,6 +97,20 @@ Manual and startup registration share the same in-flight request, durable receip
 
 TUI Pi keeps the choice as a `deregistered` receipt in the session; the Durable module keeps it as `deregistered` in its module state. `ag sessions` and the dash's Sessions view show each pi-daemon session's registration and can register or deregister several at once (see [`ag`](ag.md)).
 
+### Archiving a pi-daemon session
+
+With the host's archive hooks (pi-daemon bd-9139a3), changing the session's archive mark
+by `/archive`, the sidebar or another client also removes its visiting registration. This
+does not stop the session or release its bead claims. `/unarchive` registers it again in
+the saved project, even when automatic registration is off. The module uses the current
+session name and checkout and takes the identity Cacophony returns. Managed agents,
+sessions that never registered and deliberate `/caco-agent-deregister` opt-outs are left alone.
+
+The mark commits first. A failed deregistration leaves the identity in place; if restoring
+fails, `/caco-runtime` shows the saved visitor and `/caco-agent-register` retries. Use
+`/caco-agent-deregister` to opt out instead. Hooks do not run retroactively for sessions
+already archived, or on older hosts.
+
 ## Durable / pi-daemon registration
 
 `extensions/durable/cacophony.mjs` provides the equivalent `/caco-agent-register` (with the same project inference) and `/caco-runtime` commands for Durable sessions. With auto-registration enabled, it registers on the session's first agent run, in the configured project (the worker's `CACO_PROJECT` or `CACOPHONY_PROJECT`, `agentUtils.cacophony.project`, or the session's own variables), or else the one the checkout's git remotes match. A session that is created, cloned or moved without a turn never registers. It passes the session's `cwd` as both the CLI working directory and `--checkout-root`, never the worker/server directory. It requires per-session environment support (pi-daemon 1.12+) and session directory metadata (1.13+).
