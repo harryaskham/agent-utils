@@ -1,8 +1,8 @@
-// Durable adaptor: image_share, audio_share and tendril_capture for pi-daemon
+// Durable adaptor: image_share, audio_share, audio_describe and tendril_capture for pi-daemon
 // sessions (bd-647b05).
 //
 // List this file in a pi-daemon profile's `extensions:`. It exports a Durable
-// `extension` whose tools share media with the operator through
+// `extension` whose share tools send media to the operator through
 // `details.media` (pi-daemon AHP-MEDIA); all behaviour lives in
 // ../lib/durable-media.js over the same image/audio archive, Tendril capture and
 // audio playback cores the TUI tools use. It never imports Pi TUI APIs.

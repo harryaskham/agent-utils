@@ -1,4 +1,4 @@
-// Durable media core (bd-647b05): image_share, audio_share and tendril_capture
+// Durable media core: image_share, audio_share, audio_describe and tendril_capture
 // as pi-daemon Durable tools.
 //
 // A Durable tool shares media with the operator by returning
@@ -16,6 +16,8 @@
 // This module never imports a Pi TUI API. Tools receive pi-daemon's
 // `(args, api, context)`: `api.callId`, `api.conversationId` and `api.env`
 // (the session's ExecutionEnv: `cwd` and `exec`), and `context.abortSignal`.
+import { audioDescribeTool, describeAudio, readSessionAudio } from "./audio-describe.js";
+import { audioModelsFromSettings, DAEMON_SESSION_MEDIA_SYMBOL } from "./voice-audio-input.js";
 import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
@@ -400,6 +402,26 @@ export function createDurableMedia({
         additionalProperties: false,
       },
       execute: shareAudio,
+    },
+    {
+      ...audioDescribeTool,
+      execute(args, api, context) {
+        const models = api.models;
+        const bridge = globalThis[DAEMON_SESSION_MEDIA_SYMBOL];
+        return describeAudio(args, {
+          registry: {
+            find(provider, id) {
+              const model = models?.getModel(provider, id);
+              return model && bridge?.supportsAudio?.(model) !== false ? model : undefined;
+            },
+            complete: (model, input, options) => models.completeSimple(model, input, options),
+          },
+          read: (path) => readSessionAudio(path, api.env, context),
+          audioModels: audioModelsFromSettings({}, env),
+          ffmpeg: executables.ffmpeg,
+          signal: context?.abortSignal,
+        });
+      },
     },
     {
       name: "tendril_capture",

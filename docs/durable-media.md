@@ -1,13 +1,14 @@
 # Media sharing in pi-daemon sessions
 
 `extensions/durable/media.mjs` is a pi-daemon extension module that lets agents in
-Durable sessions share images and audio with the operator, as interactive Pi agents do
-with Agent Utils' sharing tools:
+Durable sessions share media with the operator or get a one-shot listening opinion,
+just as they can in standalone Pi:
 
 | Tool | What it does |
 | --- | --- |
 | `image_share` | Shares an image file or base64 image with the operator. |
 | `audio_share` | Shares an audio file, base64 audio or raw PCM (wrapped as WAV), and can also play it on the host. |
+| `audio_describe` | Sends one or more clips and a question to Astra and returns its text without sharing or saving the audio. |
 | `tendril_capture` | Captures a Tendril window or display, returns it to the model to look at, shares it with the operator, or both. |
 
 Shared media is stored with the session and shown by every client: Culture, `/web` and
@@ -41,7 +42,7 @@ TUI API.
 
 ## How sharing works
 
-Each tool returns the media in its result's `details.media`:
+Share tools return the media in their result’s `details.media`:
 
 ```js
 {
@@ -68,6 +69,38 @@ Give exactly one of `path` or `data`. A relative path is resolved from the sessi
 directory, and `~` and a leading `@` are accepted. The type is detected from the bytes
 (PNG, JPEG, GIF, WebP, BMP), falling back to `mimeType` or the file extension (for
 example SVG). The title is `title`, then `label`, then the file name.
+
+### `audio_describe`
+
+Use this when the current model cannot hear audio, or for an independent
+opinion. No subagent or model switch is needed.
+
+```js
+audio_describe({ paths: ["rough.wav"] })
+audio_describe({
+  paths: ["mix-07.flac", "mix-08.flac"], offset: 47, limit: 12,
+  prompt: "Which drop hits harder, A or B? Is that just loudness? What would you change?"
+})
+```
+
+One request goes to `github-copilot/gpt-6.3-astra` using the host's Pi
+model registry. Clips are labelled A through H in path order. Astra gets
+the optional prompt and the selected sounds together, without filenames,
+source tags or the calling agent's conversation. The default is to describe
+what stands out and compare differences. Give any needed context in the
+prompt. Subjective judgements are listening notes, not measurements.
+
+- The tool reads 1–8 local files from the session environment, up to 64 MiB
+  each. Use WAV, MP3, FLAC, Ogg/Opus, M4A, WebA or raw `.pcm` (24 kHz
+  mono s16le). `offset` and `limit` apply to **each** file in seconds,
+  defaulting to start through end. Reported times are relative to the excerpt.
+- ffmpeg encodes stereo Opus at 128 kbit/s without loudness normalization.
+  All clips together must fit 10 MiB encoded (about ten minutes). Shorten
+  `limit` if necessary. A bad or missing clip fails the entire comparison.
+- Only the tool arguments and text reply enter the conversation. No playback,
+  reel entry, media attachment, archive or later audio replay. This **does**
+  send audio to the model provider. It requires access to Astra and enabled
+  audio input; it never substitutes a text-only model or transcription.
 
 ### `audio_share`
 
@@ -140,6 +173,8 @@ apart; sessions sharing a directory share a folder.
 
 ## Testing
 
+`test/audio-describe.test.js` checks blind comparisons, excerpt timing, input
+validation and failure handling with fake models and no playback.
 `test/durable-media.test.js` runs the tools against a fake Durable host. It checks
 `details.media` and the model's text, PCM-to-WAV conversion, archive receipts,
 capture image content, and Tendril through a fake ExecutionEnv. It also checks that the
