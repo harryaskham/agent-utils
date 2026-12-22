@@ -268,22 +268,49 @@ function evaluationLabels(text) {
   const tally = (span, part, total) => +total > 0 && +part <= +total ? part + " of " + total : span;
   // A pipeline/build pair (649/5434624) can have a job label too.
   const shard = (span, part, total) => total.length < 7 && +part > 0 && +part <= +total ? "shard " + part + " of " + total : span;
+  // The marked items in a shard series share a denominator. A nearby
+  // date or an unrelated pipeline job is not part of the series.
+  if (/\b(?:shards?|HAB|allowlisted (?:mid-series )?prune)\b/i.test(text)) {
+    text = text.replace(/`([1-9]\d*)\/([1-9]\d{0,5})`/g, (span, part, total, at, source) => {
+      const left = source.slice(Math.max(0, at - 360), at);
+      const right = source.slice(at + span.length);
+      const prev = left.match(/(?:approved running (?:`\d+\/\d+`, ){0,12}`\d+\/(\d+)`(?:, | \(and )|(?:pause after|cleared|Shards) `\d+\/(\d+)`(?: or | and | \([^()\n]{1,120}\) for ))$/);
+      if ((prev && (prev[1] || prev[2]) === total)
+        || /\b(?:cleared|pause after|prune (?:allowlisted archives after|after|before|prior to)|free (?:check|measurement) after|approved running|unstarted) $/i.test(left)
+        || /^(?: watcher active\b|: (?:\*\*)?\d+\/\d+ graded\b)/.test(right)) return shard(span, part, total);
+      return span;
+    });
+  }
+  if (/\| *(?:Preferred new model|Exact nights) *\|/i.test(text)) {
+    let columns;
+    text = text.split("\n").map(line => {
+      if (!line.trimStart().startsWith("|")) { columns = undefined; return line; }
+      const cells = line.split("|");
+      if (!columns) columns = cells.map(cell => /^(?:Preferred new model|Exact nights)$/i.test(cell.trim()));
+      return cells.map((cell, i) => columns[i] ? cell.replace(/(?<=^ *(?:\*\*)?)(\d+)\/(\d+)(?=(?:\*\*)? *$)/, tally) : cell).join("|");
+    }).join("\n");
+  }
   return text
+    .replace(/\bpre-`([1-9]\d*)\/([1-9]\d{0,5})` read-only `C:` check\b/g,
+      (span, part, total) => +part <= +total ? "read-only `C:` check before shard " + part + " of " + total : span)
+    .replace(/`(\d+)\/(\d+)`(?= PatientIQ HTTP | passes; running CUA-exercised )/g, tally)
     .replace(/`(\d+\.\d+)\/(\d+\.\d+)`(?= points\b| \(`?\d+(?:\.\d+)?%`? weighted\b)/gi, tally)
     .replace(/`(\d+)\/(\d+)`(?= interactive on `\d{8}\.| baseline\b| \/ `\d+` steps\b)/gi, tally)
     .replace(/(?<=\bfaster on )`(\d+)\/(\d+)`/gi, tally)
     .replace(/(?<=\bon task )(\d+)\/(\d+)(?= \(`[\w.-]+\/[a-f\d]{8}`\))/gi, tally)
     .replace(/(?<=\bstanding by for )`(\d+)\/(\d+)`(?= \(`b\d+`\))/gi, shard)
-    .replace(/(?<=\b(?:Evals (?:proceeding to|launching)|Services CLEAR for) )`(\d+)\/(\d+)`(?=[).,;]|$)/gi, shard)
+    .replace(/(?<=\b(?:Evals (?:proceeding to|launching)|Services CLEAR for|CLEAR to launch) )`(\d+)\/(\d+)`(?=[).,;]|$)/gi, shard)
     .replace(/(?<=`b\d+` \()`(\d+)\/(\d+)`(?=\))/g, shard)
     .replace(/(?<=\bonly )(\d+)\/(\d+)(?= hit `window state changed`)/gi, tally)
     .replace(/(?<!\bshard )`(\d+)\/(\d+)`(?= \(`hab-[\w-]+`| also shows `no_executor`| \+ `\d+\/\d+-tail)/gi, shard)
-    .replace(/(?<=\bHAB )(\d+)\/(\d+)(?=:| retry\b| independently verified\b)/g, shard)
-    .replace(/(?<=\bHAB shard \d+ of \d+ independently verified\. CLEAR sent for )(\d+)\/(\d+)\b/g, shard)
+    .replace(/(?<=\bHAB )([1-9]\d*)\/([1-9]\d{0,5})-tail\b/g,
+      (span, a, n) => +a <= +n ? shard(span, a, n) + " tail" : span)
+    .replace(/(?<=\bHAB )`?(\d+)\/(\d+)`?(?=:| retry\b| independently verified\b| running\b| interrupted\b| cleared for\b)/g, shard)
+    .replace(/(?<=\bHAB shard \d+ of \d+ (?:independently verified\. (?:Teardown )?CLEAR sent for|cleared for) )`?(\d+)\/(\d+)`?(?![\w/-])/g, shard)
     .replace(/^(\| *(?:Passed|Tasks with actions) *\| *)(\d+)\/(\d+)( *\| *)(\d+)\/(\d+)(?= *\|)/gmi,
       (span, label, a, n, sep, b, m) => n === m && +n && +a <= +n && +b <= +n ? label + a + " of " + n + sep + b + " of " + n : span)
-    .replace(/`(\d+)\/(\d+)` of the (`\d\d:\d\d–\d\d:\d\dZ`) failed visits\b/g,
-      (span, a, n, time) => +n && +a <= +n ? a + " of " + n + " failed visits from " + time : span)
+    .replace(/`(\d+)\/(\d+)` of the (`\d\d:\d\d–\d\d:\d\dZ`)( \d{1,2} [A-Z][a-z]{2})? failed visits\b/g,
+      (span, a, n, time, date) => +n && +a <= +n ? a + " of " + n + " failed visits from " + time + (date || "") : span)
     .replace(/(\btranscription errors fell from )(\d+) to (\d+) out of (\d+) words\b/gi,
       (span, lead, a, b, n) => +n && +a <= +n && +b <= +n ? lead + a + " of " + n + " to " + b + " of " + n + " words" : span);
 }
@@ -292,7 +319,20 @@ function evaluationLabels(text) {
 // handle following its label is opaque, not another "choice" or a quantity.
 // Only collapse a complete standalone handle, never a path component.
 function speechLabels(text) {
-  text = evaluationLabels(text);
+  text = evaluationLabels(text)
+    .replace(/\b(Word error rate) ↓(?= *\|)/g, "$1 (lower is better)")
+    .replace(/\b(Voice similarity) ↑(?= *\|)/g, "$1 (higher is better)")
+    .replace(/\bCPU affinity to (\d+)–(\d+)\b/g, "CPU affinity to cores $1 through $2")
+    .replace(/\b(Compat checks|listening comparison|singing split) (\d+)–(\d+)\b/g, "$1 $2 to $3")
+    .replace(/\b(\d+)–(\d+) (tok\/s|tokens per second|uninterrupted hours)\b/g, "$1 to $2 $3")
+    .replace(/\bfeedback on (\d+)v(\d+)–(\d+)\b/g, "feedback on track $1 versions $2 to $3")
+    .replace(/(?<=\btrack \d+(?:['’]s)? |\blistening claims for )v(\d+)–(\d+)\b(?!\/)/gi, "versions $1 to $2")
+    .replace(/\bv(\d+)–(\d+)(?= working duplicates\b)/g, "versions $1 to $2")
+    .replace(/\b(\d+):([0-5]\d)⅓ breakdown\b/g, "$1 minutes $2 and a third seconds breakdown");
+  if (text.includes("EV2 rollout")) {
+    text = text.replace(/`(20\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])`(?= HMS EV2 rollout | `\d{7}` is awaiting approval)/g,
+      (_, year, month, day) => day + " " + "January February March April May June July August September October November December".split(" ")[+month - 1] + " " + year);
+  }
   // The preobserve QA harness prints calls and sends for each gate
   // state. In particular "during 1/0" is not a pass rate.
   text = text.replace(/`valid \d+\/\d+, closed \d+\/\d+, reopened \d+\/\d+, during \d+\/\d+, new speech \d+\/\d+, clear \d+\/\d+`/g,
@@ -355,6 +395,8 @@ function speechLabels(text) {
     .replace(/(?<![\w./])(\d+)\/(\d+)(?= hosted Web `?\/[\w./-]+)/gi,
       (span, part, total) => +total > 0 && +part <= +total ? part + " of " + total : span)
     .replace(/\b(API) ([45]\d\d)s\b(?= (?:to finish|per loop|elapsed\b))/gi, "$1 $2 seconds")
+    .replace(/(?<=\bobserved |\btransient )([45]\d\d)s\b(?= (?:per loop\b|to finish\b|duration\b|elapsed\b))/gi, "$1 seconds")
+    .replace(/\b(the observed|transient) `?([45]\d\d)`?s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1 $2 responses")
     .replace(/\b(API) ([45]\d\d)s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1 $2 responses")
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )([45]\d\d)s\b(?= (?:to finish|per loop|elapsed\b))/gi, "$1$2 seconds")
     .replace(/(\b(?:GET|POST)`? brief |hosted Web `?\/[\w./-]+`? )`?([45]\d\d)`?s\b(?! (?:to |per |elapsed\b|duration\b)|\/)/gi, "$1$2 responses")
@@ -389,7 +431,7 @@ function speechLabels(text) {
       .replace(/(\[\d+(?:st|nd|rd|th) hit\] = )`(\d+\.\d+) m`/gi, "$1$2 minutes")
       .replace(/(\bduplicates )`(\d{7,})`\/`(\d{7,})` = `(\d+\.\d+) m`/gi, "$1$2 and $3 = $4 minutes")
       .replace(/`(\d+\.\d+) m`(?= PR supersedence cancel\b| in this window from `#\d+)/gi, "$1 minutes")
-      .replace(/(\bDay \d+ (?:weekend )?)`(\d+\.\d+) m`/gi, "$1$2 minutes")
+      .replace(/(\b(?:Day \d+ (?:(?:weekend|red-main) )?|\d{1,2} [a-z]{3} weekend ))`(\d+\.\d+) m`/gi, "$1$2 minutes")
       .replace(/\bquick-passed \(mean `(\d+\.\d+) m`\)/g, "quick-passed (mean $1 minutes)");
   }
   text = text.replace(/(`(?:[\w.-]+\/)+[a-f\d]{8}`(?:\*\*)?(?: \(?| (?:PASS|ran) (?=\d+st[;!,. )])|(?: PASS)?, (?=\d+st, `?\d+(?:\.\d+)? s\b)))(\d+)st\b/gi,
@@ -606,6 +648,12 @@ function preservesValues(original, said, commits) {
   }
   for (const [, path, code] of original.matchAll(/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/[^\s`]*)`? ([45]\d\d) responses\b/g)) {
     if (!said.includes(path) || said.includes(path + " " + code + " seconds")) return false;
+  }
+  // The same digits can be an elapsed interval. "503 responses per
+  // loop" preserves the number but changes the measurement.
+  for (const [, code] of original.matchAll(/\b(?:observed|transient) ([45]\d\d) seconds (?:per loop|to finish|duration|elapsed)\b/gi)) {
+    const duration = new RegExp("\\b" + code + "(?:s| seconds?)\\b", "i");
+    if (!duration.test(said)) return false;
   }
   // A report can include both a status and a genuine wait of the same
   // length. Do not allow an extra duration for a labelled response.

@@ -608,6 +608,31 @@ test("separate route statuses, paired pipeline IDs and source ranges before vali
     ["`29` graded = **`122.0/352.0` (`34.66%` weighted all-graded)**.", "`29` graded = **122.0 of 352.0 (`34.66%` weighted all-graded)**."],
     ["Standing by for `649/5434624` (`b1`) and `b2` (`3/18`).", "Standing by for `649/5434624` (`b1`) and `b2` (shard 3 of 18)."],
     ["Awaiting Services CLEAR for `4/18`. HAB 4/18 retry: Evals launching `4/18`.", "Awaiting Services CLEAR for shard 4 of 18. HAB shard 4 of 18 retry: Evals launching shard 4 of 18."],
+    ["HAB `5/18` running. Shard `5/18` booted cleanly; prune after `8/18`.", "HAB shard 5 of 18 running. Shard `5/18` booted cleanly; prune after shard 8 of 18."],
+    ["HAB 4/18 independently verified. Teardown CLEAR sent for 5/18.", "HAB shard 4 of 18 independently verified. Teardown CLEAR sent for shard 5 of 18."],
+    ["Evals launched HAB Shard `5/18` and will pause after `8/18` or `9/18` for a guarded mid-series prune.", "Evals launched HAB Shard `5/18` and will pause after shard 8 of 18 or shard 9 of 18 for a guarded mid-series prune."],
+    ["Across the last 4 shards, `ctrl` approved running `5/18`, `6/18`, `8/18` (and `9/18` if comfortable), then pausing for one allowlisted mid-series prune before `10/18`.", "Across the last 4 shards, `ctrl` approved running shard 5 of 18, shard 6 of 18, shard 8 of 18 (and shard 9 of 18 if comfortable), then pausing for one allowlisted mid-series prune before shard 10 of 18."],
+    ["Services aligned on `C:` free check after `8/18` before any allowlisted prune; `5/18` watcher active.", "Services aligned on `C:` free check after shard 8 of 18 before any allowlisted prune; shard 5 of 18 watcher active."],
+    ["Services cleared teardown (`m1977`); pre-`5/18` read-only `C:` check showed ~19 GB free (safe for 4 shards before next guarded prune).", "Services cleared teardown (`m1977`); read-only `C:` check before shard 5 of 18 showed ~19 GB free (safe for 4 shards before next guarded prune)."],
+    ["HAB `5/18` interrupted on Task 1. Run the remaining `7` unstarted `5/18` tasks.", "HAB shard 5 of 18 interrupted on Task 1. Run the remaining `7` unstarted shard 5 of 18 tasks."],
+    ["HAB 5/18-tail is underway for the seven unstarted tasks.", "HAB shard 5 of 18 tail is underway for the seven unstarted tasks."],
+    ["Date: 4/18. Reply by `5/18`. Keep `logs/5/18` and `649/5434624`.", "Date: 4/18. Reply by `5/18`. Keep `logs/5/18` and `649/5434624`."],
+    ["Signing latency is a strong candidate for the observed 503s, but not yet proven.", "Signing latency is a strong candidate for the observed 503 responses, but not yet proven."],
+    ["All three transient `503`s. Waited 503s. Observed 503s per loop.", "All three transient 503 responses. Waited 503s. Observed 503 seconds per loop."],
+    ["`0/200` of the `05:10–05:20Z` 21 Dec failed visits had any Merlin event.", "0 of 200 failed visits from `05:10–05:20Z` 21 Dec had any Merlin event."],
+    ["44.82 settled job-min. 20 Dec weekend `109.47 m`, Day 1 red-main `609.27 m`. Including `3/3` (`100%`, `11.70 m` = `26.1%` of this window). Walked 3.5 m.", "44.82 settled job-min. 20 Dec weekend 109.47 minutes, Day 1 red-main 609.27 minutes. Including `3/3` (`100%`, `11.70 minutes` = `26.1%` of this window). Walked 3.5 m."],
+    ["| Blind comparison | Preferred new model |\n|---|---:|\n| Sustained vowels against real singers | **15/16** |\n| Longer sung phrases | **11/16** |\n| Short sung phrases | **8/16** |\n| Spoken sentences | **4/16** |", "| Blind comparison | Preferred new model |\n|---|---:|\n| Sustained vowels against real singers | **15 of 16** |\n| Longer sung phrases | **11 of 16** |\n| Short sung phrases | **8 of 16** |\n| Spoken sentences | **4 of 16** |"],
+    ["| Strategy | Regular window | Exact nights | Largest adjustment |\n|---|---|---:|---:|\n| Most exact | 20:30–04:30 | 5/7 | 2h |\n| Least shift | 21:30–05:30 | 4/7 | 1h |", "| Strategy | Regular window | Exact nights | Largest adjustment |\n|---|---|---:|---:|\n| Most exact | 20:30–04:30 | 5 of 7 | 2h |\n| Least shift | 21:30–05:30 | 4 of 7 | 1h |"],
+    ["| Date | Exact nights |\n|---|---|\n| 5/7 | 4/7 |", "| Date | Exact nights |\n|---|---|\n| 5/7 | 4 of 7 |"],
+    ["Choose 4–9 uninterrupted hours. Compat checks 1253–1260 for telepath-capabilities all passed.", "Choose 4 to 9 uninterrupted hours. Compat checks 1253 to 1260 for telepath-capabilities all passed."],
+    ["200–300 tok/s on Qwen4. Patched Crimson 172–292 tok/s. CPU affinity to 16–19.", "200 to 300 tok/s on Qwen4. Patched Crimson 172 to 292 tok/s. CPU affinity to cores 16 through 19."],
+    ["| Metric | Old | New |\n|---|---|---|\n| Word error rate ↓ | 1.13% | **1.03%** |\n| Voice similarity ↑ | **0.833** | 0.817 |", "| Metric | Old | New |\n|---|---|---|\n| Word error rate (lower is better) | 1.13% | **1.03%** |\n| Voice similarity (higher is better) | **0.833** | 0.817 |"],
+    ["I withdraw all listening claims for v18–22 and the track 10 v22–23 previews. Track 10’s v1–21 working duplicates.", "I withdraw all listening claims for versions 18 to 22 and the track 10 versions 22 to 23 previews. Track 10’s versions 1 to 21 working duplicates."],
+    ["Next is the 2:13⅓ breakdown. Tracks 01–08 remain untouched by me.", "Next is the 2 minutes 13 and a third seconds breakdown. Tracks 01–08 remain untouched by me."],
+    ["Dragon staging (`20261215` HMS EV2 rollout `6443208` expired on approval; `20261217` `6462528` is awaiting approval).", "Dragon staging (15 December 2026 HMS EV2 rollout `6443208` expired on approval; 17 December 2026 `6462528` is awaiting approval)."],
+    ["Both agree on `1/1` PatientIQ HTTP `200`.", "Both agree on 1 of 1 PatientIQ HTTP `200`."],
+    ["Services for CLEAR to launch `5/18`. HAB `5/18` cleared for `6/18`.", "Services for CLEAR to launch shard 5 of 18. HAB shard 5 of 18 cleared for shard 6 of 18."],
+    ["HAB `649/5434624` running. Date `4/18`, `5/18`.", "HAB `649/5434624` running. Date `4/18`, `5/18`."],
     ["HAB 3/18 independently verified. CLEAR sent for 4/18.", "HAB shard 3 of 18 independently verified. CLEAR sent for shard 4 of 18."],
     ["`chrome/bb5e4c0d` PASS 8st; `multi_apps/deec51c9` ran 17st.", "`chrome/bb5e4c0d` PASS 8 steps; `multi_apps/deec51c9` ran 17 steps."],
     ["Only 1/5 hit `window state changed`.", "Only 1 of 5 hit `window state changed`."],
@@ -741,6 +766,17 @@ test("counted status responses retain the route and are not durations", async ()
     const input = "3 GET /visits 503s.";
     const w = createSpeechRewriter({ settings, env, fetchImpl: async () => reply({ rewritten_text: said }) });
     assert.equal(await w.rewrite(input, { priority: "p1" }), said.includes("/visits 503 responses") ? said : "fallback " + input);
+  }
+});
+
+test("transient errors and measured intervals cannot swap labels", async () => {
+  for (const [input, wrong] of [
+    ["All three transient `503`s.", "All three transient 503 seconds."],
+    ["Observed 503s per loop.", "Observed 503 responses per loop."],
+    ["HAB 5/18-tail is underway.", "HAB May 18 tail is underway."],
+  ]) {
+    const w = createSpeechRewriter({ settings, env, lookup: async () => ({}), fetchImpl: async () => reply({ rewritten_text: wrong }) });
+    assert.equal(await w.rewrite(input, { priority: "p1" }), "fallback " + input);
   }
 });
 
