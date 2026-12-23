@@ -11,7 +11,7 @@ import { synthesizeOpenAiSpeech } from "../extensions/lib/tts-openai.js";
 
 const LIST = [
   { name: "harper", provider: "azure", voice: "en-US-Harper", model: "MAI-Voice-2.1-Flash", "provider-voice": "en-US-Harper:MAI-Voice-2.1-Flash" },
-  { name: "studio", provider: "azure", voice: "en-GB-Emily", "provider-voice": "en-GB-Emily:MAI-Voice-2.1", style: "narrator", styledegree: 0.92, speed: 1.01, finish: "studio" },
+  { name: "studio", provider: "azure", voice: "en-GB-Emily", lang: "en-GB", pitch: -1, "provider-voice": "en-GB-Emily:MAI-Voice-2.1", style: "narrator", styledegree: 0.92, speed: 1.01, finish: "studio" },
   { name: "reverb", provider: "openai", endpoint: "http://127.0.0.1:1242", model: "reverb", voice: "asmr", "provider-voice": "asmr", speed: 1 },
   { name: "keyed", provider: "openai", endpoint: "http://127.0.0.1:1243", "api-key-env": "OTHER_KEY", voice: "asmr", "provider-voice": "asmr" },
 ];
@@ -29,6 +29,21 @@ test("a name holds the provider's own voice, and what is typed beside it wins", 
   const studio = apply(harper, { voice: "studio", speed: "1.2" });
   assert.deepEqual([studio.voice, studio.style, studio.styleDegree, studio.speed], ["en-GB-Emily:MAI-Voice-2.1", "narrator", 0.92, 1.2]);
   assert.equal(apply(studio, { voice: "harper" }).style, null, "no style left behind");
+});
+
+test("a voice takes its own speed, language and pitch with it when it goes", () => {
+  const delivery = (c) => [c.speed, c.lang, c.pitch, c.style, c.styleDegree];
+  const first = { ...start(), lang: "en-US", style: "hopeful", styleDegree: 1.5 };
+  const studio = apply(first, { voice: "studio" });
+  assert.deepEqual(delivery(studio), [1.01, "en-GB", -1, "narrator", 0.92]);
+  assert.deepEqual(delivery(apply(studio, { voice: "harper" })), [1.4, "en-US", undefined, null, 1.5]);
+  assert.deepEqual(delivery(apply(studio, { voice: "en-US-Iris:MAI-Voice-2" })), delivery(first), "a voice not listed");
+  const keyed = apply(studio, { voice: "keyed" });
+  assert.deepEqual([keyed.speed, keyed.lang, keyed.pitch], [1.4, undefined, undefined], "on a second service");
+  assert.deepEqual(delivery(apply(keyed, { voice: "harper" })).slice(0, 3), [1.4, "en-US", undefined], "and back");
+  const faster = apply(studio, { speed: "2" });
+  assert.equal(faster.speed, 2);
+  assert.equal(apply(faster, { voice: "harper" }).speed, 2, "a speed typed meanwhile is the listener's");
 });
 
 test("a private server is never sent the usual key, and nothing of it stays behind", async () => {

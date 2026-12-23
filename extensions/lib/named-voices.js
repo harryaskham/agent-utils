@@ -19,16 +19,36 @@ export function namedVoice(word, { env = process.env, list = listed } = {}) {
 }
 
 /**
- * `values` with the named voice's own settings under them, so what was typed beside the name wins. The session's speed
- * stays unless the voice has one: it is the listener's.
+ * `values` with the named voice's own settings under them, so what was typed beside the name wins. The speed of
+ * `session` stays unless the voice has one, on another service too: it is the listener's.
  */
-export function withNamedVoice(values, voice) {
+export function withNamedVoice(values, voice, session = {}) {
   const { voice: _, ...typed } = values;
   const held = { provider: voice.provider, voice: voice["provider-voice"] ?? voice.voice, style: voice.style ?? "none", role: voice.role ?? "none" };
   if (voice.provider === "azure") held.embedding = voice.embedding ?? "none";
   else { held.model = voice.model ?? "none"; held.instructions = voice.instructions ?? "none"; }
-  for (const key of ["lang", "speed", "pitch", "volume", "styledegree"]) if (voice[key] !== undefined) held[key] = voice[key];
+  for (const key of ["lang", "speed", "pitch", "volume", "styledegree"]) {
+    // An OpenAI-style server would get the others as an instruction to the voice.
+    const value = voice[key] ?? (key === "speed" || voice.provider === "azure" ? session[key] : undefined);
+    if (value != null) held[key] = value;
+  }
   return { ...held, ...typed };
+}
+
+const DELIVERY = {
+  speed: ["speed"], lang: ["lang"], pitch: ["pitch"], volume: ["volume"], role: ["role"], style: ["style"],
+  styleDegree: ["styledegree", "style_degree"], embedding: ["embedding", "speaker", "speakerprofileid", "speaker_profile_id"],
+};
+
+/** How the session speaks by its own settings: all of `config`'s, or those that `typed` has. */
+export function ownDelivery(config, typed) {
+  const fields = Object.keys(DELIVERY).filter((field) => !typed || DELIVERY[field].some((key) => Object.hasOwn(typed, key)));
+  return Object.fromEntries(fields.map((field) => [field, config[field]]));
+}
+
+/** `config` as it was before a named voice brought its own speed, language and so on. */
+export function leaveNamedVoice({ beforeVoice, ...config }) {
+  return { ...config, ...beforeVoice };
 }
 
 /**
