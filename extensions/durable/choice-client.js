@@ -22,8 +22,13 @@
 // session runs choice.mjs's /answer, words go as `/answer ID TEXT` (a module command, run even
 // while the agent works).
 //
+// A question that has something to show, or a recommended choice, is asked with its card
+// (lib/choice-card.js) where pi-client can draw one, and as a plain list anywhere else.
+//
 // It reaches the session through pi-client's ctx.chord (pi-daemon 1.14); in TUI Pi, where
 // choice.js has its own inbox, it does nothing. List it in pi-client's client.extensions.
+
+import { askWithCard, hasCard } from "../lib/choice-card.js";
 
 /** Look again this often while questions wait, for answers given elsewhere. */
 export const CHOICES_POLL_MS = 5_000;
@@ -46,7 +51,7 @@ export function orderQuestions(questions) {
   return [...questions].sort((a, b) => Number(b.blocking !== false) - Number(a.blocking !== false));
 }
 
-export default function choiceClient(pi, { pollMs = CHOICES_POLL_MS, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+export default function choiceClient(pi, { pollMs = CHOICES_POLL_MS, setTimer = setTimeout, clearTimer = clearTimeout, loadKit } = {}) {
   // A view: the questions of the session one pane shows (or, in a client whose widgets are all
   // the client's, of the session the focus is on), its line, and its looking-again.
   const newView = (ctx) => ({ ctx, session: "", questions: [], generation: 0, timer: undefined });
@@ -211,7 +216,17 @@ export default function choiceClient(pi, { pollMs = CHOICES_POLL_MS, setTimer = 
         const choices = Array.isArray(question.choices) && question.choices.length > 0 ? question.choices : undefined;
         // Answers in words only where the session takes them (choice.mjs's /answer).
         const options = choices === undefined ? undefined : question.freeText === true || (await takesWords()) ? [...choices, OWN_ANSWER] : choices;
-        let answer = options === undefined ? await ctx.ui.input(prompt, "Your answer") : await ctx.ui.select(prompt, options);
+        const pick = async () => {
+          if (hasCard(question) && typeof ctx.ui.custom === "function") {
+            try {
+              return await askWithCard(ctx, question, options, { loadKit });
+            } catch {
+              // No card here: the plain list says the same in words.
+            }
+          }
+          return ctx.ui.select(prompt, options);
+        };
+        let answer = options === undefined ? await ctx.ui.input(prompt, "Your answer") : await pick();
         if (answer === OWN_ANSWER) answer = await ctx.ui.input(prompt, "Your answer");
         // Escaping goes back to the list; the question stays pending.
         if (answer === undefined || answer === "") continue;

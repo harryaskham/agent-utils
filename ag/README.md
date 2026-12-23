@@ -514,7 +514,7 @@ The TTS collector follows the same top-level `--local` / `--host` selection as t
 
 ### Answering aloud (ag 0.16, an experiment)
 
-Agents speak, and you talk back. With `ag dash --answers FILE` the TTS tab gets a row, **Answering aloud**, that works out which agent each thing you say was meant for. **It sends nothing.** It is off until **Watch** is pressed there, and hears nothing while it is off. Watching writes down one pick per thing said near an agent's speech, so you can see how often it would have been right; **Right** and **Wrong** on a pick keep the score.
+Agents speak, and you talk back. With `ag dash --answers FILE` the TTS tab gets a row, **Answering aloud**, that works out which agent each thing you say was meant for. It is off until **Watch** is pressed there, and hears nothing while it is off. Watching writes down one pick per thing said near an agent's speech **and sends nothing**, so you can see how often it would have been right; **Right** and **Wrong** on a pick keep the score. A dash set up for it can then go on to **Send** (below).
 
 How it picks:
 
@@ -527,7 +527,16 @@ Who spoke last comes from the player, not from the feed of requests: Pulse says 
 
 Left alone, and only counted: an agent's own voice in the microphone, words while a session is on a `/call`, `/stt` or `/ptt`, words a Lifetail hook took (`hook:NAME` marks), and words inside any marked stretch in Lifetail (`NAME start` … `NAME end`): push to talk, a meeting, or `telepath:ID` for what Telepath took. A mark that comes up to two minutes late still takes its words out of the picks.
 
-A pick is kept for 30 days in `answers.json` in ag's state: when, Lifetail's record numbers, how many words, the agents and the verdict, **never the words**. The page reads the words from Lifetail when it shows a pick, for the dash's own page only.
+**Send** (ag 0.18) is there only when the file has a `send` section, and can be switched on only after you have judged 20 picks. A pick that has an agent, by name or by the judge's choice, then goes to that agent:
+
+- It waits two seconds, and longer while you are speaking. "No", "stop" or "never mind" in that time drops it, and so does **Stop** on the pick. "No, Harbour" sends it to Harbour; if it had already gone, the first agent is told to leave it.
+- Dispatch's receipts are claimed first (`POST /__playground/dispatch`), so nothing goes both from here and from Dispatch. What isn't sent stays in Dispatch as before.
+- Nothing is sent when the judge did not answer, when no Pulse server can be read, or when a session is on a call. If the agent's node doesn't confirm in time, the pick says so and is not sent again.
+- The agent gets your words and one line saying that they were spoken and may be misheard.
+
+**Before you add `send`:** something else that takes your speech, such as Telepath, has to mark what it took (`telepath:ID start` and `end`, within about five seconds), or both will act on it.
+
+A pick is kept for 30 days in `answers.json` in ag's state: when, Lifetail's record numbers, how many words, the agents and the verdict, **never the words**. A message that waits is held in memory only, and is dropped when the dash stops. The page reads the words from Lifetail when it shows a pick, for the dash's own page only.
 
 ```yaml
 # FILE, or services.ag-dash.answers in Home Manager
@@ -538,12 +547,15 @@ judge:                           # optional; OpenAI-compatible, plain http
   url: http://127.0.0.1:4000/v1
   model: gpt-6-luna
   token_file: ~/.config/litellm/key
+# send:                          # offers Send; needs a judge
+#   dispatch: http://127.0.0.1:8765   # the Playground that serves Dispatch
+#   after: 20                    # picks to judge first
 ```
 
 | Route | Does |
 | --- | --- |
 | `GET /api/answers`, `/api/answers/events` | The mode, connections, score and the latest 100 picks; the second streams them as they change |
-| `POST /api/answers/set` | `{"mode": "off"\|"watch"}`, or `{"pick": ID, "verdict": "right"\|"wrong"\|null}` |
+| `POST /api/answers/set` | `{"mode": "off"\|"watch"\|"send"}`, `{"pick": ID, "verdict": "right"\|"wrong"\|null}`, or `{"pick": ID, "stop": true}` for a message that still waits |
 | `POST /api/answers/words` | `{"pick": ID}`: what was said |
 
 ### Home Manager service

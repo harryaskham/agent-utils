@@ -10,7 +10,7 @@ import { audioCommand, controlStreams } from "../extensions/lib/audio-stream-con
 import { audioBacklog } from "../extensions/lib/audio-backlog.js";
 import { runAudioStream } from "../extensions/lib/audio-stream.js";
 import { loopClock, readLoopBlock, watchLoop } from "../extensions/lib/audio-loop.js";
-import { installAudioRead, convertMusic } from "../extensions/lib/audio-file.js";
+import { installAudioRead, convertMusic, READ_HOST } from "../extensions/lib/audio-file.js";
 import { localAudioStream } from "../extensions/lib/local-audio-stream.js";
 import { durableAudioStream } from "../extensions/lib/durable-audio-stream.js";
 import { LocalVoiceAudioStore, localAudioMarkerText, rewriteLocalTuiAudioPayload } from "../extensions/lib/voice-audio-input.js";
@@ -186,6 +186,16 @@ test("no ownership, no capture; an external source never loads or unloads a modu
   await assert.rejects(runAudioStream(audioCommand("stream source=desk", quiet), {
     signal, pulse: {}, spawnImpl() { throw new Error("offline"); },
   }), /offline/);
+});
+
+test("read-host.js supplies the running Pi's read factory where a dynamic import cannot", async (t) => {
+  const ctx = { cwd: await temp(t), model };
+  let reader;
+  const pi = { getActiveTools: () => ["read"], getAllTools: () => [{ name: "read", sourceInfo: { source: "builtin" } }], registerTool(def) { reader = def; } };
+  t.after(() => { delete globalThis[READ_HOST]; });
+  globalThis[READ_HOST] = { createReadToolDefinition: () => ({ name: "read", execute: () => "host" }) };
+  assert.equal(await installAudioRead(pi, ctx, undefined, () => assert.fail()), true);
+  assert.equal(await reader.execute("r", { path: "text.txt" }, undefined, undefined, ctx), "host");
 });
 
 test("standalone read keeps Pi's ordinary read and persists snapshots, not paths or base64", async (t) => {

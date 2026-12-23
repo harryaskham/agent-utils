@@ -30,6 +30,8 @@
 // - A goal whose task is gone without having ended it (the task was lost) is paused, not forgotten.
 // Nothing here imports Durable or Pi.
 
+import { attachmentsParameter, readAttachments, storeAttachments } from "./card-attachments.js";
+import { nextTools } from "./next-tools.js";
 import { DEFAULT_GOAL_MAX_NUDGES, GOAL_LIMIT_PAUSE, GOAL_TASK, LOOPS_DOC, MAX_LOOPS, pausedNote, timestampPrefix } from "./durable-loop.js";
 import { inputOrigin } from "./input-origin.js";
 import { submitBackground, waitForCallEnd } from "./durable-call.js";
@@ -548,8 +550,37 @@ export function createGoalCommands({ task, now = () => Date.now() } = {}) {
   };
 }
 
-/** The agent's goal_done tool. */
-export function createGoalTools({ task, now = () => Date.now() } = {}) {
+/**
+ * What clients draw a finished goal's card from (`details.goalCard`): only where the agent gave
+ * something to show. The pictures and diffs are in `details.media` too, as image_share's are: that
+ * is how they reach clients over AHP, and one that knows nothing of cards still shows the pictures.
+ */
+export function goalCard(ended, { summary, blocked, attachments }) {
+  return {
+    version: 1,
+    goals: ended.map((goal) => ({ number: goal.number, prompt: summarize(goal.prompt, 1_000) })),
+    blocked,
+    summary,
+    attachments,
+  };
+}
+
+/** `2 pictures, 1 link`: what is shown with a goal's end. */
+function countShown(attachments) {
+  const count = (type, one, many) => {
+    const n = attachments.filter((item) => item.type === type).length;
+    return n === 0 ? [] : [`${n} ${n === 1 ? one : many}`];
+  };
+  return [...count("image", "picture", "pictures"), ...count("link", "link", "links"), ...count("diff", "diff", "diffs")].join(", ");
+}
+
+/**
+ * The agent's goal_done tool. `attachments` (pictures, links, a diff) may be given and never need
+ * be: without them the call and its result are what they always were. Nothing about them keeps a
+ * goal from ending: one that cannot be shown is left out, and the result says so. The parameter is
+ * offered with the next Pi update (`next`, lib/next-tools.js), as it changes the tool list.
+ */
+export function createGoalTools({ task, now = () => Date.now(), next = nextTools(), media } = {}) {
   const ops = goalOperations({ task, now });
   const text = (value, details) => {
     const output = [{ type: "text", text: value }];
@@ -566,6 +597,7 @@ export function createGoalTools({ task, now = () => Date.now() } = {}) {
           id: { type: "number", description: "The goal's number (#N). Optional when only one goal is open." },
           summary: { type: "string", description: "What was done (or, when blocked, why it cannot be)." },
           blocked: { type: "boolean", description: "True when the goal cannot be reached." },
+          ...(next ? { attachments: attachmentsParameter("Optional pictures, links or diffs to show the operator with the result.") } : {}),
         },
         required: ["summary"],
         additionalProperties: false,
@@ -584,6 +616,7 @@ export function createGoalTools({ task, now = () => Date.now() } = {}) {
             return { ...text(`No open goal #${which} in this conversation.${own.length ? ` Open: ${own.map((goal) => `#${goal.number}`).join(", ")}.` : ""}`), isError: true };
           }
         }
+        const given = await readAttachments(args.attachments, api.env, context);
         // A tool cannot abort a task: the goal task sees the goal ended once this run ends.
         const result = await ops.end(commit, api.conversationId, which, { summary, blocked, by: "agent" });
         if (result.ambiguous) {
@@ -591,9 +624,27 @@ export function createGoalTools({ task, now = () => Date.now() } = {}) {
         }
         if (result.ended.length === 0) return { ...text("There is no open goal in this conversation."), isError: true };
         const left = (await ops.list(commit, api.conversationId)).length;
+        const ending = `Goal #${result.ended.map((goal) => goal.number).join(", #")} ${blocked ? "ended as blocked" : "done"}.${left > 0 ? ` ${left} goal${left === 1 ? "" : "s"} still open.` : " No more nudges."}`;
+        const details = { goals: result.ended.map((goal) => goal.number), blocked, open: left };
+        if (given.attachments.length === 0 && given.left.length === 0) return text(ending, details);
+        // The goal has ended, whatever becomes of what is shown with it.
+        const stored = await storeAttachments(given.attachments, api.env, context, media === undefined ? {} : { bridge: media }).catch(() => ({ attachments: [], kept: new Map(), left: [], canStore: true }));
+        // Where the host has no store for a card's pictures, they are shared as image_share's are.
+        const shown = given.attachments.filter((item) => stored.kept.has(item) || !stored.canStore);
+        const missed = [...given.left, ...stored.left];
+        const files = shown.flatMap((item) => {
+          if (item.type === "image") return [{ data: item.bytes.toString("base64"), mimeType: item.mimeType, title: item.title }];
+          if (item.type === "diff") return [{ data: Buffer.from(item.text, "utf8").toString("base64"), mimeType: "text/x-diff", title: item.title }];
+          return [];
+        });
         return text(
-          `Goal #${result.ended.map((goal) => goal.number).join(", #")} ${blocked ? "ended as blocked" : "done"}.${left > 0 ? ` ${left} goal${left === 1 ? "" : "s"} still open.` : " No more nudges."}`,
-          { goals: result.ended.map((goal) => goal.number), blocked, open: left },
+          [ending, ...(shown.length > 0 ? [`Shown with it: ${countShown(shown)}.`] : []), ...(missed.length > 0 ? [`Left out: ${missed.join("; ")}.`] : [])].join(" "),
+          {
+            ...details,
+            ...(shown.length > 0 ? { goalCard: goalCard(result.ended, { summary, blocked, attachments: stored.attachments }) } : {}),
+            // As image_share gives them: pi-daemon stores each once (by its content) and hands clients its URI.
+            ...(files.length > 0 ? { media: files } : {}),
+          },
         );
       },
     },

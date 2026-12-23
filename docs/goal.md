@@ -13,6 +13,20 @@
 
 The agent ends a goal with the `goal_done` tool: `{ "id": N, "summary": "…" }` once it is fully done and checked, or `{ "id": N, "summary": "why", "blocked": true }` if it cannot be done. `id` may be left out when only one goal is open.
 
+### Showing the result
+
+`goal_done` also takes optional `attachments`: up to 8 pictures, links or diffs to show with the summary.
+
+```json
+{ "id": 2, "summary": "Playback stays under your thumb.",
+  "attachments": ["[Before](before.png)", "[After](/tmp/after.png)", "[PR 53](https://github.com/o/r/pull/53)", "fix.diff"] }
+```
+
+- **What each may be.** A PNG, JPEG, GIF or WebP file, a `.diff` or `.patch` file, or an `http(s)` URL; `[title](path or URL)` names it. A path is read in the session's directory. A file may be up to 2 MiB; a diff is cut at 64 KiB.
+- **Never needed.** Without them the call and its result are what they always were, and nothing asks for them. One that cannot be shown is left out and the result says why. The goal ends either way.
+- **What clients get.** Pictures and diffs are stored with the session and given as the tool result's resources, as `image_share` gives them, so every client shows the pictures today. `details.goalCard` is the whole card: `{ version: 1, goals: [{ number, prompt }], blocked, summary, attachments }`, each attachment `{ type: "image", uri, mimeType, size, title }`, `{ type: "link", url, title? }` or `{ type: "diff", text, title }`. An AHP client, which gets no `details`, can draw it from the call's own arguments and those resources.
+- **From the next Pi update.** Agents are offered the parameter once pi-daemon runs a Pi newer than 1.10.0, because a changed tool list makes every live conversation send itself again in full. `AGENT_UTILS_NEXT_TOOLS=1` offers it at once.
+
 ## How it works
 
 It lives in agent-utils' `loop.mjs` (pi-daemon profile extension), on the `/loop` machinery:

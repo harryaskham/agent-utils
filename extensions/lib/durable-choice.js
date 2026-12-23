@@ -18,11 +18,13 @@
 // TUI's async choices are, from its task in the worker, so it needs no client open. `caco` runs
 // through the session's execution environment, with the session's Cacophony identity (a managed
 // agent's, or a visiting registration's overrides). The first answer wins, from either side.
+import { attachmentsParameter, readAttachments, storeAttachments } from "./card-attachments.js";
 import { createCacophonyChoiceBridge } from "./cacophony-choice.js";
 import { createCacophonyDecisionBridge } from "./cacophony-decision.js";
 import { watchedValue } from "./durable-watch.js";
 import { inputOrigin } from "./input-origin.js";
 import { submitBackground } from "./durable-call.js";
+import { nextTools } from "./next-tools.js";
 
 /** pi-daemon's question document (src/input.ts): any task may carry one. */
 export const INPUT_DOC = {
@@ -106,6 +108,51 @@ export function questionSummaries(context, choices) {
   return { summaries, ...(own ? { callerContext: own } : {}) };
 }
 
+/** Most attachments one choice shows, and the longest diff on a question: they wait in the session's state. */
+export const MAX_CHOICE_ATTACHMENTS = 4;
+const MAX_QUESTION_DIFF = 16_000;
+
+/** The shown label of the choice a caller names by its id or label; undefined for none of them. */
+export function recommendedChoice(choices, named) {
+  const wanted = clip(named, MAX_LABEL);
+  if (!wanted) return undefined;
+  return (choices.find((choice) => choice.id === wanted) ?? choices.find((choice) => choice.label === wanted || choice.shown === wanted))?.shown;
+}
+
+/**
+ * What a question shows beside its words (bd-e223d6), as fields of its document: `recommended`
+ * (the shown label of the choice the agent would take), `attachments`, and `choiceAttachments` by
+ * shown label. `left` says what could not be shown: the question is asked either way. A host that
+ * knows none of these ignores them, so the question's words make sense alone. `{ fields: {} }`,
+ * and nothing read or run, for a question without them.
+ */
+export async function questionCard(item, choices, execEnv, context, { media } = {}) {
+  const left = [];
+  const fields = {};
+  const recommended = recommendedChoice(choices, item.recommended);
+  if (recommended !== undefined) fields.recommended = recommended;
+  else if (clip(item.recommended, MAX_LABEL)) left.push(`recommended: ${clip(item.recommended, MAX_LABEL)} is not one of the choices`);
+  const own = await readAttachments(item.attachments, execEnv, context, { maxDiff: MAX_QUESTION_DIFF });
+  left.push(...own.left);
+  const byChoice = [];
+  for (const [index, choice] of choices.entries()) {
+    const read = await readAttachments(item.choices[index]?.attachments, execEnv, context, { max: MAX_CHOICE_ATTACHMENTS, maxDiff: MAX_QUESTION_DIFF });
+    left.push(...read.left);
+    if (read.attachments.length > 0) byChoice.push([choice.shown, read.attachments]);
+  }
+  const all = [...own.attachments, ...byChoice.flatMap(([, attachments]) => attachments)];
+  if (all.length === 0) return { fields, left };
+  const stored = await storeAttachments(all, execEnv, context, media === undefined ? {} : { bridge: media });
+  left.push(...stored.left);
+  if (!stored.canStore) left.push(...all.filter((entry) => entry.type === "image").map((entry) => `${entry.title}: this host cannot show pictures on a question`));
+  const shown = (attachments) => attachments.flatMap((entry) => (stored.kept.has(entry) ? [stored.kept.get(entry)] : []));
+  const mine = shown(own.attachments);
+  if (mine.length > 0) fields.attachments = mine;
+  const choiceAttachments = Object.fromEntries(byChoice.map(([label, attachments]) => [label, shown(attachments)]).filter(([, attachments]) => attachments.length > 0));
+  if (Object.keys(choiceAttachments).length > 0) fields.choiceAttachments = choiceAttachments;
+  return { fields, left };
+}
+
 /** What a settled question means: the choice picked (by its shown label), or nothing. */
 export function choiceResult(choices, state) {
   if (state?.status === "answered") {
@@ -125,7 +172,7 @@ export function resultText(result) {
 }
 
 /** Record a question on a task, once: a replayed call finds it and keeps waiting. */
-async function recordQuestion(tx, taskId, { question, choices, context, blocking }) {
+async function recordQuestion(tx, taskId, { question, choices, context, blocking, card = {} }) {
   const doc = await tx.doc(INPUT_DOC, taskId);
   if (doc.question === "") {
     doc.question = clip(question, MAX_TEXT);
@@ -134,7 +181,7 @@ async function recordQuestion(tx, taskId, { question, choices, context, blocking
     doc.freeText = true;
     const folded = questionContext(context, choices);
     if (folded) doc.context = folded;
-    Object.assign(doc, questionSummaries(context, choices));
+    Object.assign(doc, questionSummaries(context, choices), card);
     if (blocking === false) doc.blocking = false;
   }
   return { status: doc.status, question: doc.question, ...(doc.answer === undefined ? {} : { answer: doc.answer }) };
@@ -173,7 +220,8 @@ async function waitForAnswer(watchable, commit, taskId, context, { timeoutMs, si
   }
 }
 
-const CHOICE_SCHEMA = {
+/** A choice's schema; `next`: with what is offered from the next Pi update (lib/next-tools.js). */
+const choiceSchema = (next) => ({
   type: "object",
   properties: {
     id: { type: "string", description: "Stable option ID; generated when omitted." },
@@ -181,9 +229,18 @@ const CHOICE_SCHEMA = {
     headline: { type: "string", description: "Short display headline; defaults to label." },
     summary: { type: "string", description: "Optional short explanation." },
     value: { description: "Optional caller value returned with the answer." },
+    ...(next ? { attachments: { type: "array", items: { type: "string" }, description: "Pictures, links or diffs of this choice, as the question's." } } : {}),
   },
   required: ["label"],
-};
+});
+
+/** What a question may show, on the question itself. */
+const cardParameters = (next) => (next
+  ? {
+      recommended: { type: "string", description: "Label or ID of the choice you recommend." },
+      attachments: attachmentsParameter("Optional pictures, links or diffs shown with the question, which must make sense without them."),
+    }
+  : {});
 
 /** Node's `execFile`, through a Durable execution environment: the command runs with the session's environment. */
 export function execFileVia(execEnv, context) {
@@ -458,7 +515,11 @@ export function createChoiceCommands() {
 }
 
 /** The tools: interactive_choice, async_choice, async_choice_status, async_choice_cancel. */
-export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = () => Date.now() } = {}) {
+export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = () => Date.now(), next = nextTools(), media } = {}) {
+  const CHOICE_SCHEMA = choiceSchema(next);
+  // A question is asked whatever becomes of what it shows.
+  const cardOf = (item, choices, api, context) => questionCard(item, choices, api.env, context, { media });
+  const notShown = (left) => (left.length > 0 ? `Not shown: ${left.join("; ")}.` : "");
   const interactive = {
     name: "interactive_choice",
     description:
@@ -470,6 +531,7 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
         choices: { type: "array", items: CHOICE_SCHEMA, minItems: 2, maxItems: MAX_CHOICES },
         context: { type: "string", description: "Optional longer background shown under the question." },
         timeoutMs: { type: "integer", minimum: 0, description: "Advisory timeout in milliseconds; 0 or omitted waits." },
+        ...cardParameters(next),
       },
       required: ["question", "choices"],
     },
@@ -480,10 +542,12 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
       } catch (error) {
         return { ...text(`interactive_choice: ${error.message}`), isError: true };
       }
-      const recorded = await api.commit((tx) => recordQuestion(tx, api.taskId, { question: args.question, choices, context: args.context }), context);
+      const card = await cardOf(args, choices, api, context);
+      const said = (result) => [resultText(result), notShown(card.left)].filter(Boolean).join("\n");
+      const recorded = await api.commit((tx) => recordQuestion(tx, api.taskId, { question: args.question, choices, context: args.context, card: card.fields }), context);
       if (recorded.status !== "pending") {
         const result = choiceResult(choices, recorded);
-        return text(resultText(result), result);
+        return text(said(result), result);
       }
       // Cacophony's choices surface mirrors it (from the worker: no client needed); first answer wins.
       const mirror = await mirrorChoice(api, choices, args.question, context).catch(() => undefined);
@@ -498,19 +562,18 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
         await Promise.race([Promise.resolve(mirror.settleLocal(result.status === "timeout" ? { status: "cancelled" } : result)).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 15_000))]);
         mirror.stop();
       }
-      return text(resultText(result), result);
+      return text(said(result), result);
     },
   };
 
-  const askOne = async (tx, conversationId, item) => {
-    const choices = normalizeChoices(item.choices);
+  const askOne = async (tx, conversationId, { item, choices, card }) => {
     const question = clip(item.question, MAX_TEXT);
     if (!question) throw new Error("a question needs text");
     const key = item.key ? clip(item.key, 120) : undefined;
     // Task-scoped documents are addressed by the task's (numeric) id; the records keep it as text.
     const background = clipLines(item.context, MAX_TEXT);
     const taskId = await tx.createTask(asyncTask, { question, choices, ...(key ? { key } : {}), ...(background ? { context: background } : {}) }, { ownership: { kind: "conversation" }, conversationId, background: true });
-    await recordQuestion(tx, taskId, { question, choices, context: item.context, blocking: false });
+    await recordQuestion(tx, taskId, { question, choices, context: item.context, blocking: false, card: card.fields });
     const doc = await tx.doc(ASYNC_DOC);
     const id = String(taskId);
     doc.records[id] = { id, ...(key ? { key } : {}), question, choices: choices.map((choice) => choice.shown), status: "pending", askedAt: now() };
@@ -537,6 +600,7 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
         choices: { type: "array", items: CHOICE_SCHEMA, minItems: 2, maxItems: MAX_CHOICES },
         context: { type: "string", description: "Optional longer background shown under the question." },
         key: { type: "string", description: "Optional correlation key echoed with the answer; also accepted by status and cancel." },
+        ...cardParameters(next),
         questions: {
           type: "array",
           minItems: 1,
@@ -544,7 +608,7 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
           description: "Several independent questions posted at once, answered in any order.",
           items: {
             type: "object",
-            properties: { question: { type: "string" }, choices: { type: "array", items: CHOICE_SCHEMA, minItems: 2, maxItems: MAX_CHOICES }, context: { type: "string" }, key: { type: "string" } },
+            properties: { question: { type: "string" }, choices: { type: "array", items: CHOICE_SCHEMA, minItems: 2, maxItems: MAX_CHOICES }, context: { type: "string" }, key: { type: "string" }, ...(next ? { recommended: { type: "string" }, attachments: { type: "array", items: { type: "string" } } } : {}) },
             required: ["question", "choices"],
           },
         },
@@ -554,16 +618,21 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
       const items = Array.isArray(args.questions) && args.questions.length > 0 ? args.questions.slice(0, MAX_ASYNC_PER_CALL) : args.question ? [args] : [];
       if (items.length === 0) return { ...text("async_choice: give question and choices, or questions"), isError: true };
       try {
+        const asked = [];
+        for (const item of items) {
+          const choices = normalizeChoices(item.choices);
+          asked.push({ item, choices, card: await cardOf(item, choices, api, context) });
+        }
         const posted = await api.commit(async (tx) => {
           const doc = await tx.doc(ASYNC_DOC);
           if (pending(doc).length + items.length > MAX_ASYNC_PENDING) throw new Error(`at most ${MAX_ASYNC_PENDING} async questions may wait at once`);
           const created = [];
-          for (const item of items) created.push({ ...(await askOne(tx, api.conversationId, item)) });
+          for (const entry of asked) created.push({ ...(await askOne(tx, api.conversationId, entry)) });
           return { created, pendingCount: pending(doc).length };
         }, context);
         const lines = posted.created.map((record) => `- ${record.id}${record.key ? ` [key=${record.key}]` : ""}: ${record.question}`);
         return text(
-          `Posted ${posted.created.length} async question${posted.created.length === 1 ? "" : "s"} (${posted.pendingCount} pending). Continue working; each answer arrives as a steering message.\n${lines.join("\n")}`,
+          `Posted ${posted.created.length} async question${posted.created.length === 1 ? "" : "s"} (${posted.pendingCount} pending). Continue working; each answer arrives as a steering message.\n${[...lines, notShown(asked.flatMap((entry) => entry.card.left))].filter(Boolean).join("\n")}`,
           { status: "posted", ids: posted.created.map((record) => record.id), pendingCount: posted.pendingCount },
         );
       } catch (error) {
