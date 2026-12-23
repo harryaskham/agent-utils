@@ -1025,6 +1025,7 @@ pub(crate) async fn pactl(program: &str, server: &str, what: &[&str]) -> Result<
     command
         .args(["-s", server, "-f", "json"])
         .args(what)
+        .env("LC_ALL", "C.UTF-8")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1146,13 +1147,21 @@ pub(crate) fn stream_kind(name: &str) -> Option<(&str, &str)> {
     matches!(kind, "tts" | "narrate" | "choices" | "call" | "stt" | "ptt").then_some((kind, label))
 }
 
+/// The same in ASCII, as agents that run in a plain locale must write it:
+/// Pulse shows any other name of theirs as `(null)`.
+fn ascii_label(name: &str) -> String {
+    let plain = |c: char| if c.is_ascii() { c } else { ' ' };
+    stream_label(&name.chars().map(plain).collect::<String>())
+}
+
 /// The labels a session's Pulse streams may carry.
 pub(crate) fn session_labels(id: &str, names: &[Option<&str>]) -> Vec<String> {
     let mut out = vec![id_label(id)];
     for name in names.iter().flatten() {
-        let label = stream_label(name);
-        if !label.is_empty() && !out.contains(&label) {
-            out.push(label);
+        for label in [stream_label(name), ascii_label(name)] {
+            if !label.is_empty() && !out.contains(&label) {
+                out.push(label);
+            }
         }
     }
     out

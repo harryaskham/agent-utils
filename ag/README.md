@@ -483,7 +483,7 @@ How it picks:
 
 1. Words that open with an agent's name go to that agent: "Harbour, …", "tell Harbour …", or a name of several words ("Harbour orbs how's yours going"). A name is a session's title, or the part of it before a ` · ` or a dash. Of several agents with one name, the one that has just spoken.
 2. "No, Harbour" moves what was said before, and counts the pick before as wrong.
-3. Otherwise the words answer an agent that stopped speaking at most 30 seconds before. The `judge`, a small language model, is asked which of the last three it was, or none. Without a judge, or when it does not answer within 5 seconds, it is the last speaker, or nobody if another agent spoke within 8 seconds of the words as well.
+3. Otherwise the words answer an agent that stopped speaking at most 30 seconds before. The `judge`, a small language model, is asked which of the last eight it was, or none. Without a judge, or when it does not answer within 5 seconds, it is the last speaker, or nobody if another agent spoke within 8 seconds of the words as well.
 4. What is for nobody stays where it is today, in Dispatch.
 
 Who spoke last comes from the player, not from the feed of requests: Pulse says when each agent's stream (`/tts:NAME`) opens and closes (`pactl subscribe`, one connection per server, no polling), and the feed says which session and words it was. If no Pulse server can be read, times are estimated from the feed and the pick says so (`played: false`).

@@ -5,7 +5,7 @@ use super::{AnswersConfig, Event, JudgeConfig, at_ms, now_ms};
 use crate::{Error, Result, http, paratenic, switchboard};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
-use std::{process::Stdio, time::Duration};
+use std::{collections::BTreeMap, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
     sync::mpsc::Sender,
@@ -138,9 +138,7 @@ async fn follow(config: &AnswersConfig, tx: &Events) -> Result<()> {
 }
 
 async fn send(tx: &Events, event: Event) -> Result<()> {
-    tx.send((now_ms(), event))
-        .await
-        .map_err(|_| Error::Transport("no longer listening".into()))
+    tell(tx, now_ms(), event).await
 }
 
 async fn get(url: &str, token: &str) -> Result<Value> {
@@ -169,8 +167,8 @@ pub(super) async fn records(config: &AnswersConfig, first: u64, last: u64) -> Re
         .collect())
 }
 
-/// Tell which agents' streams are open on a server, again at each stream that
-/// opens or closes. Pulse says so itself; nothing is polled.
+/// Tell which agents' streams open and close on a server. Pulse says so
+/// itself; nothing is polled.
 pub(super) async fn pulse(program: String, server: String, index: usize, tx: Events) {
     let link = || async {
         match watch(&program, &server, index, &tx).await {
@@ -181,10 +179,25 @@ pub(super) async fn pulse(program: String, server: String, index: usize, tx: Eve
     keep(&tx, |state| Event::Pulse(index, state), link).await;
 }
 
-async fn watch(program: &str, server: &str, index: usize, tx: &Events) -> Result<()> {
+/// `Event 'new' on sink-input #12` → (opened, 12). Other events, such as a
+/// loopback re-tuning its rate each second, open and close nothing.
+fn stream_event(line: &str) -> Option<(bool, u64)> {
+    let (event, index) = line.split_once(" on sink-input #")?;
+    let opened = match event {
+        "Event 'new'" => true,
+        "Event 'remove'" => false,
+        _ => return None,
+    };
+    Some((opened, index.trim().parse().ok()?))
+}
+
+/// The events carry a stream's number and not its name, and a list of the
+/// names can take seconds from a busy phone. So the times are those of the
+/// events, and the names follow, one list at a time.
+async fn watch(program: &str, server: &str, on: usize, tx: &Events) -> Result<()> {
     let mut child = tokio::process::Command::new(program)
         .args(["-s", server, "subscribe"])
-        .env("LC_ALL", "C")
+        .env("LC_ALL", "C.UTF-8")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -192,18 +205,66 @@ async fn watch(program: &str, server: &str, index: usize, tx: &Events) -> Result
         .spawn()
         .map_err(|e| Error::Transport(format!("{program}: {e}")))?;
     let mut lines = BufReader::new(child.stdout.take().expect("a piped stdout")).lines();
-    send(tx, playing(program, server, index).await?).await?;
-    send(tx, Event::Pulse(index, "listening".into())).await?;
-    while let Some(line) = lines.next_line().await? {
-        // `Event 'new' on sink-input #12`. A change (a loopback re-tuning its
-        // rate each second) opens and closes nothing.
-        if line.contains(" on sink-input #")
-            && (line.contains("'new'") || line.contains("'remove'"))
-        {
-            send(tx, playing(program, server, index).await?).await?;
+    let list = |wait: Duration| async move {
+        // Streams often open together: name them together.
+        tokio::time::sleep(wait).await;
+        let asked = now_ms();
+        let list = switchboard::pactl(program, server, &["list", "sink-inputs"]).await?;
+        Ok::<_, Error>((asked, streams(&list, &["tts", "narrate", "choices"])))
+    };
+    // Streams without a name yet, by number: when each opened, and closed.
+    let mut unnamed: BTreeMap<u64, (u64, Option<u64>)> = BTreeMap::new();
+    let mut listing = Some(Box::pin(list(Duration::ZERO)));
+    let mut first = true;
+    loop {
+        tokio::select! {
+            line = lines.next_line() => {
+                let Some(line) = line? else { return Ok(()) };
+                match stream_event(&line) {
+                    Some((true, index)) => {
+                        unnamed.insert(index, (now_ms(), None));
+                    }
+                    Some((false, index)) => match unnamed.get_mut(&index) {
+                        Some((_, closed)) => *closed = Some(now_ms()),
+                        None => send(tx, Event::Closed(on, index)).await?,
+                    },
+                    None => {}
+                }
+            }
+            named = async { listing.as_mut().expect("a list under way").await }, if listing.is_some() => {
+                listing = None;
+                let (asked, open) = named?;
+                if first {
+                    send(tx, Event::Pulse(on, "listening".into())).await?;
+                }
+                for (index, label, host) in open {
+                    let (opened, closed) = match unnamed.remove(&index) {
+                        Some(times) => times,
+                        // Open since before anyone listened.
+                        None if first => (asked, None),
+                        None => continue,
+                    };
+                    let event = Event::Opened { server: on, index, label, host };
+                    tell(tx, opened, event).await?;
+                    if let Some(closed) = closed {
+                        tell(tx, closed, Event::Closed(on, index)).await?;
+                    }
+                }
+                first = false;
+                // Opened before the list was asked for and not an agent's.
+                unnamed.retain(|_, (opened, _)| *opened >= asked);
+            }
+        }
+        if listing.is_none() && !unnamed.is_empty() {
+            listing = Some(Box::pin(list(Duration::from_millis(300))));
         }
     }
-    Ok(())
+}
+
+async fn tell(tx: &Events, at: u64, event: Event) -> Result<()> {
+    tx.send((at, event))
+        .await
+        .map_err(|_| Error::Transport("no longer listening".into()))
 }
 
 /// The agents' streams in a `pactl list`, as (index, label, host).
@@ -228,14 +289,6 @@ fn streams(list: &Value, kinds: &[&str]) -> Vec<(u64, String, String)> {
             })
         })
         .collect()
-}
-
-async fn playing(program: &str, server: &str, index: usize) -> Result<Event> {
-    let list = switchboard::pactl(program, server, &["list", "sink-inputs"]).await?;
-    Ok(Event::Playing(
-        index,
-        streams(&list, &["tts", "narrate", "choices"]),
-    ))
 }
 
 /// Whether a session is on a call or being dictated to: the microphone is
@@ -327,5 +380,22 @@ mod tests {
         );
         assert_eq!(streams(&list, &["call"]).len(), 1);
         assert!(streams(&Value::Null, &["tts"]).is_empty());
+
+        assert_eq!(
+            stream_event("Event 'new' on sink-input #12"),
+            Some((true, 12))
+        );
+        assert_eq!(
+            stream_event("Event 'remove' on sink-input #12"),
+            Some((false, 12))
+        );
+        for line in [
+            "Event 'change' on sink-input #12",
+            "Event 'new' on sink #3",
+            "Event 'new' on client #9",
+            "",
+        ] {
+            assert_eq!(stream_event(line), None, "{line}");
+        }
     }
 }

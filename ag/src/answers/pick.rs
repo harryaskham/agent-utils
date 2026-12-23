@@ -9,8 +9,9 @@ pub const WINDOW_MS: u64 = 30_000;
 /// Two agents that both spoke within this long of the words: either could be
 /// meant.
 const CLOSE_MS: u64 = 8_000;
-/// Agents a question to the classifier lists.
-const MAX_CANDIDATES: usize = 3;
+/// Agents a question to the classifier lists: with nothing to take turns, many
+/// can speak at once.
+pub const MAX_CANDIDATES: usize = 8;
 /// Words of a name, at most.
 const MAX_NAME_WORDS: usize = 12;
 
@@ -250,9 +251,10 @@ pub fn decide(said: &Said, voices: &[Voice], known: &[Agent]) -> Decision {
         Called::Several(n) => return Decision::SharedName(n),
         Called::Nobody => {}
     }
-    let mut before: Vec<Candidate> = voices
-        .iter()
-        .filter(|v| v.began <= said.began)
+    let mut heard: Vec<_> = voices.iter().filter(|v| v.began <= said.began).collect();
+    heard.sort_by_key(|v| std::cmp::Reverse(v.began));
+    let mut before: Vec<Candidate> = heard
+        .into_iter()
         .map(|v| Candidate {
             agent: v.agent.clone(),
             text: v.text.clone(),
@@ -264,6 +266,7 @@ pub fn decide(said: &Said, voices: &[Voice], known: &[Agent]) -> Decision {
         })
         .filter(|c| c.gap_ms <= WINDOW_MS as i64)
         .collect();
+    // Of those still speaking, the one that began last comes first.
     before.sort_by_key(|c| c.gap_ms);
     let mut candidates: Vec<Candidate> = vec![];
     for c in before {
