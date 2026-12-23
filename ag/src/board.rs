@@ -21,6 +21,9 @@ pub type Rgb = [u8; 3];
 /// How Keygrid says that another program has the board.
 const HELD: &str = "owns this keyboard";
 const CLOSE: Duration = Duration::from_secs(3);
+/// A board that takes longer than this to do as it is told has gone, as when
+/// its network link stalls.
+const ANSWER: Duration = Duration::from_secs(3);
 
 /// A key went down or came up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +119,12 @@ impl Board {
         }
     }
 
-    async fn request(&mut self, mut request: Value) -> Result<()> {
+    async fn request(&mut self, request: Value) -> Result<()> {
+        tokio::time::timeout(ANSWER, self.settle(request))
+            .await
+            .unwrap_or_else(|_| Err(Error::Transport("the board stopped answering".into())))
+    }
+    async fn settle(&mut self, mut request: Value) -> Result<()> {
         self.requests += 1;
         let id = format!("ag-{}", self.requests);
         request["v"] = json!(1);
@@ -209,5 +217,51 @@ impl Board {
         tokio::time::timeout(CLOSE, closed)
             .await
             .unwrap_or_else(|_| Err(Error::Transport("the board was slow to close".into())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn board(script: &str) -> Vec<String> {
+        ["sh", "-c", script].map(str::to_owned).into()
+    }
+    const READY: &str = r#"echo '{"type":"ready","probe":{"dark_keys":true}}'; read x; echo '{"type":"reply","id":"ag-1","status":"ok"}'"#;
+
+    #[tokio::test]
+    async fn keys_heard_while_it_paints_are_kept_with_their_times() {
+        let script = format!(
+            r#"{READY}; read x
+echo '{{"type":"key","index":7,"state":"down","observed_ms":40}}'
+echo '{{"type":"key","index":7,"state":"up","observed_ms":190}}'
+echo '{{"type":"reply","id":"ag-2","status":"accepted"}}'
+echo '{{"type":"reply","id":"ag-2","status":"acknowledged"}}'
+read x; echo '{{"type":"closed","restoration":{{"Ok":"restored"}}}}'"#
+        );
+        let mut board = Board::take(&board(&script)).await.unwrap().unwrap();
+        assert!(board.dark_keys);
+        board.patch(&[(7, [LEVEL, 0, 0])]).await.unwrap();
+        let edge = |down, at_ms| Edge {
+            key: 7,
+            down,
+            at_ms,
+        };
+        assert_eq!(board.edge().await.unwrap(), edge(true, 40));
+        assert_eq!(board.edge().await.unwrap(), edge(false, 190));
+        board.give_back().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn one_that_is_held_or_goes_quiet_is_not_waited_for() {
+        let held = "echo 'keygrid: another keygrid session owns this keyboard' >&2; exit 1";
+        assert!(Board::take(&board(held)).await.unwrap().is_none());
+        let error = Board::take(&board("echo 'no keyboard' >&2")).await.err();
+        assert!(error.unwrap().to_string().contains("no keyboard"));
+
+        let quiet = format!("{READY}; read x; read x");
+        let mut board = Board::take(&board(&quiet)).await.unwrap().unwrap();
+        let error = board.paint(&[[0; 3]; KEYS]).await.unwrap_err();
+        assert!(error.to_string().contains("stopped answering"), "{error}");
     }
 }
