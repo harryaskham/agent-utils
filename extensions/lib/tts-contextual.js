@@ -17,11 +17,6 @@ Keep the original wording, language, voice, pronouns, order, uncertainty, negati
 <example><context>{"commits":{"abcde":"Add new tab button"}}</context><original>I reverted abcde, not PR #27.</original>{"rewritten_text":"I reverted the commit that adds the new tab button, not pull request 27."}</example>
 <example><context>{}</context><original>Check bd-abc123 with ctx_get at commit 5eef724.</original>{"rewritten_text":"Check bead abc123 with context get at commit five E E F."}</example>`;
 
-const format = {
-  type: "json_schema", name: "speech_rewrite", strict: true,
-  schema: { type: "object", additionalProperties: false, required: ["rewritten_text"], properties: { rewritten_text: { type: "string" } } },
-};
-
 // %h is at least five characters and Git lengthens it to avoid ambiguous
 // prefixes, including collisions outside this small window. Never fetch history.
 async function recentCommits(cwd) {
@@ -941,6 +936,8 @@ function controlLists(text) {
   return { input, lists };
 }
 
+// The reply's shape is checked here, not by a strict response schema: with these
+// instructions the schema took each edit from about 1.5 to 10 seconds (23 December).
 function readResponse(response) {
   if (response?.status !== "completed" || !Array.isArray(response.output)) return;
   const items = response.output.filter(item => item.type !== "reasoning");
@@ -986,7 +983,7 @@ export async function contextualRewrite(original, { env, cwd, profile, lookup, r
     body: JSON.stringify({
       model: profile.model, tools: [], tool_choice: "none", store: false, reasoning: { effort: "low" },
       instructions, input: `<context>${data(JSON.stringify(context))}</context>\n<original>${data(input)}</original>`,
-      text: { format }, max_output_tokens: 8192,
+      max_output_tokens: 8192,
     }),
   });
   if (!response.ok) throw new Error("contextual request failed");

@@ -45,9 +45,7 @@ test("priority map: only admitted non-urgent lines get one tool-free structured 
     assert.deepEqual(body.tools, []);
     assert.equal(body.tool_choice, "none");
     assert.equal(body.store, false);
-    assert.equal(body.text.format.strict, true);
-    assert.equal(body.text.format.schema.additionalProperties, false);
-    assert.deepEqual(body.text.format.schema.required, ["rewritten_text"]);
+    assert.equal(body.text, undefined, "a strict schema makes each edit several times slower");
     assert.match(body.instructions, /<example>/);
     assert.match(body.input, /<context>.*Add new tab button.*&lt;\/context&gt;.*<\/context>\n<original>I reverted abcde, not PR #25\.<\/original>/);
     assert.doesNotMatch(body.input, /Unrelated|private/);
@@ -185,6 +183,7 @@ test("route validation rejects cycles, missing catch-all, unknown targets and un
 test("strict validation, failed HTTP and missing quantities fall back once without speaking model errors", async () => {
   for (const response of [
     { ok: false }, { ok: true, json: () => ({ status: "incomplete" }) },
+    reply("20 hits"), reply([]), reply(null), reply({}),
     reply({ rewritten_text: "" }), reply({ rewritten_text: 7 }), reply({ rewritten_text: "20", other: "no" }),
     reply({ rewritten_text: "<context>20</context>" }), reply({ rewritten_text: "19" }),
     reply({ rewritten_text: "20" }, [{ type: "function_call" }]),

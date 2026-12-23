@@ -361,8 +361,8 @@ for a configured poem on every line. Neither goes through the map.
 
 **Contextual rewrites.** A `model` profile sends one non-streaming request to
 `OPENAI_BASE_URL/responses` using the session's `OPENAI_API_KEY`. It requests
-only `{"rewritten_text":"…"}` under a strict schema, with tools disabled and
-`store: false`. No agent turn, browsing, PR queries or history fetch. The
+only `{"rewritten_text":"…"}`, checked when it arrives (a strict response schema
+made each edit several times slower), with tools disabled and `store: false`. No agent turn, browsing, PR queries or history fetch. The
 stable instructions include examples for reading tallies versus paired values.
 The input separates the original line from up to four recent text snippets
 (the same bounded context as priority), without tool results or attachments.
