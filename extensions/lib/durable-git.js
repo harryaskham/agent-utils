@@ -15,6 +15,8 @@ import { ForkBaseConflict, describeBase, forkBaseNote, forkOnBase } from "./git-
 import { peerCall } from "./session-fork/core.js";
 import { forkWorktreeOnNode, repoStatusOnNode } from "./session-fork/worktree.js";
 import { forkSessionFor } from "./fork-session.js";
+import { FORK_CARD, forkCard, forkPlan, handoverOf, takeableHere } from "./fork-card.js";
+import { agentDirOf, localNodeName, readClientSettings } from "./daemon-chord.js";
 import { LANE_STATE_KEY, forkRoleNote, laneSummary, normalizeLane, originalNotice, splitWords, takeLane } from "./fork-lane.js";
 import { mkdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -551,27 +553,109 @@ export function nodeStatusText(node, status) {
 
 /**
  * The module's commands: /git (status), /git wt list, /git wt fork NAME [--rebase[=BASE]] [@node],
- * /git fork [NAME] (a session in this directory), focus=TEXT mode=work|qa on either (the fork's
+ * /git fork [NAME] (a session in this directory; alone it asks how, bd-f65d20), focus=TEXT mode=work|qa on either (the fork's
  * lane, bd-fd98a3), /git lane, /git @node.
  */
-export function createGitCommands(refresher, { run = runGit, root, tmp, peerFor = (node) => (payload) => peerCall({ remote: node }, payload), forkSession = forkSessionFor } = {}) {
+export function createGitCommands(refresher, { run = runGit, root, tmp, peerFor = (node) => (payload) => peerCall({ remote: node }, payload), forkSession = forkSessionFor, nodes } = {}) {
   const envOf = async (ctx) => gitEnv(typeof ctx.env?.get === "function" ? await ctx.env.get().catch(() => ({})) : {});
+
+  /** The hosts a fork may go to: this one's pi-client hosts, but itself. */
+  const nodesOf = async (ctx) => {
+    if (nodes !== undefined) return nodes;
+    const env = typeof ctx.env?.all === "function" ? { ...(await ctx.env.all().catch(() => ({}))), ...process.env } : process.env;
+    const here = localNodeName(env);
+    return readClientSettings(agentDirOf(env)).hosts.map((host) => host.name).filter((name) => name !== here && /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]*$/.test(name));
+  };
+
+  /** Ask how to fork (fork-card.js): the command returns, and goes on with the answer in forkAsAnswered. */
+  const askFork = async (ctx, { title, answers, problem }) => {
+    const [repo, others, takeable] = await Promise.all([
+      envOf(ctx).then((env) => run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { cwd: ctx.cwd, env, signal: AbortSignal.timeout(GIT_TIMEOUT_MS) })).then((found) => found.code === 0, () => false),
+      nodesOf(ctx).catch(() => []),
+      takeableHere(ctx),
+    ]);
+    // The chat keeps the command once, with what came of it.
+    ctx.keep?.(false);
+    await ctx.ask(forkCard({ title, repo, nodes: others, takeable, answers, problem }));
+  };
+
+  /** A branch for the fork that is nobody's: NAME, else NAME-2 and so on. */
+  const freeBranch = async (name, { cwd, env }) => {
+    for (let count = 1; count < 100; count += 1) {
+      const candidate = count === 1 ? name : `${name}-${count}`;
+      const found = await run(["rev-parse", "--verify", "--quiet", `refs/heads/${candidate}`], { cwd, env, signal: AbortSignal.timeout(GIT_TIMEOUT_MS) });
+      if (found.code !== 0) return candidate;
+    }
+    throw new Error(`branches ${name} to ${name}-99 all exist`);
+  };
+
+  /** Make the fork a card's answers ask for; asked again, with why, when its place could not be made. */
+  const forkAsAnswered = async (ctx) => {
+    const { answers = {}, data } = ctx.card;
+    const plan = forkPlan(answers, { title: data.title });
+    const wanted = new Set(plan.take);
+    // As they are now: one that ended while the card waited does not go.
+    const chosen = wanted.size === 0 ? [] : (await takeableHere(ctx)).filter((item) => wanted.has(item.id));
+    let place = { path: ctx.cwd };
+    try {
+      if (plan.place !== "here") {
+        const env = await envOf(ctx);
+        const branch = await freeBranch(plan.branch, { cwd: ctx.cwd, env });
+        place = plan.place === "node" ? await forkWorktreeOnNode(ctx.cwd, branch, plan.node, { call: peerFor(plan.node) }) : await forkWorktree(ctx.cwd, branch, { env, run, ...(root ? { root } : {}) });
+      }
+    } catch (error) {
+      return askFork(ctx, { title: data.title, answers, problem: plan.node === undefined ? (error?.message ?? String(error)) : nodeError(plan.node, error) });
+    }
+    const at = Date.now();
+    const { path, branch } = place;
+    const lane = await forkLane(ctx, plan.lane && { ...plan.lane, moved: chosen.map((item) => item.label) }, { cwd: path, branch, host: plan.node, shared: plan.place === "here", at });
+    const handover = handoverOf(ctx, chosen, { job: plan.job });
+    const session = await makeForkSession(forkSession, ctx, { path, title: plan.title, ...(plan.node === undefined ? {} : { node: plan.node }), at, ...(lane ? { lane } : {}), ...(handover.length > 0 ? { handover } : {}) });
+    if (!session.made && plan.place === "here") return ctx.notify(`No fork was made (${session.error?.message ?? session.error}).`);
+    const outcomes = (session.made?.handover ?? []).filter((outcome) => outcome.label !== undefined);
+    const moved = outcomes.filter((outcome) => outcome.moved).map((outcome) => outcome.label);
+    const said = await noticeLane(ctx, lane && { ...lane, moved }, session, { title: plan.title, cwd: path, host: plan.node, at });
+    // The client part opens it, from this record.
+    await ctx.state.set("forked", {
+      path, title: plan.title, from: ctx.cwd, at,
+      ...(plan.place === "here" ? { here: true } : { branch, created: place.created }),
+      ...(plan.node === undefined ? {} : { host: plan.node }),
+      ...(lane ? { lane } : {}),
+      ...sessionRecord(session),
+    });
+    const where = plan.place === "here" ? "in this directory" : `in ${path}${plan.node === undefined ? "" : ` on ${plan.node}`}, on ${place.created ? "new " : ""}branch ${branch}`;
+    const kept = outcomes.filter((outcome) => !outcome.moved).map((outcome) => `${outcome.label} (${outcome.error})`);
+    return ctx.notify(
+      [
+        session.made ? `Session "${plan.title}" has this conversation, ${where}; every client lists it.` : `Worktree ${where.slice(3)}.${sessionSaid(session, plan.node === undefined ? `/cd ${path}` : `/cd @${plan.node} ${path}`)}`,
+        said.trim(),
+        moved.length > 0 ? `Moved there: ${moved.join("; ")}.` : "",
+        kept.length > 0 ? `Stayed here: ${kept.join("; ")}.` : "",
+        !session.made && chosen.length > 0 ? `Stayed here: ${chosen.map((item) => item.label).join("; ")}.` : "",
+      ].filter(Boolean).join(" "),
+    );
+  };
+
   return {
     git: {
-      description: "Git for this session's directory: /git (status, refreshed now), /git wt list, /git wt fork NAME (a worktree and branch NAME, under ~/.local/state/pi-daemon/worktrees, and a session there with this conversation), /git wt fork NAME @node (there), --rebase[=BASE] (the fork on freshly fetched BASE, default origin's default branch), --no-session (the worktree only), /git fork [NAME] (a session in this directory with this conversation), focus=TEXT mode=work|qa (the fork's lane: it gets a role note, this session a notice; qa refuses edits), /git lane, /git @node",
+      description: "Git for this session's directory: /git (status, refreshed now), /git wt list, /git wt fork NAME (a worktree and branch NAME, under ~/.local/state/pi-daemon/worktrees, and a session there with this conversation), /git wt fork NAME @node (there), --rebase[=BASE] (the fork on freshly fetched BASE, default origin's default branch), --no-session (the worktree only), /git fork [NAME] (a session in this directory with this conversation; without a NAME, or with --ask, it asks how), focus=TEXT mode=work|qa (the fork's lane: it gets a role note, this session a notice; qa refuses edits), /git lane, /git @node",
       // Pi's argument completions (pi-daemon reads them; older hosts ignore them).
-      getArgumentCompletions(prefix) {
+      getArgumentCompletions(prefix, ctx) {
         const text = String(prefix ?? "").trimStart().toLowerCase();
         return [
           { value: "status", label: "status", description: "Refresh now and show the state" },
           { value: "wt list", label: "wt list", description: "The repository's worktrees" },
           { value: "wt fork ", label: "wt fork NAME [focus=TEXT] [mode=work|qa] [--rebase[=BASE]] [--no-session] [@node]", description: "A worktree on a new branch, and a session there with this conversation (on another node with @node; on freshly fetched BASE, else origin's default branch, with --rebase; the worktree only with --no-session; a lane with focus=/mode=)" },
           { value: "fork ", label: "fork [NAME] [focus=TEXT] [mode=work|qa]", description: "A session in this same directory with this conversation, in its own lane: it gets a role note, this session a notice; qa refuses edits" },
+          // pi-git's client part looks for this one: whether /clone may ask here.
+          ...(typeof ctx?.ask === "function" ? [{ value: "fork --ask ", label: "fork --ask [NAME]", description: "Ask how to fork: its name and job, where it works, and what goes along" }] : []),
           { value: "lane", label: "lane", description: "This session's fork lane, if it has one" },
           { value: "@", label: "@node", description: "This repository on another node" },
         ].filter((item) => item.value.startsWith(text));
       },
       async run(args, ctx) {
+        // The answer to the card /git fork asked (bd-f65d20).
+        if (ctx.card?.data?.card === FORK_CARD) return forkAsAnswered(ctx);
         // `@node` (bd-9fcd6a): another pi-daemon node, reached over SSH by its name; `--dirty omit`;
         // `--rebase[=BASE]` (bd-658ee5): the fork's branch on freshly fetched BASE.
         // `/git lane apply LANE`: a fork's lane, sent by the command that made it (bd-fd98a3).
@@ -613,7 +697,13 @@ export function createGitCommands(refresher, { run = runGit, root, tmp, peerFor 
           if (noSession || dirty !== undefined) return ctx.notify("/git fork: a session in this directory; --no-session and --dirty are for /git wt fork.");
           const at = Date.now();
           const metadata = typeof ctx.getSessionMetadata === "function" ? await ctx.getSessionMetadata().catch(() => undefined) : undefined;
-          const title = rest.join(" ").trim() || lane?.focus || `${metadata?.name ?? metadata?.title ?? "session"} (${lane?.mode ?? "fork"})`;
+          // `/git fork` alone, or with --ask, asks how where this pi-daemon has cards (1.15).
+          const asking = rest.includes("--ask");
+          const named = rest.filter((word) => word !== "--ask").join(" ").trim();
+          if ((asking || named === "") && lane === undefined && typeof ctx.ask === "function") {
+            return askFork(ctx, { title: named || `${metadata?.name ?? metadata?.title ?? "session"} (fork)` });
+          }
+          const title = named || lane?.focus || `${metadata?.name ?? metadata?.title ?? "session"} (${lane?.mode ?? "fork"})`;
           const sent = await forkLane(ctx, lane, { cwd: ctx.cwd, shared: true, at });
           const session = await makeForkSession(forkSession, ctx, { path: ctx.cwd, title, at, ...(sent ? { lane: sent } : {}) });
           if (!session.made) return ctx.notify(`/git fork: no session was made (${session.error?.message ?? session.error}).`);
@@ -696,7 +786,7 @@ export function createGitCommands(refresher, { run = runGit, root, tmp, peerFor 
             return ctx.notify(`Worktree ${forked.path} on ${forked.created ? "new " : ""}branch ${forked.branch}${placed ? `, ${describeBase(placed)}` : ""}.${noteSaid(noted)}${sessionSaid(session, `/cd ${forked.path}`)}${laneSaid}`);
           }
         }
-        return ctx.notify("/git: status, wt list, wt fork NAME [focus=TEXT] [mode=work|qa] [--rebase[=BASE]] [@node], fork [NAME] [focus=TEXT] [mode=work|qa], lane, @node");
+        return ctx.notify("/git: status, wt list, wt fork NAME [focus=TEXT] [mode=work|qa] [--rebase[=BASE]] [@node], fork [--ask] [NAME] [focus=TEXT] [mode=work|qa], lane, @node");
       },
     },
   };

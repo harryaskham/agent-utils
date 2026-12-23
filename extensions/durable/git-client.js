@@ -11,7 +11,8 @@
 // (pi-client's client.sidebar.rows) can show each followed session's "branch", "repo" and fork
 // "lane". /git fork (a session in the same directory) opens as /git wt fork does. Where pi-client
 // lets a plugin take its /clone (`pi.replaceableCommands` names it), /clone with focus= or mode=
-// is /git fork with that lane (bd-fd98a3), and /clone without them is pi-client's own. In TUI Pi
+// is /git fork with that lane (bd-fd98a3), /clone alone asks how to fork (bd-f65d20), and /clone NAME
+// is pi-client's own. In TUI Pi
 // (no ctx.chord) it does nothing.
 import { GIT_EVENT, GIT_REQUEST, GIT_STATE_DOC } from "../lib/git-indicator.js";
 import { workspacePanel } from "../lib/durable-git.js";
@@ -195,13 +196,21 @@ export default function gitClient(pi, { maxSessions = 32 } = {}) {
     return undefined;
   });
 
+  // Whether /clone can ask here: this pi-client draws a form, and the session's git.mjs asks one.
+  const asksHow = async (ctx) => {
+    if (typeof ctx?.ui?.showQuestion !== "function" || typeof ctx.chord?.call !== "function") return false;
+    const text = "/git fork --";
+    const found = await ctx.chord.call("session.completions", { text, cursor: text.length }).catch(() => undefined);
+    return Array.isArray(found?.items) && found.items.some((item) => String(item?.insertText ?? "").includes("fork --ask"));
+  };
+
   // /clone, where pi-client lets a plugin take it (bd-fd98a3): with focus= or mode=, /git fork
   // with that lane, which the module makes and this part opens; without, as pi-client's own: this
   // conversation copied into a new session (here, or on @host), titled NAME or "… (clone)".
   const replaceable = Array.isArray(pi.replaceableCommands) ? pi.replaceableCommands : [];
   if (replaceable.includes("clone")) {
     pi.registerCommand?.("clone", {
-      description: "Copy this conversation into a new session and switch to it: /clone [@host] [NAME]; focus=TEXT mode=work|qa give the fork a lane (a role note; the original a notice; qa refuses edits)",
+      description: "Copy this conversation into a new session and switch to it: /clone asks how, /clone [@host] NAME copies at once; focus=TEXT mode=work|qa give the fork a lane (a role note; the original a notice; qa refuses edits)",
       handler: async (args, ctx) => {
         const notify = (text, level = "info") => ctx?.ui?.notify?.(text, level);
         const laned = takeLane(splitWords(args));
@@ -223,6 +232,16 @@ export default function gitClient(pi, { maxSessions = 32 } = {}) {
           return undefined;
         }
         if (typeof ctx?.sessions?.create !== "function") return notify("/clone needs pi-client.", "error");
+        // Alone it asks how (bd-f65d20): git.mjs's card, filled in with a plain copy named by the
+        // host. Its answer makes the fork there, and this part opens it from the record, as /git fork's.
+        if (words.length === 0 && host === undefined && (await asksHow(ctx)) && expect(ctx)) {
+          try {
+            await ctx.chord.call("conversation.submit", { requestId: `pi-git-clone-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, content: "/git fork --ask", wait: true });
+          } catch (error) {
+            notify(`/clone failed: ${error?.message ?? error}`, "error");
+          }
+          return undefined;
+        }
         const id = sessionIdOf(ctx);
         const row = typeof ctx.sessions.list === "function" ? ctx.sessions.list().find((candidate) => candidate.id === id) : undefined;
         const title = name || `${row?.title || "session"} (clone)`;

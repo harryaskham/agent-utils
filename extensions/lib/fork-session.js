@@ -143,6 +143,46 @@ async function laneOutcome(client, sessionId, lane, restricted, { requestId, not
 }
 
 /**
+ * Give a session made just now what goes along with it (bd-f65d20, fork-card.js): each item's
+ * `content` as if typed there. One with a `command` goes only where that module command is (the
+ * text would be a prompt elsewhere), and counts once its answer matches `confirm`. `take` first
+ * takes an item back from where it is, `restore` puts it back when it could not go, `done` ends it
+ * here once it is there. What became of each that has a label: `[{ label, moved } | { label, error }]`.
+ */
+export async function handOver(client, sessionId, items, { at } = {}) {
+  const outcomes = [];
+  let commands;
+  for (const [index, item] of items.entries()) {
+    let taken = false;
+    try {
+      if (item.command !== undefined) {
+        commands ??= await client.call("session.commands", { sessionId }).then((listed) => (Array.isArray(listed?.items) ? listed.items : []));
+        if (!commands.some((command) => command?.name === item.command && command.kind === "extension")) throw new Error(`that session has no /${item.command}`);
+      }
+      if (item.take !== undefined) {
+        if (!(await item.take())) throw new Error("this session had begun on it");
+        taken = true;
+      }
+      const result = await client.call(
+        "conversation.submit",
+        { sessionId, requestId: forkRequestId(["handover", sessionId, index, at ?? null]), content: item.content, whenBusy: "followUp", ...(item.confirm === undefined ? {} : { wait: true }) },
+        { timeoutMs: LANE_APPLY_TIMEOUT_MS },
+      );
+      if (item.confirm !== undefined) {
+        const said = Array.isArray(result?.notices) ? result.notices.map(String) : [];
+        if (!said.some((notice) => item.confirm.test(notice))) throw new Error(said[0] ?? "that session did not take it");
+      }
+      await item.done?.();
+      outcomes.push({ label: item.label, moved: true });
+    } catch (error) {
+      if (taken) await Promise.resolve(item.restore?.()).catch(() => undefined);
+      outcomes.push({ label: item.label, error: error?.message ?? String(error) });
+    }
+  }
+  return outcomes;
+}
+
+/**
  * Make the fork's session now and return `{ id, title, cwd, host? }`: in `path`, titled `title`,
  * with this conversation (`sessionId`, `conversationId`) as of now. `node` is the worktree's
  * other node, if any (`agent`: this conversation's model and thinking level for it). Throws
@@ -159,8 +199,9 @@ async function laneOutcome(client, sessionId, lane, restricted, { requestId, not
  * across nodes its role note also ends the imported context), and the result says how
  * (`lane: { restricted, applied | error }`). `tools`, for a qa lane, are the built-in tools the
  * session is made with (its own configuration: no edit or write), where its host takes them.
+ * `handover` is what goes along with it, after the lane (handOver).
  */
-export async function createForkSession({ sessionId, conversationId, fromCwd, path, title, node, at, agent, requestId, lane, tools }, { env = process.env, settings, connect = connectHost } = {}) {
+export async function createForkSession({ sessionId, conversationId, fromCwd, path, title, node, at, agent, requestId, lane, tools, handover }, { env = process.env, settings, connect = connectHost } = {}) {
   const hosts = settings ?? readClientSettings(agentDirOf(env));
   const here = resolveDaemonHost("", { settings: hosts, env });
   const local = await connect(here);
@@ -183,8 +224,8 @@ export async function createForkSession({ sessionId, conversationId, fromCwd, pa
       }, { timeoutMs: FORK_CREATE_TIMEOUT_MS }));
       if (typeof created?.id !== "string") throw new Error("the host did not return the new session");
       const made = { id: created.id, title, cwd: typeof created.cwd === "string" ? created.cwd : path };
-      if (lane === undefined) return made;
-      return { ...made, lane: await laneOutcome(local, created.id, lane, restricted, { requestId: forkRequestId(["lane", created.id, at]) }) };
+      const given = lane === undefined ? {} : { lane: await laneOutcome(local, created.id, lane, restricted, { requestId: forkRequestId(["lane", created.id, at]) }) };
+      return { ...made, ...given, ...(handover?.length > 0 ? { handover: await handOver(local, created.id, handover, { at }) } : {}) };
     }
     let target;
     try {
@@ -251,8 +292,8 @@ export async function createForkSession({ sessionId, conversationId, fromCwd, pa
         throw new Error(`copying this conversation to ${node} failed: ${error.message}`);
       }
       const made = { id: created.id, title, cwd, host: node };
-      if (lane === undefined) return made;
-      return { ...made, lane: await laneOutcome(there, created.id, lane, restricted, { requestId: forkRequestId(["lane", node, created.id, at]), noted: true }) };
+      const given = lane === undefined ? {} : { lane: await laneOutcome(there, created.id, lane, restricted, { requestId: forkRequestId(["lane", node, created.id, at]), noted: true }) };
+      return { ...made, ...given, ...(handover?.length > 0 ? { handover: await handOver(there, created.id, handover, { at }) } : {}) };
     } finally {
       there.close();
     }
@@ -265,7 +306,7 @@ export async function createForkSession({ sessionId, conversationId, fromCwd, pa
  * The pi-git module's call: this command's conversation, or "unsupported" without pi-daemon's
  * harness. A qa `lane` makes the session with this one's built-in tools less edit and write.
  */
-export async function forkSessionFor(ctx, { path, title, node, at, lane }, options = {}) {
+export async function forkSessionFor(ctx, { path, title, node, at, lane, handover }, options = {}) {
   if (!ctx?.sessionId || typeof ctx.harness?.conversation !== "function") throw new ForkSessionError("unsupported", "this pi-daemon gives module commands no harness");
   let agent;
   if (node !== undefined || lane?.mode === "qa") {
@@ -290,6 +331,7 @@ export async function forkSessionFor(ctx, { path, title, node, at, lane }, optio
       ...(requestId === undefined ? {} : { requestId }),
       ...(lane === undefined ? {} : { lane }),
       ...(tools === undefined ? {} : { tools }),
+      ...(handover === undefined ? {} : { handover }),
     },
     { env, ...options },
   );
