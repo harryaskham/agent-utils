@@ -1764,12 +1764,24 @@ impl Fleet {
                 if link.chord.is_none() && now_ms < link.retry_ms {
                     return;
                 }
-                let read = tokio::time::timeout(
+                // A kept connection is dead once nobody has watched for half a
+                // minute, or its daemon restarted: one that fails is opened
+                // again at once, or every node would be gone for a minute.
+                let kept = link.chord.is_some();
+                let mut read = tokio::time::timeout(
                     NODE_TIMEOUT,
                     read_link(link, &endpoint, now_ms, window_ms, mode),
                 )
-                .await
-                .unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
+                .await;
+                if kept && matches!(read, Ok(Err(_))) {
+                    link.chord = None;
+                    read = tokio::time::timeout(
+                        NODE_TIMEOUT,
+                        read_link(link, &endpoint, now_ms, window_ms, mode),
+                    )
+                    .await;
+                }
+                let read = read.unwrap_or_else(|_| Err(Error::Transport("timed out".into())));
                 match read {
                     Ok((mut sessions, models)) => {
                         measure(link, &mut sessions, mode).await;
