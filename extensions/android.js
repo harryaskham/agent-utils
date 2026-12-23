@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { ToolSchema as Type } from "./lib/tool-schema.js";
 import { headlessDisplaySummary } from "./lib/headless-display.js";
+import { onDemandTools } from "./lib/on-demand-tools.js";
 
 const INSTALL_URL = "https://dl.google.com/android/cli/latest/linux_x86_64/install.sh";
 const INSTALL_COMMAND = `curl -fsSL ${INSTALL_URL} | bash`;
@@ -170,7 +171,8 @@ async function doctorDetails() {
 }
 
 export default function androidCliExtension(pi) {
-  pi.registerTool?.({
+  const registerTool = onDemandTools(pi);
+  registerTool({
     name: "android_cli_doctor",
     label: "Android CLI Doctor",
     description: "Check Android CLI, adb, emulator, and SDK manager availability; report install/update commands and usage help.",
@@ -194,7 +196,7 @@ export default function androidCliExtension(pi) {
     },
   });
 
-  pi.registerTool?.({
+  registerTool({
     name: "android_cli_help",
     label: "Android CLI Help",
     description: "Show concise Android CLI helper usage and the underlying install/update commands.",
@@ -205,7 +207,7 @@ export default function androidCliExtension(pi) {
     },
   });
 
-  pi.registerTool?.({
+  registerTool({
     name: "android_cli_install",
     label: "Android CLI Install",
     description: "Install Android CLI using Google's install script. Requires confirmed=true; otherwise returns the exact command as dry-run guidance.",
@@ -223,7 +225,7 @@ export default function androidCliExtension(pi) {
     },
   });
 
-  pi.registerTool?.({
+  registerTool({
     name: "android_cli_update",
     label: "Android CLI Update",
     description: "Run Android CLI update. Uses `android update` when available, otherwise `sdkmanager --update`. Requires confirmed=true.",
@@ -245,7 +247,7 @@ export default function androidCliExtension(pi) {
     },
   });
 
-  pi.registerTool?.({
+  registerTool({
     name: "android_emulator_screenshot",
     label: "Android Emulator Screenshot",
     description: "Capture an adb emulator/device screenshot as PNG, return image content for immediate Pi display, and save the file for kitty_image_preview_add.",
@@ -267,7 +269,7 @@ export default function androidCliExtension(pi) {
     },
   });
 
-  pi.registerTool?.({
+  registerTool({
     name: "android_emulator_stream",
     label: "Android Emulator Stream",
     description: "Bounded Android emulator screenshot stream: repeatedly capture adb screencaps and send image updates to Pi without modifying model context beyond the final result.",

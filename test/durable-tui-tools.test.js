@@ -95,9 +95,10 @@ test("AGENT_UTILS_DURABLE_TOOLS adds and removes tool families", async () => {
   const { defaultToolFamilies, selectToolFamilies } = await import("../extensions/durable/tools.mjs");
   assert.deepEqual(defaultToolFamilies("linux"), ["web-search", "xvfb", "android"]);
   assert.deepEqual(defaultToolFamilies("darwin"), ["web-search", "xvfb", "android", "macos-native"]);
-  assert.deepEqual(selectToolFamilies("", "linux"), { families: ["web-search", "xvfb", "android"], unknown: [] });
+  assert.deepEqual(selectToolFamilies("", "linux"), { families: ["web-search", "xvfb", "android"], named: new Set(), unknown: [] });
   assert.deepEqual(selectToolFamilies("+macos-native, -android web-search,nope", "linux"), {
     families: ["web-search", "xvfb", "macos-native"],
+    named: new Set(["macos-native", "web-search"]),
     unknown: ["nope"],
   });
 });

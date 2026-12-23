@@ -115,7 +115,7 @@ test("a question is asked whatever is wrong with what it shows, and says so", as
 
 test("a blocking question carries the same", async () => {
   await session(async ({ tools, store, api }) => {
-    const waiting = tools({ next: true }).interactive_choice.execute(
+    const waiting = tools({ next: true }).ask_user.execute(
       { question: "Go?", recommended: "1", choices: [{ label: "yes" }, { label: "no" }], attachments: ["fix.diff"] },
       {
         ...api,
@@ -123,7 +123,7 @@ test("a blocking question carries the same", async () => {
       },
       {},
     );
-    assert.equal((await waiting).output[0].text, "selected 1: yes");
+    assert.equal((await waiting).output[0].text, "yes");
     assert.equal(store.question(5).recommended, "yes");
     assert.equal(store.question(5).attachments[0].type, "diff");
   }, { sessionId: "" });
@@ -136,8 +136,10 @@ test("the parameters are offered with the next Pi update; today's tools are unch
     for (const name of ["interactive_choice", "async_choice"]) {
       assert.equal(JSON.stringify(now[name].parameters).includes("attachments"), false);
       assert.equal(JSON.stringify(now[name].parameters).includes("recommended"), false);
+    }
+    for (const name of ["ask_user", "async_choice"]) {
       assert.ok(next[name].parameters.properties.recommended && next[name].parameters.properties.attachments);
-      assert.ok(next[name].parameters.properties.choices.items.properties.attachments);
+      assert.ok((next[name].parameters.properties.choices.items.anyOf?.[1] ?? next[name].parameters.properties.choices.items).properties.attachments);
     }
     assert.ok(next.async_choice.parameters.properties.questions.items.properties.attachments);
   });
