@@ -46,13 +46,13 @@ PAGES = [
      "voice agent, a machine-wide playback queue, audio providers, routing and a fleet speech feed.", "speech"),
     ("screens.html", "Screens", "Screens · images, terminals and desktops",
      "Agent Utils for images and screens: a kitty-graphics preview gallery, durable shared images, oversized-image "
-     "recovery, editor chips and e-ink mode, desktop capture, Android emulators, Xvfb and Firecracker VMs.", "screens"),
+     "recovery, editor chips and e-ink mode, desktop capture, Android emulators and Xvfb.", "screens"),
     ("sessions.html", "Sessions", "Sessions · choices, control and continuity",
      "Agent Utils for running Pi sessions: spoken multi-input choices and async questions, deferred compaction, endless "
      "and delayed prompts, self-update and restart, model and effort control, session forks and devshells.", "sessions"),
     ("fleet.html", "Fleet & work", "Fleet and work · ag, web search and work apps",
-     "The ag CLI for fleet-wide speech, images, audio, choices and health; live web search; Slack, Outlook, Teams and "
-     "calendar automation; Linear and skill discovery.", "fleet"),
+     "The ag CLI for fleet-wide speech, images, audio, choices and health; live web search; "
+     "Slack; Linear and skill discovery.", "fleet"),
     ("reference.html", "Reference", "Reference · install, configuration and testing",
      "Installing the Agent Utils Pi package and tools, the extension list, settings and environment variables, the AHP "
      "compatibility rules and how the repository is tested.", "web"),

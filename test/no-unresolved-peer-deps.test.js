@@ -18,7 +18,7 @@
 // extension against the strict mock and SKIPS peer-dep-importing entry files):
 // that guards runtime activation shape, this guards static loadability of the
 // test-reachable graph. Together they caught / now lock in the bd-aacc0c ports
-// (firecracker-vm, app-automation, kitty-image-preview off typebox + pi-ai).
+// (kitty-image-preview and others off typebox + pi-ai).
 
 import test from "node:test";
 import assert from "node:assert/strict";

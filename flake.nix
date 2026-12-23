@@ -172,7 +172,7 @@
             echo 'export * from "./extensions/durable/voice.mjs";' > $out/voice.mjs
             # Cacophony visiting registration (needs pi-daemon's per-session environment).
             echo 'export * from "./extensions/durable/cacophony.mjs";' > $out/cacophony.mjs
-            # agent-utils' TUI tool extensions (search_web, xvfb, android; firecracker and app-automation opt-in).
+            # agent-utils' TUI tool extensions (search_web, xvfb, android).
             echo 'export * from "./extensions/durable/tools.mjs";' > $out/tools.mjs
             # interactive_choice and async_choice on pi-daemon's questions (pi-daemon 1.13).
             echo 'export * from "./extensions/durable/choice.mjs";' > $out/choice.mjs

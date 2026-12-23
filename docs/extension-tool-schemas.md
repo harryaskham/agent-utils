@@ -59,8 +59,6 @@ by importing the extension module itself.
 | `self-compact.js` | `lib/tool-schema.js` shim | Yes |
 | `scrub.js` | `lib/tool-schema.js` shim | Yes |
 | `xvfb.js` | `lib/tool-schema.js` shim (`as Type`) | Yes |
-| `firecracker-vm.js` | `lib/tool-schema.js` shim (`as Type`) | Yes |
-| `app-automation.js` | `lib/tool-schema.js` shim (`as Type`) | Yes |
 | `kitty-image-preview.js` | `lib/tool-schema.js` shim (`as Type`) | Yes |
 | `audio-reel.js` | `lib/tool-schema.js` shim (`as Type`) | Yes |
 | `pi-graphics.js` | `lib/tool-schema.js` shim (`as Type`) | Yes — the `@earendil-works/pi-coding-agent` Component import is lazified inside the async activation factory (bd-e1a23d), so the module top level is dependency-free |
