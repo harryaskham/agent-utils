@@ -1709,14 +1709,24 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
         roster.pinned = roster.keys.len();
     }
     if roster.keys.len() > agents.len() + MAX_GONE {
-        // Full: the gone make room first, from the front.
+        // Full: the gone make room first, from the front. One whose node did
+        // not answer is not known to be gone, and keeps its place.
         let live: HashSet<&String> = agents.iter().map(|a| &a.key).collect();
+        let silent: HashSet<&str> = nodes
+            .iter()
+            .filter(|n| n.state != "ok")
+            .map(|n| n.host.as_str())
+            .collect();
+        let ended = |key: &String| {
+            let host = key.split_once('/').map_or(key.as_str(), |(host, _)| host);
+            !live.contains(key) && !silent.contains(host)
+        };
         let mut excess = roster.keys.len() - agents.len() - MAX_GONE;
         let mut dropped_pinned = 0;
         let pinned = roster.pinned;
         let mut index = 0;
         roster.keys.retain(|key| {
-            let drop = excess > 0 && !live.contains(key);
+            let drop = excess > 0 && ended(key);
             if drop {
                 excess -= 1;
                 if index < pinned {
@@ -3713,6 +3723,31 @@ mod tests {
             }]
         );
         assert_eq!((b.routed, b.calls), (4, 1));
+    }
+
+    #[test]
+    fn a_node_that_does_not_answer_keeps_its_agents_places() {
+        let mut fleet = nodes();
+        let many = (0..700).map(|i| session(&format!("chord-{i:04}"), "one of many", "personal"));
+        fleet[0].sessions = many.collect();
+        let mut roster = Roster::default();
+        board(&fleet, &HashMap::new(), &mut roster);
+        let (order, pinned) = (roster.keys.clone(), roster.pinned);
+        assert_eq!(order.len(), 701);
+        // Nobody answers, then all do: every number is what it was.
+        let mut silent = fleet.clone();
+        for node in &mut silent {
+            node.state = "error".into();
+            node.sessions.clear();
+        }
+        board(&silent, &HashMap::new(), &mut roster);
+        assert_eq!((&roster.keys, roster.pinned), (&order, pinned));
+        board(&fleet, &HashMap::new(), &mut roster);
+        assert_eq!((&roster.keys, roster.pinned), (&order, pinned));
+        // Those that really ended make room, down to the last 512 of them.
+        fleet[0].sessions.clear();
+        board(&fleet, &HashMap::new(), &mut roster);
+        assert_eq!(roster.keys.len(), 1 + MAX_GONE);
     }
 
     #[test]
