@@ -5,7 +5,7 @@
 // (model, thinking, context limit, visual thoughts, compact), registering
 // sessions with Cacophony and deregistering them, the second press a large
 // change wants, a message for the selection, stop, rename and archive, the
-// filter, stopping a loop and resuming a goal, and the phone layout.
+// filter and a rule in it, Undo, stopping a loop and resuming a goal, and the phone layout.
 //
 // Never touches live fleet data: the only daemons the dash knows are the
 // fixture's, and a route handler fails the run if a change would address
@@ -54,7 +54,8 @@ try{
   browser=await chromium.launch({headless:true,...(process.env.PLAYWRIGHT_CHROMIUM?{executablePath:process.env.PLAYWRIGHT_CHROMIUM}:{})});
   const context=await browser.newContext({viewport:{width:1440,height:900},timezoneId:'UTC',colorScheme:'dark'}),page=await context.newPage();
   const pageErrors=[],sent=[];page.on('pageerror',error=>pageErrors.push(error.message));
-  page.on('console',m=>{if(m.type()==='error')pageErrors.push(m.text())});
+  // (A rule half typed is answered with a 400 that says what is missing.)
+  page.on('console',m=>{if(m.type()==='error'&&!m.location().url.includes('/api/sessions/match?'))pageErrors.push(m.text())});
   // Every change, before it leaves the browser: only the fixture's sessions.
   const guard=async route=>{
     const request=route.request();if(request.method()!=='POST')return route.continue();
@@ -72,7 +73,7 @@ try{
   const row=title=>page.locator('#ss-list .sr',{has:page.locator('.st b',{hasText:new RegExp('^'+title+'$')})});
   const picked=()=>page.evaluate(()=>[...document.querySelectorAll('#ss-list .sr[aria-selected="true"] .st b')].map(b=>b.textContent));
   const result=()=>page.locator('#ss-edit .se-res b').textContent();
-  const done=async text=>{await page.waitForFunction(t=>document.querySelector('#ss-edit .se-res b')?.textContent===t,text);await sleep(120)};
+  const done=async text=>{await page.waitForFunction(t=>document.querySelector('#ss-edit .se-res b')?.textContent===t,text).catch(async()=>assert.fail(`expected "${text}": ${await page.locator('#ss-edit').innerText()}`));await sleep(120)};
   const seg=(group,value)=>page.locator(`#ss-edit .seg[aria-label="${group}"] button[data-v="${value}"]`);
   const apply=page.locator('#ss-edit .se-apply .primary');
 
@@ -249,11 +250,17 @@ try{
   await act('archive').click();assert.equal((await act('archive').textContent()).trim(),'Archive?');
   await act('archive').click();
   await page.waitForFunction(()=>document.querySelectorAll('#ss-list .sr').length===14);
-  assert.equal(await page.textContent('#toast'),'Archived ideas for spring');
+  assert.equal(await page.textContent('#toast'),'Archived ideas for springUndo');
+  await page.locator('#toast button').click();
+  await row('ideas for spring').waitFor();
+  assert.equal(await page.textContent('#toast'),'Put back ideas for spring');
+  await row('ideas for spring').locator('.st').click();
+  await act('archive').click();await act('archive').click();
+  await page.waitForFunction(()=>document.querySelectorAll('#ss-list .sr').length===14);
   assert.equal(await page.locator('#ss-edit').isHidden(),true,'nothing is selected any more');
 
   // ---- light.
-  await page.waitForFunction(()=>document.getElementById('toast').hidden,null,{timeout:8000});
+  await page.waitForFunction(()=>document.getElementById('toast').hidden,null,{timeout:15000});
   await page.locator('#theme').click();
   await row('reviewer').locator('.st').click();await row('usage').locator('.sk').check();
   await seg('Thinking level','high').click();
@@ -279,6 +286,26 @@ try{
   await apply.click();await done('Changed usage');
   assert.equal(await row('usage').locator('.cn').textContent(),'– of 240k');
   assert.equal(sent.at(-1).compact,true);
+
+  // ---- a rule in the filter: the terms, what it picks, all of it selected, and Undo.
+  const box=page.locator('#ss-filter'),bar=page.locator('#ss-list .zq');
+  await box.focus();
+  await bar.getByRole('button',{name:'model:',exact:true}).click();
+  assert.equal(await box.inputValue(),'model:');
+  await page.waitForFunction(()=>document.querySelector('#ss-list .zq.bad')?.textContent==='invalid input: model: what?'||/what/.test(document.querySelector('#ss-list .zq.bad')?.textContent||''));
+  await box.fill('model:fable -state:working');
+  await page.waitForFunction(()=>/^[1-9]\d* session/.test(document.querySelector('#ss-list .zq b')?.textContent||''));
+  const ruled=await page.evaluate(()=>[...document.querySelectorAll('#ss-list .sr')].map(r=>[r.querySelector('.st b').textContent,r.querySelector('.smd').textContent.trim(),!!r.querySelector('.st.working')]));
+  assert.ok(ruled.length>1&&ruled.every(([,model,working])=>/fable/.test(model)&&!working),JSON.stringify(ruled));
+  await bar.getByRole('button',{name:`Select all ${ruled.length}`}).click();
+  assert.equal((await picked()).length,ruled.length);
+  await shot('sessions-rule-dark-1440x900');
+  await seg('Thinking level','low').click();await apply.click();await done(`Changed ${ruled.length} sessions`);
+  assert.equal(await row(ruled[0][0]).locator('.sth').textContent(),'low');
+  await page.locator('#ss-edit .se-res').getByRole('button',{name:'Undo'}).click();
+  await done(`Put back ${ruled.length} sessions`);
+  assert.notEqual(await row(ruled[0][0]).locator('.sth').textContent(),'low');
+  await box.fill('');await page.keyboard.press('Escape');await page.keyboard.press('Escape');
 
   // ---- the filter.
   await page.fill('#ss-filter','terra');

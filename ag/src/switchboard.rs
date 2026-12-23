@@ -1794,6 +1794,10 @@ pub struct SendReceipt {
     pub receipts: Vec<Receipt>,
     pub sent: usize,
     pub failed: usize,
+    /// What puts it back: `ag sessions undo ID` (Sessions only: a model or
+    /// thinking level, a name, an archived session).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<String>,
 }
 
 /// How agents speak: `/tts` and `/narrate` settings for each named agent.
@@ -2865,6 +2869,7 @@ impl Board {
             sent: receipts.len() - failed,
             failed,
             receipts,
+            undo: None,
         })
     }
 
@@ -2882,6 +2887,7 @@ impl Board {
             sent: receipts.len() - failed,
             failed,
             receipts,
+            undo: None,
         })
     }
 
@@ -2903,6 +2909,7 @@ impl Board {
             sent: receipts.len() - failed,
             failed,
             receipts,
+            undo: None,
         })
     }
 }

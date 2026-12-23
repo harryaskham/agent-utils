@@ -131,6 +131,11 @@ enum Commands {
         /// Read every model, setting and token count (expensive on large nodes).
         #[arg(long)]
         full: bool,
+        /// Only those a rule picks: 'model:neon idle:>14d name:*(imported) -node:ms-mac'.
+        /// Terms: model, name, node, project, profile, thinking, state, idle, context, or a plain word;
+        /// - before one excludes, a comma gives alternatives.
+        #[arg(long, allow_hyphen_values = true)]
+        rule: Option<String>,
         #[command(subcommand)]
         command: Option<SessionsCommand>,
     },
@@ -296,6 +301,12 @@ enum SessionsCommand {
         /// Every listed session of the selected nodes (--host narrows).
         #[arg(long, conflicts_with = "sessions")]
         all: bool,
+        /// Those a rule picks: 'model:neon idle:>14d name:*(imported)'. Lists them, and does it once --expect is given.
+        #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["sessions", "all"])]
+        rule: Option<String>,
+        /// With --rule: how many sessions it picks.
+        #[arg(long, requires = "rule")]
+        expect: Option<usize>,
         /// provider/model, one the node lists.
         #[arg(long)]
         model: Option<String>,
@@ -326,6 +337,12 @@ enum SessionsCommand {
         /// Every listed session of the selected nodes (--host narrows).
         #[arg(long, conflicts_with = "sessions")]
         all: bool,
+        /// Those a rule picks: 'model:neon idle:>14d name:*(imported)'. Lists them, and does it once --expect is given.
+        #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["sessions", "all"])]
+        rule: Option<String>,
+        /// With --rule: how many sessions it picks.
+        #[arg(long, requires = "rule")]
+        expect: Option<usize>,
         /// A working agent reads it after its turn, not at its next step.
         #[arg(long)]
         queue: bool,
@@ -361,6 +378,12 @@ enum SessionsCommand {
         /// Every listed session of the selected nodes (--host narrows).
         #[arg(long, conflicts_with = "sessions")]
         all: bool,
+        /// Those a rule picks: 'model:neon idle:>14d name:*(imported)'. Lists them, and does it once --expect is given.
+        #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["sessions", "all"])]
+        rule: Option<String>,
+        /// With --rule: how many sessions it picks.
+        #[arg(long, requires = "rule")]
+        expect: Option<usize>,
     },
     /// Stop sessions' background jobs.
     KillJobs {
@@ -370,12 +393,24 @@ enum SessionsCommand {
         /// Every listed session of the selected nodes (--host narrows).
         #[arg(long, conflicts_with = "sessions")]
         all: bool,
+        /// Those a rule picks: 'model:neon idle:>14d name:*(imported)'. Lists them, and does it once --expect is given.
+        #[arg(long, allow_hyphen_values = true, conflicts_with_all = ["sessions", "all"])]
+        rule: Option<String>,
+        /// With --rule: how many sessions it picks.
+        #[arg(long, requires = "rule")]
+        expect: Option<usize>,
     },
     /// Archive sessions.
     Archive {
         /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
-        #[arg(short = 'a', long = "session", required = true)]
+        #[arg(short = 'a', long = "session", required_unless_present = "rule")]
         sessions: Vec<String>,
+        /// Those a rule picks: 'model:neon idle:>14d name:*(imported)'. Lists them, and does it once --expect is given.
+        #[arg(long, allow_hyphen_values = true, conflicts_with = "sessions")]
+        rule: Option<String>,
+        /// With --rule: how many sessions it picks.
+        #[arg(long, requires = "rule")]
+        expect: Option<usize>,
     },
     /// Give a session a title: `ag sessions rename vega/planner release planner`.
     Rename {
@@ -384,6 +419,8 @@ enum SessionsCommand {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         title: Vec<String>,
     },
+    /// Put back the last change of a model, thinking level or name, or what was archived (ID: an earlier one, by its receipt).
+    Undo { id: Option<String> },
 }
 #[derive(Subcommand)]
 enum MailCommand {
@@ -1709,7 +1746,15 @@ fn print_receipts(receipt: &ag::switchboard::SendReceipt, color: bool) -> Result
     out.push_str(&paint(
         color,
         "2",
-        &format!("{} sent · {} failed", receipt.sent, receipt.failed),
+        &format!(
+            "{} sent · {} failed{}",
+            receipt.sent,
+            receipt.failed,
+            match &receipt.undo {
+                Some(id) => format!(" · undo: ag sessions undo {id}"),
+                None => String::new(),
+            }
+        ),
     ));
     text(&out)
 }
@@ -2991,6 +3036,7 @@ fn execute(cli: Cli) -> Result<u8> {
                 sent: 1 - failed,
                 failed,
                 receipts: vec![receipt],
+                undo: None,
             };
             if cli.json {
                 json(&receipt)?;
@@ -2999,7 +3045,11 @@ fn execute(cli: Cli) -> Result<u8> {
             }
             return Ok(if failed > 0 { 3 } else { 0 });
         }
-        Commands::Sessions { command, full } => {
+        Commands::Sessions {
+            command,
+            full,
+            rule,
+        } => {
             use ag::sessions::{SessionsActInput, SessionsInput, SessionsSetInput};
             let color = color_enabled(cli.color);
             let act = |action: &str, sessions: Vec<String>, all: bool| SessionsActInput {
@@ -3010,12 +3060,43 @@ fn execute(cli: Cli) -> Result<u8> {
                 confirmed: true,
                 ..SessionsActInput::default()
             };
+            // A change by rule is shown first: it is made once --expect says
+            // how many there are.
+            let looked = match &command {
+                Some(
+                    SessionsCommand::Set { rule, expect, .. }
+                    | SessionsCommand::Send { rule, expect, .. }
+                    | SessionsCommand::Stop { rule, expect, .. }
+                    | SessionsCommand::KillJobs { rule, expect, .. }
+                    | SessionsCommand::Archive { rule, expect, .. },
+                ) if expect.is_none() => rule.clone(),
+                _ => None,
+            };
+            if looked.is_some() {
+                let board = service.sessions(SessionsInput {
+                    selection,
+                    rule: looked,
+                    ..SessionsInput::default()
+                })?;
+                if cli.json {
+                    json(&board)?;
+                    return Ok(0);
+                }
+                let code = print_sessions(&board, color)?;
+                text(&match board.sessions.len() {
+                    0 => "Nothing to change.".to_owned(),
+                    1 => "Nothing was changed. For this one, add --expect 1".to_owned(),
+                    n => format!("Nothing was changed. For these {n}, add --expect {n}"),
+                })?;
+                return Ok(code);
+            }
             let receipt = match command {
                 None => {
                     let board = service.sessions(SessionsInput {
                         selection,
                         full,
                         stopped: false,
+                        rule,
                     })?;
                     return if cli.json {
                         json(&board)?;
@@ -3027,6 +3108,8 @@ fn execute(cli: Cli) -> Result<u8> {
                 Some(SessionsCommand::Set {
                     sessions,
                     all,
+                    rule,
+                    expect,
                     model,
                     thinking,
                     context,
@@ -3038,6 +3121,8 @@ fn execute(cli: Cli) -> Result<u8> {
                     selection,
                     sessions,
                     all,
+                    rule,
+                    expect,
                     model,
                     thinking,
                     context,
@@ -3050,9 +3135,13 @@ fn execute(cli: Cli) -> Result<u8> {
                 Some(SessionsCommand::Send {
                     sessions,
                     all,
+                    rule,
+                    expect,
                     queue,
                     text,
                 }) => service.sessions_act(SessionsActInput {
+                    rule,
+                    expect,
                     text: Some(text.join(" ")),
                     when_busy: queue.then(|| "queue".to_owned()),
                     ..act("message", sessions, all)
@@ -3076,15 +3165,39 @@ fn execute(cli: Cli) -> Result<u8> {
                 Some(SessionsCommand::Leave { sessions, all }) => {
                     service.sessions_act(act("leave", sessions, all))?
                 }
-                Some(SessionsCommand::Stop { sessions, all }) => {
-                    service.sessions_act(act("stop", sessions, all))?
-                }
-                Some(SessionsCommand::KillJobs { sessions, all }) => {
-                    service.sessions_act(act("jobs", sessions, all))?
-                }
-                Some(SessionsCommand::Archive { sessions }) => {
-                    service.sessions_act(act("archive", sessions, false))?
-                }
+                Some(SessionsCommand::Stop {
+                    sessions,
+                    all,
+                    rule,
+                    expect,
+                }) => service.sessions_act(SessionsActInput {
+                    rule,
+                    expect,
+                    ..act("stop", sessions, all)
+                })?,
+                Some(SessionsCommand::KillJobs {
+                    sessions,
+                    all,
+                    rule,
+                    expect,
+                }) => service.sessions_act(SessionsActInput {
+                    rule,
+                    expect,
+                    ..act("jobs", sessions, all)
+                })?,
+                Some(SessionsCommand::Archive {
+                    sessions,
+                    rule,
+                    expect,
+                }) => service.sessions_act(SessionsActInput {
+                    rule,
+                    expect,
+                    ..act("archive", sessions, false)
+                })?,
+                Some(SessionsCommand::Undo { id }) => service.sessions_act(SessionsActInput {
+                    text: id,
+                    ..act("undo", vec![], false)
+                })?,
                 Some(SessionsCommand::Rename { session, title }) => {
                     service.sessions_act(SessionsActInput {
                         title: Some(title.join(" ")),

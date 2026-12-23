@@ -271,6 +271,37 @@ ag never sends "continue" by itself. A press sends it with `whenBusy: reject`, s
 
 Where the catalogue row says how the run ended (`ended`), nothing else is read. Otherwise ag reads the agent's last turn (`conversation.history`) once each time it stops: failed runs first, up to six a node on each of the dash's reads, and only while a browser shows the tab. `endings_pending` counts those still to read.
 
+### Picking sessions by rule
+
+`ag sessions --rule '…'`, the dash's filter box and MCP's `rule` take the same rules:
+
+```sh
+ag sessions --rule 'model:neon idle:>14d name:*(imported)'
+ag sessions set --rule 'model:neon idle:>14d' --model github-copilot/claude-opus-5.6              # shows who
+ag sessions set --rule 'model:neon idle:>14d' --model github-copilot/claude-opus-5.6 --expect 12  # does it
+```
+
+| Term | Picks |
+| --- | --- |
+| `model:neon`, `model:gpt-6*` | The model, with or without its provider; any part of it unless there is a `*` |
+| `name:planner`, `name:*(imported)` | The title, likewise |
+| `node:ms-dev-*`, `project:agent-utils` | The node; the project (`owner/repo`, the repository or the directory). Named whole |
+| `idle:>14d`, `idle:<1h` | Time since it last worked (`m`, `h`, `d`, `w`); never one that is working |
+| `context:>200k` | What it holds now |
+| `state:working` | `working`, `idle`, `stopped`, `failed` or `asked` |
+| `thinking:high`, `profile:personal` | The thinking level; the pi-daemon profile |
+| `planner`, `"two words"` | Text in its title, node, id, directory, project or model |
+
+Every term has to hold. `-` before one excludes, and a comma gives alternatives (`model:neon,astra`). A mistyped term is refused.
+
+A change by rule is shown first and made only once `expect` says how many sessions there are, so what appeared or changed since is never caught by surprise. `rename` takes no rule.
+
+The catalogue knows no session's model or context: its worker does, and asking starts it. ag asks only those the rest of the rule leaves open, up to 48 a node at a time, so `model:neon idle:>14d` asks nobody who worked this week. `untold` counts those that could not be asked. In the dash, **Ask N** does it.
+
+### Undo
+
+A changed model or thinking level, a new name and an archived session can be put back: **Undo** in the dash, `ag sessions undo` for the last, or `ag sessions undo ID` with the id its receipt gave. The last 20 changes are kept for a week in `~/.local/state/ag/sessions-undo.json`, shared by the dash and the command line. A session that has changed again since is left as it is.
+
 ### Settings and actions
 
 **Settings** (`ag sessions set`) change one or more of these for each named session, each part with its own receipt:

@@ -13,8 +13,12 @@
     "stop → 2",
     "rename → 1",
     "archive → 1",
+    "undo → 0",
+    "archive → 1",
     "cacophony=register → 14",
     "compact=true → 1",
+    "thinking=low → 2",
+    "undo → 0",
     "loop stop #1 → 1",
     "loop resume #1 → 1",
     "thoughts=auto → 2"

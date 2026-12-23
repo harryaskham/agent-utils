@@ -1559,3 +1559,156 @@ fn the_dash_without_the_sessions_view_serves_none() {
     assert!(!out.status.success());
     assert!(fixture.calls().is_empty());
 }
+
+/// The titles a listing holds, in its order.
+fn titles(board: &Value) -> Vec<&str> {
+    let sessions = board["sessions"].as_array().unwrap();
+    sessions
+        .iter()
+        .map(|s| s["title"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_rule_picks_sessions_and_changes_only_the_number_that_was_seen() {
+    let fixture = Fixture::new(Fake::default(), "");
+    for (rule, picked) in [
+        ("model:big", vec!["long idle", "planner", "vega-dev-0"]),
+        ("model:big idle:>2d", vec!["long idle"]),
+        ("-model:big", vec!["builder"]),
+        ("state:working", vec!["planner"]),
+        ("context:>100k", vec!["planner"]),
+        ("project:proj", vec!["vega-dev-0"]),
+        ("name:*idle", vec!["long idle"]),
+        ("idle:>400d", vec![]),
+    ] {
+        let (code, listed) = fixture.json(&["sessions", "--rule", rule]);
+        assert_eq!(code, 0, "{listed}");
+        assert_eq!(titles(&listed["data"]), picked, "{rule}");
+        assert!(listed["data"].get("untold").is_none(), "{rule}: {listed}");
+    }
+    let (code, refused) = fixture.json(&["sessions", "--rule", "modle:big"]);
+    assert_ne!(code, 0);
+    assert!(
+        refused.to_string().contains("no rule is named"),
+        "{refused}"
+    );
+
+    // Shown first; changed only for the number seen.
+    let set = [
+        "sessions",
+        "set",
+        "--rule",
+        "model:big idle:>1m",
+        "--thinking",
+        "xhigh",
+    ];
+    let (code, shown) = fixture.json(&set);
+    assert_eq!(code, 0, "{shown}");
+    assert_eq!(titles(&shown["data"]), ["long idle", "vega-dev-0"]);
+    assert!(fixture.calls().is_empty(), "looking changes nothing");
+    let expect = |n: &'static str| [&set[..], &["--expect", n]].concat();
+    let (code, refused) = fixture.json(&expect("3"));
+    assert_ne!(code, 0);
+    let said = refused.to_string();
+    assert!(
+        said.contains("picks 2 sessions") && said.contains("vega/long idle"),
+        "{said}"
+    );
+    assert!(fixture.calls().is_empty());
+    let (code, sent) = fixture.json(&expect("2"));
+    assert_eq!(code, 0, "{sent}");
+    let mut told: Vec<Value> = fixture.calls().into_iter().map(|(_, p)| p).collect();
+    told.sort_by_key(|p| p["sessionId"].to_string());
+    assert_eq!(
+        told,
+        [
+            json!({"sessionId": "chord-old", "thinkingLevel": "xhigh"}),
+            json!({"sessionId": "vega-dev-0", "thinkingLevel": "xhigh"}),
+        ]
+    );
+    // A rule for everything, or beside names, is refused.
+    let empty = ["sessions", "stop", "--rule", " ", "--expect", "4"];
+    assert_ne!(fixture.json(&empty).0, 0);
+    let both = ["sessions", "stop", "--rule", "idle:>1d", "-a", "planner"];
+    let out = fixture.command().args(both).output().unwrap();
+    assert!(!out.status.success());
+    assert!(fixture.calls().is_empty() && fixture.submits().is_empty());
+}
+
+#[test]
+fn a_model_a_name_and_an_archived_session_are_put_back() {
+    let fixture = Fixture::new(Fake::default(), "");
+    let undo = |args: &[&str]| fixture.json(&[&["sessions", "undo"], args].concat());
+    let row = |id: &str, key: &str| {
+        let fake = fixture.fake.lock().unwrap();
+        let row = fake.chord_sessions.iter().find(|r| r["id"] == id).unwrap();
+        row[key].clone()
+    };
+    assert_ne!(undo(&[]).0, 0, "nothing was done yet");
+
+    let (_, sent) = fixture.json(&[
+        "sessions",
+        "set",
+        "-a",
+        "planner",
+        "-a",
+        "builder",
+        "--model",
+        "copilot/small",
+        "--thinking",
+        "low",
+    ]);
+    let model = sent["data"]["undo"].as_str().unwrap().to_owned();
+    assert_eq!(row("chord-a", "model"), "copilot/small");
+    let (_, sent) = fixture.json(&[
+        "sessions",
+        "archive",
+        "--rule",
+        "name:builder",
+        "--expect",
+        "1",
+    ]);
+    assert!(sent["data"]["undo"].is_string(), "{sent}");
+    fixture.json(&["sessions", "rename", "planner", "release", "planner"]);
+    assert_eq!(row("chord-a", "title"), "release planner");
+    let (_, sent) = fixture.json(&["sessions", "send", "-a", "release planner", "hello"]);
+    assert!(
+        sent["data"].get("undo").is_none(),
+        "a message is not undone"
+    );
+
+    // The last first, then an earlier one by its id.
+    let (code, back) = undo(&[]);
+    assert_eq!(code, 0, "{back}");
+    assert_eq!(row("chord-a", "title"), "planner");
+    let (code, back) = undo(&[]);
+    assert_eq!(code, 0, "{back}");
+    assert_eq!(row("chord-b", "isArchived"), false);
+    let (code, back) = undo(&[&model]);
+    assert_eq!(code, 0, "{back}");
+    assert_eq!(
+        (row("chord-a", "model"), row("chord-a", "thinkingLevel")),
+        (json!("copilot/big"), json!("high"))
+    );
+    assert_eq!(
+        back["data"]["receipts"].as_array().unwrap().len(),
+        1,
+        "builder was so already"
+    );
+    assert_ne!(undo(&[&model]).0, 0, "each once");
+
+    // Changed again since: left as it is.
+    fixture.json(&["sessions", "set", "-a", "builder", "--thinking", "off"]);
+    let mut fake = fixture.fake.lock().unwrap();
+    let builder = fake
+        .chord_sessions
+        .iter_mut()
+        .find(|r| r["id"] == "chord-b")
+        .unwrap();
+    builder["thinkingLevel"] = json!("low");
+    drop(fake);
+    let (code, back) = undo(&[]);
+    assert_eq!(code, 3, "{back}");
+    assert_eq!(row("chord-b", "thinkingLevel"), "low");
+}

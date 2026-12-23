@@ -37,6 +37,9 @@ pub const MAX_MESSAGE: usize = 8_000;
 pub const ACTIONS: [&str; 7] = [
     "message", "continue", "leave", "stop", "jobs", "archive", "rename",
 ];
+/// Sessions of one node asked for what a rule wants to know of them (their
+/// model, what they hold) in one go: each is answered by its own worker.
+pub const RULE_READS: usize = 48;
 /// Turns read of one node on each watched read, to say how an agent stopped:
 /// a whole turn can be most of a megabyte.
 const ENDINGS_EVERY_READ: usize = 6;
@@ -49,6 +52,10 @@ const RETRY_MS: u64 = 60_000;
 const CATALOGUE_MS: u64 = 5 * 60_000;
 /// Recheck unchanged measurements after at least this many dashboard reads.
 const USAGE_EVERY: u64 = 6;
+/// The receipt of a change to what was so already.
+const ALREADY: &str = "already so";
+/// Why an undo leaves a session as it is.
+const CHANGED: &str = "it has changed since, or can't be read";
 const STATE_KIND: &str = "pi-daemon.module-state";
 /// The module state of agent-utils' `visual-thoughts.mjs` and `context-limit.mjs`.
 const THOUGHTS_STATE: &str = "visual-thoughts";
@@ -140,6 +147,10 @@ pub struct Session {
     pub title: String,
     pub profile: String,
     pub cwd: String,
+    /// The project its directory belongs to: `owner/repo` where its remote
+    /// says one, else the checkout's root.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
     /// The agent is working now.
     pub working: bool,
     pub active_at_ms: u64,
@@ -197,10 +208,18 @@ pub struct Sessions {
     /// Agents that stopped lately whose last turn has not been read yet.
     #[serde(default)]
     pub endings_pending: usize,
+    /// A rule was asked for: sessions it can't tell yet, as their model or
+    /// what they hold has not been read.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub untold: usize,
     /// The optional Recent filter, never a limit on discovery.
     pub window_minutes: u64,
     pub observed_ms: u64,
     pub observed_at: String,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 // ---------------------------------------------------------------------------
@@ -475,6 +494,8 @@ pub enum Step {
     /// Stop its background jobs.
     Jobs,
     Archive,
+    /// Undoes [`Step::Archive`].
+    Unarchive,
     Rename(String),
     /// "continue", to an agent that is not working.
     Continue,
@@ -510,6 +531,7 @@ impl Step {
             Step::Stop => "stop".into(),
             Step::Jobs => "/jobs kill all".into(),
             Step::Archive => "archive".into(),
+            Step::Unarchive => "bring back from the archive".into(),
             Step::Rename(title) => format!("rename {title}"),
             Step::Continue => "continue".into(),
             Step::Leave => "leave".into(),
@@ -623,8 +645,9 @@ pub struct ActInput {
     /// `message` (send `text` to their agents), `continue` (tell one that
     /// stopped to go on; refused by one that works), `leave` (it may stay
     /// stopped: not shown first until it next works), `stop` (end the turn in
-    /// progress), `jobs` (stop their background jobs), `archive`, or `rename`
-    /// (one session, to `title`).
+    /// progress), `jobs` (stop their background jobs), `archive`, `rename`
+    /// (one session, to `title`), or `undo` (the change `text` names, or the
+    /// last; no sessions).
     pub action: String,
     /// `message`: what to send. Text starting with a session's own command
     /// (`/loop 10m …`, a skill, a prompt template) runs it there.
@@ -876,7 +899,7 @@ async fn set_node(endpoint: &Endpoint, targets: &[Target], steps: &[Step]) -> Ve
                     Ok(models) => {
                         match configure(target, model.as_deref(), thinking.as_deref(), models) {
                             Err(error) => Err(error),
-                            Ok(None) => Ok(vec!["already so".to_owned()]),
+                            Ok(None) => Ok(vec![ALREADY.to_owned()]),
                             Ok(Some(change)) => chord
                                 .call("conversation.configure", change)
                                 .await
@@ -909,6 +932,13 @@ async fn set_node(endpoint: &Endpoint, targets: &[Target], steps: &[Step]) -> Ve
                     .call(
                         "session.mark",
                         json!({ "sessionId": target.id, "isArchived": true }),
+                    )
+                    .await
+                    .map(|_| vec![]),
+                Step::Unarchive => chord
+                    .call(
+                        "session.mark",
+                        json!({ "sessionId": target.id, "isArchived": false }),
                     )
                     .await
                     .map(|_| vec![]),
@@ -1038,10 +1068,11 @@ struct NodeRead {
 #[derive(Clone, Copy, PartialEq)]
 enum Measurements<'a> {
     Selected(&'a HashSet<String>),
-    Full,    // one-shot CLI / MCP snapshot
-    Watched, // amortize transcript reads over dashboard updates
-    Skip,    // actions resolve against the plain catalogue only
-    Endings, // the plain catalogue, and how every agent stopped
+    Measured(&'a HashSet<String>), // Selected, and what each of them holds
+    Full,                          // one-shot CLI / MCP snapshot
+    Watched,                       // amortize transcript reads over dashboard updates
+    Skip,                          // actions resolve against the plain catalogue only
+    Endings,                       // the plain catalogue, and how every agent stopped
 }
 
 struct Usage {
@@ -1124,7 +1155,7 @@ async fn read_link(
     let mut enriched = HashMap::new();
     if !plain {
         let mut chosen = match mode {
-            Measurements::Selected(keys) => rows
+            Measurements::Selected(keys) | Measurements::Measured(keys) => rows
                 .iter()
                 .filter(|r| keys.contains(&format!("{host}/{}", id(r))))
                 .collect(),
@@ -1258,7 +1289,10 @@ async fn read_link(
         let settings = link
             .settings
             .get(&id)
-            .filter(|_| !matches!(mode, Measurements::Selected(_)) || fresh.is_some())
+            .filter(|_| {
+                !matches!(mode, Measurements::Selected(_) | Measurements::Measured(_))
+                    || fresh.is_some()
+            })
             .cloned()
             .unwrap_or_else(|| Session {
                 settings_pending: true,
@@ -1284,6 +1318,11 @@ async fn read_link(
                 .unwrap_or_default(),
             profile,
             cwd,
+            project: row["project"]["github"]
+                .as_str()
+                .or_else(|| row["project"]["root"].as_str())
+                .unwrap_or_default()
+                .to_owned(),
             id,
             ..settings
         });
@@ -1442,6 +1481,9 @@ async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements<'
         due.push((i, dirty, attempted.max(cached.map_or(0, |u| u.read))));
     }
     let budget = if sessions_large { 4 } else { 16 };
+    if let Measurements::Measured(keys) = mode {
+        due.retain(|&(i, ..)| keys.contains(&sessions[i].key));
+    }
     if mode == Measurements::Watched && due.len() > budget {
         // First flight: edits and active work. Second: oldest measurements
         // (never measured first) so constant work cannot starve idle rows.
@@ -1553,6 +1595,80 @@ impl Fleet {
         board
     }
 
+    /// The sessions a rule picks of those last read, and how many it can't
+    /// tell: nothing is read for it.
+    pub fn picked(&self, rule: &crate::rule::Rule) -> (Vec<String>, usize) {
+        let now = crate::doctor::now_ms();
+        let (mut keys, mut untold) = (vec![], 0);
+        for s in self.latest().iter().flat_map(|board| &board.sessions) {
+            match rule.matches(s, now) {
+                Some(true) => keys.push(s.key.clone()),
+                Some(false) => {}
+                None => untold += 1,
+            }
+        }
+        (keys, untold)
+    }
+
+    /// The sessions a rule picks. What it can't tell of some (`untold`) is
+    /// read from their workers, the most recently active first, up to `reads`
+    /// on each node; only those the rest of the rule does not rule out.
+    pub async fn matching(&self, rule: &crate::rule::Rule, reads: usize) -> Sessions {
+        let mode = match rule.asks_endings() {
+            true => Measurements::Endings,
+            false => Measurements::Skip,
+        };
+        let mut board = (*self.read(mode).await).clone();
+        let now = board.observed_ms;
+        let untold = |s: &Session| rule.matches(s, now).is_none();
+        let mut taken: HashMap<&str, usize> = HashMap::new();
+        let mut rows: Vec<&Session> = board.sessions.iter().filter(|s| untold(s)).collect();
+        rows.sort_by_key(|s| std::cmp::Reverse(s.active_at_ms));
+        let ask: HashSet<String> = rows
+            .into_iter()
+            .filter(|s| {
+                let n = taken.entry(s.host.as_str()).or_default();
+                *n += 1;
+                *n <= reads
+            })
+            .map(|s| s.key.clone())
+            .collect();
+        if !ask.is_empty() {
+            let told = self
+                .read(match rule.asks_context() {
+                    true => Measurements::Measured(&ask),
+                    false => Measurements::Selected(&ask),
+                })
+                .await;
+            let told: HashMap<&str, &Session> = told
+                .sessions
+                .iter()
+                .filter(|s| ask.contains(&s.key))
+                .map(|s| (s.key.as_str(), s))
+                .collect();
+            for s in &mut board.sessions {
+                if let Some(now) = told.get(s.key.as_str()) {
+                    let stopped = s.stopped.take();
+                    *s = (*now).clone();
+                    s.stopped = stopped;
+                }
+            }
+        }
+        board.untold = board.sessions.iter().filter(|s| untold(s)).count();
+        board
+            .sessions
+            .retain(|s| rule.matches(s, now) == Some(true));
+        board.working = board.sessions.iter().filter(|s| s.working).count();
+        for node in &mut board.nodes {
+            node.sessions = board
+                .sessions
+                .iter()
+                .filter(|s| s.host == node.host)
+                .count();
+        }
+        board
+    }
+
     async fn read(&self, mode: Measurements<'_>) -> Arc<Sessions> {
         self.read_focused(mode, None).await
     }
@@ -1588,7 +1704,7 @@ impl Fleet {
         let reads = links.iter_mut().map(|(name, link)| {
             let endpoint = self.endpoint(name).cloned();
             async move {
-                if let Measurements::Selected(keys) = mode {
+                if let Measurements::Selected(keys) | Measurements::Measured(keys) = mode {
                     if !keys
                         .iter()
                         .any(|key| key.split_once('/').is_some_and(|(host, _)| host == name))
@@ -1673,6 +1789,7 @@ impl Fleet {
             nodes,
             working: sessions.iter().filter(|s| s.working).count(),
             endings_pending,
+            untold: 0,
             sessions,
             models,
             window_minutes: self.window_minutes,
@@ -1703,8 +1820,114 @@ impl Fleet {
         // Revalidate the exact targets, never infer identity or "already
         // set" from an unmeasured or cached row.
         let checked = self.read(Measurements::Selected(&selected)).await;
-        self.apply(&input.sessions, steps, Some(&checked), Some(&selected))
-            .await
+        let configure = steps.iter().find(|s| matches!(s, Step::Configure { .. }));
+        let what = configure.map(Step::text).unwrap_or_default();
+        let mut sent = self
+            .apply(
+                &input.sessions,
+                steps.clone(),
+                Some(&checked),
+                Some(&selected),
+            )
+            .await?;
+        let was = |key: &str| {
+            let s = checked.sessions.iter().find(|s| s.key == key)?;
+            Some(crate::undo::Was {
+                key: s.key.clone(),
+                profile: s.profile.clone(),
+                run: Some(crate::undo::Run {
+                    model: s.model.clone(),
+                    thinking: s.thinking.clone(),
+                    to_model: input.model.clone().or_else(|| s.model.clone()),
+                    to_thinking: input.thinking.clone(),
+                }),
+                ..crate::undo::Was::default()
+            })
+        };
+        let changed = sent
+            .receipts
+            .iter()
+            .filter(|r| r.ok && !what.is_empty() && r.text == what)
+            .filter(|r| r.notices.first().is_none_or(|n| n != ALREADY))
+            .filter_map(|r| was(&r.agent))
+            .collect();
+        sent.undo = crate::undo::keep(what, changed);
+        Ok(sent)
+    }
+
+    /// Put back what a change made here left behind (see [`crate::undo`]):
+    /// this one, or the last. A session that has changed again since is left
+    /// as it is.
+    pub async fn undo(&self, id: Option<&str>) -> Result<SendReceipt> {
+        let change = crate::undo::take(id)?;
+        let keys: HashSet<String> = change.sessions.iter().map(|s| s.key.clone()).collect();
+        let archived = change.sessions.iter().any(|s| s.archived);
+        // The sessions as they are now; an archived one is not listed.
+        let board = match archived {
+            true => None,
+            false => Some(self.read(Measurements::Selected(&keys)).await),
+        };
+        let mut groups: Vec<(Step, HashMap<String, Vec<Target>>)> = vec![];
+        let mut out = SendReceipt::default();
+        for was in &change.sessions {
+            let (host, id) = agent_key(&was.key)?;
+            let target = Target {
+                key: was.key.clone(),
+                id: id.to_owned(),
+                profile: was.profile.clone(),
+                model: None,
+                thinking: None,
+                cacophony: None,
+            };
+            let step = match (&was.run, &was.title) {
+                (Some(run), _) => Step::Configure {
+                    model: run.model.clone(),
+                    thinking: run.thinking.clone(),
+                },
+                (_, Some((before, _))) => Step::Rename(before.clone()),
+                _ => Step::Unarchive,
+            };
+            let now = board
+                .as_ref()
+                .and_then(|b| b.sessions.iter().find(|s| s.key == was.key));
+            let still = match (&was.run, &was.title) {
+                (Some(run), _) => now.is_some_and(|s| {
+                    s.model == run.to_model
+                        && (run.to_thinking.is_none() || s.thinking == run.to_thinking)
+                }),
+                (_, Some((_, after))) => now.is_some_and(|s| s.title == *after),
+                _ => true,
+            };
+            if !still {
+                let refused = Err(Error::Invalid(CHANGED.into()));
+                out.receipts.push(receipt(&target, &step, refused));
+                continue;
+            }
+            let at = groups.iter().position(|(known, _)| *known == step);
+            let at = at.unwrap_or_else(|| {
+                groups.push((step, HashMap::new()));
+                groups.len() - 1
+            });
+            groups[at]
+                .1
+                .entry(host.to_owned())
+                .or_default()
+                .push(target);
+        }
+        for (step, nodes) in groups {
+            let by_node: Vec<_> = nodes.into_iter().collect();
+            out.receipts.extend(self.send(&by_node, &[step]).await);
+        }
+        // What did not get there can be tried again.
+        let left = |was: &&crate::undo::Was| {
+            let r = out.receipts.iter().find(|r| r.agent == was.key);
+            r.is_some_and(|r| !r.ok && r.error.as_deref() != Some(CHANGED))
+        };
+        let left = change.sessions.iter().filter(left).cloned().collect();
+        out.undo = crate::undo::keep(change.what, left);
+        out.failed = out.receipts.iter().filter(|r| !r.ok).count();
+        out.sent = out.receipts.len() - out.failed;
+        Ok(out)
     }
 
     /// Message, stop, archive or rename sessions, or stop their background
@@ -1715,13 +1938,39 @@ impl Fleet {
                 "confirmed=true is required: this interrupts or instructs agents".into(),
             ));
         }
-        self.apply(
-            &input.sessions,
-            actions(input)?,
-            self.latest().as_deref(),
-            None,
-        )
-        .await
+        if input.action.trim() == "undo" {
+            return self.undo(input.text.as_deref()).await;
+        }
+        let steps = actions(input)?;
+        let latest = self.latest();
+        let step = steps[0].clone();
+        let mut sent = self
+            .apply(&input.sessions, steps, latest.as_deref(), None)
+            .await?;
+        let title = match &step {
+            Step::Archive => None,
+            Step::Rename(title) => Some(title.clone()),
+            _ => return Ok(sent),
+        };
+        let was = |key: &str| {
+            let s = latest.iter().flat_map(|l| &l.sessions);
+            let s = s.into_iter().find(|s| s.key == key)?;
+            Some(crate::undo::Was {
+                key: s.key.clone(),
+                profile: s.profile.clone(),
+                title: title.clone().map(|to| (s.title.clone(), to)),
+                archived: title.is_none(),
+                ..crate::undo::Was::default()
+            })
+        };
+        let changed = sent
+            .receipts
+            .iter()
+            .filter(|r| r.ok)
+            .filter_map(|r| was(&r.agent))
+            .collect();
+        sent.undo = crate::undo::keep(step.text(), changed);
+        Ok(sent)
     }
 
     async fn apply(
@@ -1765,7 +2014,20 @@ impl Fleet {
                 None => by_node.push((host.to_owned(), vec![target])),
             }
         }
-        let steps = &steps;
+        let mut receipts = self.send(&by_node, &steps).await;
+        receipts.extend(unlisted);
+        let failed = receipts.iter().filter(|r| !r.ok).count();
+        Ok(SendReceipt {
+            sent: receipts.len() - failed,
+            failed,
+            receipts,
+            undo: None,
+        })
+    }
+
+    /// Send the steps to each node's sessions, the nodes at once; what was
+    /// read of those sessions is forgotten.
+    async fn send(&self, by_node: &[(String, Vec<Target>)], steps: &[Step]) -> Vec<Receipt> {
         let sent = by_node.iter().map(|(host, targets)| async move {
             match self.endpoint(host) {
                 Some(endpoint) => set_node(endpoint, targets, steps).await,
@@ -1785,14 +2047,13 @@ impl Fleet {
                     .collect(),
             }
         });
-        let mut receipts: Vec<Receipt> = futures_util::future::join_all(sent)
+        let receipts: Vec<Receipt> = futures_util::future::join_all(sent)
             .await
             .into_iter()
             .flatten()
             .collect();
-        receipts.extend(unlisted);
         let mut links = self.links.lock().await;
-        for (host, targets) in &by_node {
+        for (host, targets) in by_node {
             if let Some(link) = links.get_mut(host) {
                 for target in targets {
                     link.failed_usage.remove(&target.id);
@@ -1802,12 +2063,7 @@ impl Fleet {
                 }
             }
         }
-        let failed = receipts.iter().filter(|r| !r.ok).count();
-        Ok(SendReceipt {
-            sent: receipts.len() - failed,
-            failed,
-            receipts,
-        })
+        receipts
     }
 }
 
@@ -1826,6 +2082,14 @@ pub struct SessionsInput {
     /// (settings are not read).
     #[serde(default)]
     pub stopped: bool,
+    /// Only those a rule picks (see [`crate::rule`]): `model:neon idle:>14d
+    /// name:*(imported)`. Terms: model, name, node, project, profile,
+    /// thinking, state (working, idle, stopped, failed, asked), idle (>14d),
+    /// context (>200k), or a plain word; `-` before one excludes, a comma
+    /// gives alternatives. `untold` counts those whose model could not be
+    /// read.
+    #[serde(default)]
+    pub rule: Option<String>,
 }
 
 /// A change for sessions named as the operator would: see [`resolve`].
@@ -1838,6 +2102,12 @@ pub struct SessionsSetInput {
     pub sessions: Vec<String>,
     /// Every listed session of the selected nodes, instead of `sessions`.
     pub all: bool,
+    /// Those a rule picks, instead of `sessions` (as `ag_sessions`' `rule`).
+    /// List them first: `expect` is how many you saw.
+    pub rule: Option<String>,
+    /// How many sessions the rule picks: nothing changes when it is another
+    /// number.
+    pub expect: Option<usize>,
     /// `provider/model`, one of the node's models.
     pub model: Option<String>,
     /// A thinking level the model has: off, minimal, low, medium, high, xhigh, max.
@@ -1867,7 +2137,16 @@ pub struct SessionsActInput {
     /// Every listed session of the selected nodes, instead of `sessions`
     /// (not for archive or rename).
     pub all: bool,
-    /// `message`, `continue`, `leave`, `stop`, `jobs`, `archive` or `rename`.
+    /// Those a rule picks, instead of `sessions` (as `ag_sessions`' `rule`;
+    /// not for rename). List them first: `expect` is how many you saw.
+    pub rule: Option<String>,
+    /// How many sessions the rule picks: nothing is done when it is another
+    /// number.
+    pub expect: Option<usize>,
+    /// `message`, `continue`, `leave`, `stop`, `jobs`, `archive`, `rename`,
+    /// or `undo`: put back the last change of a model, thinking level or name,
+    /// or an archiving (or the one `text` names, by the `undo` of its
+    /// receipt); it takes no sessions.
     pub action: String,
     /// `message`: what to send to the agents.
     pub text: Option<String>,
