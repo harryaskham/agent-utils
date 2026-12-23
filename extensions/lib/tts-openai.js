@@ -41,7 +41,8 @@ export function buildOpenAiSpeechRequest(text, options = {}) {
   const instructions = parts.join(" ");
   if (Buffer.byteLength(instructions) > 20480 || instructions.includes("\0")) throw new Error("openai speech: invalid or oversized instructions");
   if (instructions && ["tts-1", "tts-1-hd"].includes(model.split("/").at(-1))) throw new Error("openai speech: this model does not support instructions/style; select a prompted voice model");
-  return { model, input: String(text), voice, response_format: "pcm", speed, ...(instructions ? { instructions } : {}) };
+  // 1 is what every server does unasked, and Pocket refuses the field whatever is in it.
+  return { model, input: String(text), voice, response_format: "pcm", ...(speed === 1 ? {} : { speed }), ...(instructions ? { instructions } : {}) };
 }
 
 export async function synthesizeOpenAiSpeech(text, options = {}) {
@@ -49,11 +50,12 @@ export async function synthesizeOpenAiSpeech(text, options = {}) {
   const request = buildOpenAiSpeechRequest(text, options);
   const url = speechUrl(options.endpoint ?? options.baseUrl ?? env.PI_TTS_BASE_URL ?? env.OPENAI_BASE_URL ?? "https://api.openai.com/v1", "/audio/speech");
   const apiKey = options.apiKey ?? env.OPENAI_API_KEY;
-  if (!apiKey) throw new Error("openai speech: no API key (set OPENAI_API_KEY)");
+  // `false`: a server that is sent none (a named voice's own, lib/named-voices.js).
+  if (!apiKey && apiKey !== false) throw new Error("openai speech: no API key (set OPENAI_API_KEY)");
   const pcm = await speechHttp(url, {
     fetchImpl: options.fetchImpl, signal: options.signal, timeoutMs: options.timeoutMs ?? 30000,
     label: "openai speech", method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }, body: JSON.stringify(request),
+    headers: { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), "Content-Type": "application/json" }, body: JSON.stringify(request),
   });
   if (!pcm.length || pcm.length % 2) throw new Error("openai speech: invalid PCM response");
   return pcm;

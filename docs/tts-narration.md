@@ -41,9 +41,18 @@ Pulse client and stream names identify the speech source: `/tts`, `/narrate`, `/
 /tts off
 /tts status
 /tts voice=MAI-Voice-2.1-Flash speed=2 style=hopeful styledegree=1.5
+/tts voice=reverb            # a voice by one word, as `tts --voice reverb`
 /tts --harry            # Harry embedding, retaining this session's stereo pan
 /tts prefix='Agent: ' suffix=' End.'
 ```
+
+**A voice by one word.** `tts voices` lists the words (`~/.config/tts/voices.yaml`), and
+`/tts`, `/narrate` and `/read` take them as `voice=`. A word stands for a provider, a
+voice and how it speaks; other settings on the same line win over it, and the session's
+speed stays unless the voice has one. A voice with a server of its own is sent the key
+that its `api-key-env` names, or none, never the usual one. A `finish` applies only to
+the `tts` command. To leave such a voice, name another, or give `provider=` too. Any
+word that isn't listed goes to the provider as it is.
 
 The extension listens to Pi's `message_end` lifecycle and joins only assistant
 content blocks whose type is `text`. Thinking/reasoning blocks and tool-call

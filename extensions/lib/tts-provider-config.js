@@ -45,5 +45,6 @@ export function speechCredentialStatus(config, env = process.env, { includeInter
     if (auth.auth === "entra") return `auth:entra · broker:${auth.az} · refresh:on-demand`;
   }
   const key = provider === "openai" ? "OPENAI_API_KEY" : "AZURE_SPEECH_API_KEY";
+  if (config.apiKey === false) return "api-key:not-sent";
   return `api-key:${config.apiKey ? "override" : env[key] ? "env" : "missing"}`;
 }
