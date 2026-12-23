@@ -25,6 +25,31 @@ caller's context alone. A host that reads `summaries` shows each one under its o
 (an AHP option's `description`) and shows `callerContext` as the context, so nothing shows
 twice (pi-daemon bd-f254b2).
 
+### Something to show with a question
+
+A question can carry pictures, links and diffs, each of its choices can carry its own, and it can
+say which choice the agent recommends. All of it is optional, for `async_choice` and
+`interactive_choice` alike:
+
+```json
+{ "question": "Which player bar should ship?", "recommended": "compact",
+  "attachments": ["[Now](now.png)", "[PR 53](https://github.com/o/r/pull/53)"],
+  "choices": [{ "label": "compact", "attachments": ["compact.png", "bar.diff"] }, { "label": "tall" }] }
+```
+
+- **What each may be** is as for [`goal_done`](goal.md#showing-the-result): up to 8 on the
+  question and 4 on a choice, with a diff cut at 16,000 characters.
+- **What is written:** `recommended` (a shown label), `attachments` and `choiceAttachments` (by
+  shown label) on the question's document, each attachment `{ type: "image", uri, mimeType, size,
+  title }`, `{ type: "link", url, title? }` or `{ type: "diff", text, title }`. A picture is stored
+  with the session first, and `uri` is the session's own.
+- **An older host ignores them** and shows the question as before, so its words must make sense
+  alone. What cannot be shown is left out and said in the tool's result; the question is asked
+  either way.
+- **From the next Pi update.** Agents are offered these parameters once pi-daemon runs a Pi newer
+  than 1.10.0, as a changed tool list makes every live conversation send itself again in full.
+  `AGENT_UTILS_NEXT_TOOLS=1` offers them at once.
+
 `/answer`, which pi-client's `/choices` sends for an answer picked, is not kept as a chat entry
 on a host that keeps idle command runs (pi-daemon #598): the answer reaches the chat on its own.
 The same goes for the commands other client parts send for a person: `/ptt talk`, `send` and
@@ -56,5 +81,7 @@ directories. It is read when a reply needs it, so a change needs no restart.
 
 List it in pi-client's `client.extensions`. Questions that wait without blocking show behind a
 line, `◇ N questions for you · /choices`, in the focused pane; `/choices` lists every waiting
-question (blocking ones first) and asks the one picked; Escape leaves it pending. It replaces
+question (blocking ones first) and asks the one picked; Escape leaves it pending. A question with
+something to show is asked with it: its pictures, links and diffs, the recommended choice marked,
+and under the list what the highlighted choice shows. It replaces
 pi-client's built-in `/choices`. In TUI Pi it does nothing.

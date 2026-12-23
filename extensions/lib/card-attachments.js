@@ -68,7 +68,7 @@ async function readFile(target, execEnv, context) {
   return { file, bytes: Buffer.from(read.value) };
 }
 
-async function resolve({ target, title }, execEnv, context) {
+async function resolve({ target, title }, execEnv, context, maxDiff) {
   if (isUrl(target)) {
     let url;
     try {
@@ -83,7 +83,7 @@ async function resolve({ target, title }, execEnv, context) {
   const named = title ?? path.basename(file);
   if (/\.(diff|patch)$/i.test(file)) {
     const text = bytes.toString("utf8");
-    return { type: "diff", text: text.length > MAX_CARD_DIFF_CHARS ? `${text.slice(0, MAX_CARD_DIFF_CHARS)}\n… cut here` : text, title: named };
+    return { type: "diff", text: text.length > maxDiff ? `${text.slice(0, maxDiff)}\n… cut here` : text, title: named };
   }
   let mimeType;
   try {
@@ -99,19 +99,19 @@ async function resolve({ target, title }, execEnv, context) {
  * An agent's list, read: `{ attachments, left }`. An image has its `bytes` still, for
  * {@link storeAttachments}. `left` says what was left out and why, one line each.
  */
-export async function readAttachments(items, execEnv, context) {
+export async function readAttachments(items, execEnv, context, { max = MAX_CARD_ATTACHMENTS, maxDiff = MAX_CARD_DIFF_CHARS } = {}) {
   const attachments = [];
   const left = [];
   if (items === undefined || items === null) return { attachments, left };
   for (const item of Array.isArray(items) ? items : [items]) {
     const parsed = parseAttachment(item);
     if (parsed === undefined) continue;
-    if (attachments.length >= MAX_CARD_ATTACHMENTS) {
-      left.push(`only the first ${MAX_CARD_ATTACHMENTS} are shown`);
+    if (attachments.length >= max) {
+      left.push(`only the first ${max} are shown`);
       break;
     }
     try {
-      attachments.push(await resolve(parsed, execEnv, context));
+      attachments.push(await resolve(parsed, execEnv, context, maxDiff));
     } catch (error) {
       if (context?.abortSignal?.aborted) throw error;
       left.push(`${parsed.title ?? parsed.target}: ${error?.message ?? error}`);
@@ -131,27 +131,28 @@ export async function sessionOf(execEnv, context) {
 /**
  * The attachments as clients read them: each image stored with the session and named by its URI.
  * One that cannot be stored is left out, and said in `left`. `canStore` is false on a host with
- * no way to store them here (every image is then left out, and none is said). `kept` holds the
- * given items that made it.
+ * no way to store them here (every image is then left out, and none is said). `kept` is each
+ * given item that made it, with what it became.
  */
 export async function storeAttachments(attachments, execEnv, context, { bridge = globalThis[SESSION_MEDIA] } = {}) {
   const stored = [];
-  const kept = new Set();
+  const kept = new Map();
   const left = [];
   const session = typeof bridge?.put === "function" && attachments.some((item) => item.type === "image") ? await sessionOf(execEnv, context) : "";
   const canStore = session !== "";
   for (const item of attachments) {
     if (item.type !== "image") {
       stored.push(item);
-      kept.add(item);
+      kept.set(item, item);
       continue;
     }
     if (!canStore) continue;
     const { bytes, ...rest } = item;
     try {
       const media = await bridge.put(session, bytes, item.mimeType);
-      stored.push({ ...rest, uri: media.uri, mimeType: media.mimeType, size: media.size });
-      kept.add(item);
+      const shown = { ...rest, uri: media.uri, mimeType: media.mimeType, size: media.size };
+      stored.push(shown);
+      kept.set(item, shown);
     } catch (error) {
       if (context?.abortSignal?.aborted) throw error;
       left.push(`${item.title}: ${error?.message ?? error}`);
