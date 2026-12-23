@@ -2,8 +2,8 @@
 // its choices with the recommended one marked, and under them its pictures, links and diffs and
 // then the highlighted choice's. Up and Down move, Enter answers, Escape goes back.
 //
-// Pictures and diffs get smaller until the card fits the terminal. They come last, so where it
-// still does not fit (a low split pane, whose height a card is not told) only they are cut.
+// Pictures and diffs get smaller until the card fits the terminal; what still does not is cut and
+// counted. They come last, so in a low split pane, whose height a card is not told, only they go.
 //
 // Plain JavaScript with no import: `kit` is pi-client's own pi-tui, and pictures come from the
 // session's host (ctx.sessionMedia). What cannot be drawn is named instead.
@@ -124,12 +124,17 @@ export class ChoiceCard {
   render(width) {
     const rows = Number(this.tui?.terminal?.rows);
     const room = rows > 0 ? rows - AROUND : Infinity;
-    let lines = [];
+    let drawn;
     for (const size of SIZES) {
-      lines = this.draw(width, size);
-      if (lines.length <= room) break;
+      drawn = this.draw(width, size);
+      if (drawn.head.length + drawn.shown.length <= room) return [...drawn.head, ...drawn.shown];
     }
-    return lines;
+    // Still too much at the smallest size, which has no pictures: cut and counted, or a terminal
+    // that shows the end of what is drawn would lose the question and its choices.
+    const { head, shown } = drawn;
+    const kept = shown.slice(0, Math.max(0, room - head.length - 1));
+    const left = shown.slice(kept.length).filter((line) => line !== "").length;
+    return room > head.length ? [...head, ...kept, this.theme.fg("dim", ` … ${left} more line${left === 1 ? "" : "s"}`)] : head;
   }
 
   draw(width, size) {
@@ -149,8 +154,9 @@ export class ChoiceCard {
       if (summary) lines.push(...this.wrap(summary, inner, (part) => theme.fg("dim", part), "    "));
     }
     lines.push("", theme.fg("dim", "↑/↓ choose · enter answer · esc back"));
-    lines.push(...this.attachments(question.attachments, inner, size), ...this.attachments(question.choiceAttachments?.[this.options[this.index]], inner, size));
-    return lines.map((line) => (line === "" ? "" : ` ${line}`));
+    const shown = [...this.attachments(question.attachments, inner, size), ...this.attachments(question.choiceAttachments?.[this.options[this.index]], inner, size)];
+    const inset = (line) => (line === "" ? "" : ` ${line}`);
+    return { head: lines.map(inset), shown: shown.map(inset) };
   }
 }
 

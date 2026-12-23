@@ -241,6 +241,19 @@ test("a card fits the terminal: smaller pictures and diffs, never the choices or
   for (const text of ["Which header?", "▸ Compact", "Tall · recommended", "enter answer"]) assert.ok(low.includes(text), `${text} in twelve rows`);
 });
 
+test("what does not fit at the smallest size is cut and counted, not the choices", async () => {
+  const many = { ...question, attachments: Array.from({ length: 12 }, (_, index) => ({ type: "link", url: `https://e.x/${index}` })), choiceAttachments: {} };
+  for (const rows of [200, 31, 24, 21, 8]) {
+    const card = new ChoiceCard({ kit, tui: { terminal: { rows }, requestRender() {} }, theme, question: many, options: question.choices, media: async () => undefined, done() {} });
+    const lines = card.render(80);
+    const keys = lines.findIndex((line) => line.includes("enter answer"));
+    assert.notEqual(keys, -1);
+    assert.ok(lines.length <= Math.max(rows - 7, keys + 1), `${lines.length} lines in ${rows} rows`);
+    const more = Number(/… (\d+) more line/.exec(lines.at(-1))?.[1] ?? 0);
+    if (rows - 7 > keys + 1) assert.equal(lines.filter((line) => line.includes("https://e.x/")).length + more, 12, `every link is shown or counted in ${rows} rows`);
+  }
+});
+
 test("only a question with something to show has a card", () => {
   assert.equal(hasCard({ question: "x", choices: ["a", "b"], context: "y" }), false);
   assert.equal(hasCard({ attachments: [], choiceAttachments: {}, recommended: "" }), false);
