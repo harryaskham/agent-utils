@@ -145,11 +145,12 @@ and a separate cue only the agent hears:
 /video off all
 ```
 
-Use a model with Responses vision and audio (such as Copilot Astra). No new
-tool is required. `read` accepts MP4, MOV, M4V, MKV, WebM, AVI and MPEG.
-For video, `offset` and `limit` are **seconds**, defaulting to the first
-300 seconds. For instance, `read({path:"cut.mp4",offset:45,limit:8})`
-looks at 45–53s. Source files can be up to 512 MiB. No player opens.
+Use GPT-6.3 Astra, the model that takes video. `read` accepts MP4, MOV, M4V,
+MKV, WebM, AVI and MPEG. For video, `offset` and `limit` are **seconds**,
+defaulting to the first 300 seconds. For instance,
+`read({path:"cut.mp4",offset:45,limit:8})` looks at 45–53s. Source files can be
+up to 512 MiB. No player opens. An agent on another model can ask Astra with
+[`video_describe`](durable-media.md#video_describe).
 
 - **watch** sends successive windows of a file once. **loop** starts over
   at the end. **stream** follows a filename: publish complete playable
@@ -165,21 +166,24 @@ looks at 45–53s. Source files can be up to 512 MiB. No player opens.
   suppresses send receipts. Up to four named watches, independent of audio
   streams. Stop pauses; off ends the task. A daemon watch survives client
   disconnects. Standalone Pi stops on exit.
-- **Fidelity and cost.** The endpoint does not take native MP4. It sees
-  timestamped frames ordered across and then down 3×3 JPEG sheets, plus
-  stereo Opus sound. Reads up to 12s sample at 4 fps, longer ones at 2 fps,
-  capped at 144 frames per window. A 30s chunk is 60 samples in 7 images.
-  Re-read short ranges to examine quick events. This is not frame-accurate.
-  Encoded visuals have an 8 MiB / 48-sheet local request budget, less when
-  the model limits image count. Sound shares the existing audio budget.
-  Older windows drop out of the request in batches. Stored text references
-  replay the same snapshot, never a re-read of an edited source file.
-- **Retention.** Derived sheets and sound are temporary, including silent
+- **Fidelity and cost.** Astra gets the frames with their times, and stereo AAC
+  sound, through the API's own `video_read`. A window is up to 160 frames and
+  some 16,000 tokens. A shorter one has more frames a second (up to 24, or the
+  video's own rate) and then larger frames, up to 1280x720: a 30s chunk is 5 a
+  second at 480x270, and 5s is 24 at about 560x310. A request holds up to 8 MiB
+  of frames; older windows drop out of it in batches. Sound shares the existing
+  audio budget. Stored text references replay the same snapshot, never a re-read
+  of an edited source file. The first video in a conversation resends its prompt
+  once, because the API wants the tool declared.
+- **Older clips.** Clips from before native video stay the 3×3 contact sheets
+  they were sent as. `/video` needs a pi-daemon that hands over native video,
+  and says so when it is older.
+- **Retention.** Derived frames and sound are temporary, including silent
   clips with no sound track. Compaction sweeps past windows outside active
   branches; an ordinary permanent upload is not demoted. Standalone Pi
   isolates the video cache per session (1 GiB on disk, 96 MiB in memory
   for unsaved sessions). Source files and external archives are untouched.
-  Requires ffmpeg and ffprobe with fd support, MJPEG and libopus.
+  Requires ffmpeg and ffprobe with fd support, MJPEG and AAC.
 
 ### Reclaiming pre-retention sessions
 
