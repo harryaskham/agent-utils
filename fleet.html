@@ -5,11 +5,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fleet and work · ag, web search and work apps</title>
-<meta name="description" content="The ag CLI for fleet-wide speech, images, audio, choices and health; live web search; Slack, Outlook, Teams and calendar automation; Linear and skill discovery.">
+<meta name="description" content="The ag CLI for fleet-wide speech, images, audio, choices and health; live web search; Slack; Linear and skill discovery.">
 <meta name="theme-color" content="#1d1b17">
 <meta name="color-scheme" content="light">
 <meta property="og:title" content="Fleet and work · ag, web search and work apps">
-<meta property="og:description" content="The ag CLI for fleet-wide speech, images, audio, choices and health; live web search; Slack, Outlook, Teams and calendar automation; Linear and skill discovery.">
+<meta property="og:description" content="The ag CLI for fleet-wide speech, images, audio, choices and health; live web search; Slack; Linear and skill discovery.">
 <meta property="og:type" content="website">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="preload" href="assets/fonts/atkinson-next.woff2" as="font" type="font/woff2" crossorigin>
@@ -99,14 +99,7 @@
 <p><code class="nb">search_web</code> answers a question from live web results, with citations, through GitHub Copilot's Responses API, using Pi's own automatically refreshed Copilot token. It can also go through an OpenAI-compatible proxy. A <code class="nb">/web-search</code> prompt template wraps it, and a separate MCP server offers the same to other agents.</p>
 
 <h2 id="apps">Work apps</h2>
-<p>Many work apps have no usable API for an agent. App automation gives agents a catalogue of approved, high-level actions instead of raw browser scripting: open, snapshot and summarise Slack, Outlook mail and calendar, Teams and calendars, each with a deterministic plan that can be dry-run first.</p>
-<ol class="steps">
-<li><h3>Check the setup</h3><p><code class="nb">app_automation_doctor</code> checks the catalogue, browser tooling and bridges.</p></li>
-<li><h3>See what is stale</h3><p><code>app_automation_refresh_staleness</code> reports per-action freshness.</p></li>
-<li><h3>Refresh</h3><p>Through Playwright, Tendril, or a Windows devbox's browser over the Chrome DevTools protocol when that is where you are signed in. Snapshots are bounded and redacted; cookies and tokens are never stored.</p></li>
-<li><h3>Ask</h3><p><code class="nb">app_automation_work_briefing</code> builds a compact, staleness-aware index across all of them for questions such as "what needs me today?".</p></li>
-</ol>
-<p>Slack also has native <code class="nb">slack_*</code> tools that return compact results, with messages grouped by conversation and user names resolved once, and writes that require explicit confirmation.</p>
+<p>Slack has native <code class="nb">slack_*</code> tools that return compact results, with messages grouped by conversation and user names resolved once, and writes that require explicit confirmation.</p>
 
 <h2 id="discovery">Skill and tool discovery</h2>
 <p><code class="nb">skill-search</code> lets an agent find configured skills and host MCP servers without reloading anything, as one CLI and one MCP meta-tool:</p>
