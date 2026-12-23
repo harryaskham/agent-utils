@@ -2097,8 +2097,13 @@ fn print_stopped(board: &ag::sessions::Sessions, color: bool) -> Result<u8> {
         color,
         "2",
         &format!(
-            "{} stopped short · {push} only need a push{}{}",
+            "{} stopped short{}{}{}",
             rows.len(),
+            match push {
+                0 => String::new(),
+                1 => " · 1 only needs a push".into(),
+                n => format!(" · {n} only need a push"),
+            },
             match seen {
                 0 => String::new(),
                 seen => format!(" · {seen} left as they are"),

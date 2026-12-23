@@ -924,7 +924,13 @@ async fn set_node(endpoint: &Endpoint, targets: &[Target], steps: &[Step]) -> Ve
                         }),
                     )
                     .await
-                    .map(|_| vec![]),
+                    .map(|_| vec![])
+                    .map_err(|error| match error.to_string() {
+                        said if said.contains("is busy") => {
+                            Error::Invalid("it is already working".into())
+                        }
+                        _ => error,
+                    }),
                 Step::Leave => chord
                     .call(
                         "session.mark",

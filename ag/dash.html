@@ -722,7 +722,7 @@ function render(){
   badge('b-images',data?.images?.images?compact(data.images.images):'');
   badge('b-audio',data?.audio?.clips?compact(data.audio.clips):'');
   badge('b-canvases',data?.canvases?.canvases||'');
-  $('tab-sessions').hidden=!data?.sessions?.enabled;
+  $('tab-sessions').hidden=!data?.sessions?.enabled;if(data&&tab==='sessions'&&!data.sessions?.enabled)show('choices');
   const ml=data?.mail;$('tab-mail').hidden=!ml?.enabled;const mp=ml?.idle_pending||ml?.pending||0;badge('b-mail',mp?compact(mp):'',ml?.idle_pending?'hot':'');
   const sb=data?.switchboard;$('tab-switchboard').hidden=!sb?.enabled;badge('b-switchboard',sb?.observed_ms?sb.calls||sb.routed||'':'',sb?.calls?'call':'',sb?.calls?' on call':'');
   window.agTts?.status(data.tts);window.agAnswers?.offer(data.answers);
@@ -989,9 +989,10 @@ function show(name){
   window.agTts?.visibility(name==='tts');window.agAnswers?.visibility(name==='tts');window.agSwitchboard?.visibility(name==='switchboard');window.agSessions?.visibility(name==='sessions');window.agMail?.visibility(name==='mail');
   if(frames[name]&&data)renderFrame(name);
 }
-// Deep links: #choices, #health, #sessions, #loops, #tts, #switchboard, #images, #audio, #canvases, and
+// It opens on Sessions, whose first rows are the agents that stopped short
+// (Choices where this dash serves no sessions). Deep links: #choices, #health, #sessions, #loops, #tts, #switchboard, #images, #audio, #canvases, and
 // #choices/<host>/<request id> for one question (selected once it is listed).
-function parseHash(){const p=location.hash.slice(1).split('/').map(p=>{try{return decodeURIComponent(p)}catch{return p}});return{view:views.includes(p[0])?p[0]:'choices',host:p[1],request:p.slice(2).join('/')}}
+function parseHash(){const p=location.hash.slice(1).split('/').map(p=>{try{return decodeURIComponent(p)}catch{return p}});return{view:views.includes(p[0])?p[0]:'sessions',host:p[1],request:p.slice(2).join('/')}}
 function go(name){if(location.hash.split('/')[0]!=='#'+name)history.pushState(null,'','#'+name);show(name)}
 function pick(c){selected=keyOf(c);armed=null;history.replaceState(null,'',`#choices/${encodeURIComponent(c.host)}/${encodeURIComponent(c.request_id)}`)}
 function fromHash(){const h=parseHash();if(h.view==='choices'&&h.host&&h.request)wanted={host:h.host,request:h.request};show(h.view);if(wanted&&data)render()}

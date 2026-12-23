@@ -65,7 +65,8 @@ try{
   };
   await page.route('**/api/sessions/**',guard);await page.route('**/api/loops/**',guard);
   const shot=async(name,target=page)=>{await sleep(180);await target.screenshot({path:path.join(out,name+'.png')})};
-  await page.goto(ready.url+'#sessions');
+  // The bare address opens on Sessions.
+  await page.goto(ready.url);
   const rows=page.locator('#ss-list .sr');
   await rows.nth(14).waitFor();
   const row=title=>page.locator('#ss-list .sr',{has:page.locator('.st b',{hasText:new RegExp('^'+title+'$')})});
