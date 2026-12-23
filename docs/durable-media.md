@@ -9,11 +9,10 @@ just as they can in standalone Pi:
 | `image_share` | Shares an image file or base64 image with the operator. |
 | `audio_share` | Shares an audio file, base64 audio or raw PCM (wrapped as WAV), and can also play it on the host. |
 | `audio_describe` | Sends one or more clips and a question to Astra and returns its text without sharing or saving the audio. |
-| `tendril_capture` | Captures a Tendril window or display, returns it to the model to look at, shares it with the operator, or both. |
 
 Shared media is stored with the session and shown by every client: Culture, `/web` and
 caco TUI's Culture embed show images inline and play audio. The model sees only the
-tool's text, except for a capture it asked to look at.
+tool's text.
 
 ## Installing
 
@@ -123,39 +122,24 @@ The parameters match the interactive `audio_share` tool:
 
 There is no reel in a Durable session. Clients play what is shared.
 
-### `tendril_capture`
+### Pictures of a screen
 
-```text
-tendril_capture {}                                   # look at the first capture-capable display
-tendril_capture { target: "Firefox", mode: "share", title: "Login page" }
-tendril_capture { kind: "display", target: "2", mode: "both", maxWidth: 1200 }
+Agents take them with [Tendril](https://github.com/harryaskham/tendril)'s own MCP tools. `capture` answers with
+the picture, and `run` with the picture of what an action changed. In a [code mode](https://github.com/harryaskham/pi-daemon/blob/main/docs/operations.md#mcp-servers-for-scripts-only)
+script the picture is a file, which the script can look at or share:
+
+```js
+const { pictures } = JSON.parse(await tools.mcp__tendril__capture({ window: "Build log" }));
+image(await tools.read({ path: pictures[0].path }));                        // look at it
+await tools.image_share({ path: pictures[0].path, title: "The build log" }); // show it to the operator
 ```
-
-- `mode: "look"` (the default) returns the screenshot as image content for the model.
-  pi-daemon also shows a result's image content to clients.
-- `mode: "share"` returns it only in `details.media`, so it reaches the operator and not
-  the model's context.
-- `mode: "both"` does both.
-
-With a target, `kind` defaults to `window`. Without one, the tool captures the first
-capture-capable display. Targets resolve as they do for the interactive `tendril_pi_*`
-tools, through the same capture core. Captures are limited to 1600 px wide unless
-`maxWidth` is set, so a shared screenshot stays under the 2 MiB item limit.
-
-The worker's `AGENT_UTILS_TENDRIL_COMMAND`, `AGENT_UTILS_TENDRIL_REMOTE` and
-`AGENT_UTILS_TENDRIL_WSL_TUNNEL` choose the bridge, and `remote` and `wslTunnel`
-override them for one call. Tendril itself runs through the session's environment, in
-its directory, so `PATH` and other values from the profile's and the session's env files
-apply to it. Screenshots are written under
-`$TMPDIR/pi-durable-media/`, or `TENDRIL_SHARE_SCREENSHOT_DIR` when it is set
-(resolved from the session's directory).
 
 ## Archive receipts
 
 As in interactive Pi, every share is also archived on the machine for `ag gallery`,
 `ag audio` and `ag sync`:
 
-- images, including captures, under `~/.local/state/agent-utils/images/<agent>/`
+- images under `~/.local/state/agent-utils/images/<agent>/`
   (`PI_SHARED_IMAGES_DIR`);
 - audio under `~/.local/state/agent-utils/audio/<agent>/` (`PI_SHARED_AUDIO_DIR`).
 
@@ -176,6 +160,5 @@ apart; sessions sharing a directory share a folder.
 `test/audio-describe.test.js` checks blind comparisons, excerpt timing, input
 validation and failure handling with fake models and no playback.
 `test/durable-media.test.js` runs the tools against a fake Durable host. It checks
-`details.media` and the model's text, PCM-to-WAV conversion, archive receipts,
-capture image content, and Tendril through a fake ExecutionEnv. It also checks that the
-module graph imports only Node built-ins.
+`details.media` and the model's text, PCM-to-WAV conversion and archive receipts. It also
+checks that the module graph imports only Node built-ins.
