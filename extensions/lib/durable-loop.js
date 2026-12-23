@@ -414,16 +414,17 @@ export function loopOperations({ task, now = () => Date.now() }) {
     /**
      * Start a schedule: a loop (`intervalSecs`; the first prompt at once, as the TUI /loop), an
      * /after (`kind: "after"`, `delayMs`: once) or a /cron (`kind: "cron"`, `cron: { expression,
-     * timeZone }`, and `occurrences` to end it after that many firings). Its number.
+     * timeZone }`, and `occurrences` to end it after that many firings). `nextAt`: when it first
+     * fires, for one that goes on from another session. Its number.
      */
-    async start(commit, conversationId, { prompt, intervalSecs, deliverAs, kind, delayMs, cron, occurrences }) {
+    async start(commit, conversationId, { prompt, intervalSecs, deliverAs, kind, delayMs, cron, occurrences, nextAt }) {
       return commit(async (tx) => {
         const doc = await tx.doc(LOOPS_DOC);
         if (live(doc).length >= MAX_LOOPS) throw new Error(`at most ${MAX_LOOPS} loops run at once; stop one first`);
         tooManyEntries(doc);
         const number = (Number(doc.last) || 0) + 1;
         const at = now();
-        const firstAt = kind === "after" ? at + delayMs : kind === "cron" ? nextCronAt(cron.expression, cron.timeZone, at) : at;
+        const firstAt = nextAt > at ? nextAt : kind === "after" ? at + delayMs : kind === "cron" ? nextCronAt(cron.expression, cron.timeZone, at) : at;
         if (firstAt === undefined) throw new Error(`the schedule "${cron?.expression}" never fires`);
         const capped = kind === "cron" && occurrences !== undefined ? { occurrences } : {};
         const input =
@@ -567,6 +568,30 @@ function leftNote(occurrences) {
   return occurrences === 1 ? ", once" : `, ${occurrences} more times`;
 }
 
+/**
+ * A schedule another session sends (`/loop adopt JSON`, a fork's: fork-card.js), read as `start`
+ * takes it: `{ kind, prompt, deliverAs, intervalSecs? | cron?, occurrences?, nextAt? }`; undefined for
+ * anything else. A loop whose next time is not told starts one interval from now, not at once.
+ */
+export function readAdopted(json, at = Date.now()) {
+  let value;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return undefined;
+  }
+  if (value === null || typeof value !== "object" || typeof value.prompt !== "string" || value.prompt.trim() === "") return undefined;
+  const base = { prompt: value.prompt, deliverAs: value.deliverAs === "steer" ? "steer" : "followUp" };
+  const nextAt = Number.isFinite(value.nextAt) && value.nextAt > at ? value.nextAt : undefined;
+  if (value.kind === "after") return { ...base, kind: "after", delayMs: 0, ...(nextAt === undefined ? {} : { nextAt }) };
+  if (value.kind === "cron") {
+    if (typeof value.cron?.expression !== "string" || typeof value.cron?.timeZone !== "string") return undefined;
+    return { ...base, kind: "cron", cron: { expression: value.cron.expression, timeZone: value.cron.timeZone }, ...(Number.isInteger(value.occurrences) && value.occurrences > 0 ? { occurrences: value.occurrences } : {}) };
+  }
+  if (!Number.isFinite(value.intervalSecs) || value.intervalSecs <= 0) return undefined;
+  return { ...base, intervalSecs: value.intervalSecs, nextAt: nextAt ?? at + value.intervalSecs * 1000 };
+}
+
 function listText(loops, now) {
   return loops.length === 0 ? "No active loops." : loops.map((loop) => describeLoop(loop, now)).join("\n");
 }
@@ -636,6 +661,17 @@ export function createLoopCommands({ task, now = () => Date.now(), minSecs = DEF
       },
       async run(args, ctx) {
         if (!ready(ctx)) return;
+        // One a fork takes along (fork-card.js): not kept as a chat entry, as /git lane apply is not.
+        const adopting = /^adopt\s+(\{[\s\S]*\})\s*$/.exec(String(args ?? "").trim());
+        if (adopting) {
+          ctx.keep?.(false);
+          const adopted = readAdopted(adopting[1], now());
+          if (adopted === undefined) return ctx.notify("/loop adopt: not a schedule of another session.");
+          await prune(ctx);
+          const number = await ops.start(commitOf(ctx), ctx.conversationId, adopted);
+          const entry = (await ops.list(commitOf(ctx))).find((loop) => loop.number === number);
+          return ctx.notify(`Moved here: ${describeLoop(entry ?? { number, ...adopted }, now())}`);
+        }
         const parts = String(args ?? "").trim().split(/\s+/).filter(Boolean);
         const verb = (parts[0] ?? "").toLowerCase();
         if (verb === "list" || verb === "status") return list(ctx);

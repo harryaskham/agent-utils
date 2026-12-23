@@ -18,6 +18,9 @@ export const QA_BLOCKED_TOOLS = Object.freeze(["edit", "write"]);
 /** Longest focus kept; longer text is cut. */
 export const MAX_FOCUS_CHARS = 200;
 
+/** Most moved things a lane names. */
+export const MAX_MOVED = 40;
+
 const LANE_KEYS = new Set(["focus", "mode"]);
 
 /**
@@ -102,6 +105,8 @@ export function normalizeLane(value) {
     const item = text(value[key]);
     if (item) lane[key] = item;
   }
+  const moved = (Array.isArray(value.moved) ? value.moved : []).map((item) => text(item, 120)).filter(Boolean).slice(0, MAX_MOVED);
+  if (moved.length > 0) lane.moved = moved;
   if (value.shared === true) lane.shared = true;
   if (value.restricted === true) lane.restricted = true;
   if (Number.isFinite(Number(value.at)) && Number(value.at) > 0) lane.at = Number(value.at);
@@ -152,6 +157,7 @@ export function forkRoleNote(lane) {
       ].filter(Boolean).join(" "),
     );
   }
+  if (lane.moved) lines.push(`Moved here from the original, where they no longer run: ${lane.moved.join("; ")}.`);
   return lines.join("\n");
 }
 
@@ -163,6 +169,7 @@ export function originalNotice(lane, fork = {}) {
   const lines = [
     `[Forked: a copy of this conversation continues${name}${place}, in its own lane: mode=${lane.mode} (${what})${lane.focus ? ` · focus: ${lane.focus}` : ""}. The fork takes only that lane; carry on with your own task here.]`,
   ];
+  if (lane.moved) lines.push(`Moved to it, so no longer yours: ${lane.moved.join("; ")}.`);
   if (lane.mode === "work" && lane.shared) lines.push("It may change files in this directory too: leave its lane's changes to it.");
   return lines.join(" ");
 }

@@ -212,6 +212,8 @@ export default function choiceClient(pi, { pollMs = CHOICES_POLL_MS, setTimer = 
         }
         const question = ordered[labels.indexOf(picked)];
         if (question === undefined) continue;
+        // A form (a plugin's card, pi-daemon bd-832781): pi-client draws its fields and sends them.
+        if (Array.isArray(question.form) && question.form.length > 0 && ctx.ui.showQuestion?.(question.id) === true) return;
         const prompt = question.context ? `${question.question}\n\n${question.context}` : question.question;
         const choices = Array.isArray(question.choices) && question.choices.length > 0 ? question.choices : undefined;
         // Answers in words only where the session takes them (choice.mjs's /answer).

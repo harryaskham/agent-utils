@@ -24,6 +24,33 @@ One command then does three things:
 
 Without `focus=` or `mode=`, the commands behave as before.
 
+## The fork card (bd-f65d20)
+
+On pi-daemon 1.15 or later, `/git fork` alone asks how, in one form, and so does `/clone` alone in
+pi-client. The form is filled in with a plain copy, so Enter makes what these commands always made.
+`/git fork --ask NAME` asks with that name filled in; `/git fork NAME` and `/clone NAME` ask nothing.
+
+| Field | What it does |
+| --- | --- |
+| Name | The new session's name. A worktree's branch is called after it, with a number if that branch exists. Left as it is, a job names the fork. |
+| Its job | The lane's focus: both agents are told. |
+| Start | Sends the job to the fork as its first message. On unless turned off. |
+| May it edit | `Works` or `Read-only`: the lane's mode. |
+| Where | This folder, a new worktree, or a worktree on another host of pi-client's `client.hosts`. Only in a git repository. |
+| Take along | This conversation's loops, crons, reminders and goals, and your messages that still wait for its turn to end. Only what you tick moves. |
+
+- **Anything but a plain copy is a lane**, so the fork gets a role note and this session a notice,
+  each naming what moved.
+- **Nothing is lost on the way.** What goes along starts in the fork first (`/loop adopt`,
+  `/goal adopt`) and only then ends here. What the fork cannot take stays, and the command says why.
+  A waiting message is taken back first; if it cannot be delivered it waits here again.
+- **A loop or reminder keeps its next time**, a cron its schedule and the times it has left. A goal's
+  nudges are counted anew.
+- **If the place cannot be made** (no such branch point, a host that does not answer), the card is
+  asked again as you filled it in, with the reason. Nothing was forked or moved.
+
+The card is pi-daemon's (`ctx.ask`), so Culture, the web view and any other client can answer it too.
+
 ## Where each command is
 
 | Where | Command | What it makes |
@@ -39,10 +66,10 @@ name, so agent-utils' `input` handler takes it and runs `/clone-lane` with the s
 conflict with Pi's built-in at every start.
 
 In pi-client, `/clone` is pi-client's own command, which only pi-client can hand to a plugin.
-Until it does, use `/git fork NAME focus=… mode=…` there. pi-git's client part registers `/clone`
-only where pi-client lists `clone` in `pi.replaceableCommands`. Its `/clone` with `focus=` or
-`mode=` runs `/git fork`; without them it copies the conversation as pi-client's own does,
-`/clone [@host] [NAME]`.
+pi-daemon 1.15's pi-client does; before that, use `/git fork NAME focus=… mode=…` there. pi-git's
+client part registers `/clone` only where pi-client lists `clone` in `pi.replaceableCommands`. Its
+`/clone` with `focus=` or `mode=` runs `/git fork`; alone it asks ([the fork card](#the-fork-card-bd-f65d20));
+with a name it copies the conversation as pi-client's own does, `/clone [@host] NAME`.
 
 ## How a qa fork refuses edits
 

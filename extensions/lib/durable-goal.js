@@ -518,6 +518,20 @@ export function createGoalCommands({ task, now = () => Date.now() } = {}) {
       },
       async run(args, ctx) {
         if (typeof ctx.harness?.commit !== "function") return ctx.notify("/goal needs pi-daemon 1.10 or later (module commands with the Durable harness).");
+        // One a fork takes along (fork-card.js), as /loop adopt: its nudges are counted anew.
+        const adopting = /^adopt\s+(\{[\s\S]*\})\s*$/.exec(String(args ?? "").trim());
+        if (adopting) {
+          ctx.keep?.(false);
+          let sent;
+          try {
+            sent = JSON.parse(adopting[1]);
+          } catch {}
+          if (typeof sent?.goal !== "string" || sent.goal.trim() === "" || sent.goal.length > MAX_GOAL_CHARS) return ctx.notify("/goal adopt: not a goal of another session.");
+          const maxNudges = Number.isInteger(sent.maxNudges) && sent.maxNudges > 0 && sent.maxNudges <= MAX_GOAL_NUDGES ? sent.maxNudges : DEFAULT_GOAL_MAX_NUDGES;
+          await prune(ctx);
+          const { number } = await ops.start(commitOf(ctx), ctx.conversationId, { goal: sent.goal, maxNudges });
+          return ctx.notify(`Moved here: goal #${number}: "${summarize(sent.goal)}".`);
+        }
         const parsed = parseGoalArgs(args);
         if (parsed.error) return ctx.notify(parsed.error);
         await prune(ctx);

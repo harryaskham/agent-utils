@@ -42,7 +42,7 @@ No tool is wrapped to guess which repository the agent touched: the agent says s
 | `/git wt fork NAME --rebase[=BASE]` | The same, with branch `NAME` on `BASE` fetched just now (below) |
 | `/git wt fork NAME @node [--dirty omit]` | The same on another pi-daemon node, and this conversation continued there (below); `--rebase[=BASE]` works there too |
 | `/git wt fork NAME focus=TEXT mode=work\|qa` | The same, with the fork in its own lane: it gets a role note, this session a notice, its chip shows the lane, and `mode=qa` makes it without the edit and write tools ([fork lanes](fork-lanes.md)) |
-| `/git fork [NAME] [focus=TEXT] [mode=work\|qa]` | A session in this same directory with this conversation (no worktree), with a lane when given; pi-client's client part opens it |
+| `/git fork [NAME] [focus=TEXT] [mode=work\|qa]` | A session in this same directory with this conversation (no worktree), with a lane when given; pi-client's client part opens it. Alone, or with `--ask`, it asks how: [the fork card](fork-lanes.md#the-fork-card-bd-f65d20) |
 | `/git lane` | This session's fork lane, if it has one |
 | `/git @node` | This repository on that node: its branch, HEAD, ahead/behind its upstream, worktrees, and whether it has this HEAD |
 | `/repo` | pi-client: pick another session in this repository or its worktrees, and open it |
