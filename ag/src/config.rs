@@ -423,6 +423,10 @@ pub struct SwitchboardConfig {
     /// The same per pi-daemon profile, over `assume`. Sessions of the
     /// `cacophony` profile are taken as silent unless set here.
     pub profiles: std::collections::BTreeMap<String, SwitchboardAssume>,
+    /// A default changed from the switchboard is also committed and pushed,
+    /// where Pi's settings are in a git checkout with an upstream: every
+    /// other node reads its own checkout.
+    pub share_defaults: bool,
 }
 impl Default for SwitchboardConfig {
     fn default() -> Self {
@@ -442,6 +446,7 @@ impl Default for SwitchboardConfig {
                 },
             )]
             .into(),
+            share_defaults: true,
         }
     }
 }

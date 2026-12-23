@@ -1129,6 +1129,63 @@ async fn switchboard_send(
     switchboard_done(Some(&receipt), &board)
 }
 
+/// Bring the agents that keep their own back to a default.
+async fn switchboard_follow(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<crate::defaults::FollowInput>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.board else {
+        return no_switchboard();
+    };
+    let receipt = match state.board.follow(&input).await {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    eprintln!(
+        "ag dash: switchboard follow {}: {} sent, {} refused",
+        input.settings.join(", "),
+        receipt.sent,
+        receipt.failed
+    );
+    let board = read_switchboard(&dash, state).await;
+    switchboard_done(Some(&receipt), &board)
+}
+
+/// Change a default in Pi's settings, for every agent that keeps none of its own.
+async fn switchboard_default(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<crate::defaults::DefaultInput>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.board else {
+        return no_switchboard();
+    };
+    let receipt = match state.board.change_default(&input).await {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    for c in &receipt.changed {
+        eprintln!(
+            "ag dash: switchboard default {}: {}",
+            c.setting,
+            match (&receipt.shared, &receipt.error) {
+                (Some(to), _) => format!("pushed to {to}"),
+                (None, Some(error)) => format!("not pushed: {error}"),
+                (None, None) => "on this machine".into(),
+            }
+        );
+    }
+    let board = read_switchboard(&dash, state).await;
+    no_store(Json(serde_json::json!({"default": receipt, "board": board})).into_response())
+}
+
 /// How the selected agents speak: voice, style, prefix and the like.
 async fn switchboard_set(
     State(dash): State<Shared>,
@@ -2863,6 +2920,8 @@ pub async fn run(
         .route("/api/switchboard/events", get(switchboard_events))
         .route("/api/switchboard/send", post(switchboard_send))
         .route("/api/switchboard/set", post(switchboard_set))
+        .route("/api/switchboard/follow", post(switchboard_follow))
+        .route("/api/switchboard/default", post(switchboard_default))
         .route("/api/switchboard/probe", post(switchboard_probe))
         .route("/api/switchboard/repin", post(switchboard_repin))
         .route("/sessions.js", get(sessions_script))

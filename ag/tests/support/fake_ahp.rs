@@ -368,6 +368,28 @@ fn speech_command(fake: &mut Fake, session: &str, content: &str) -> Option<Value
             };
             match args {
                 "status" => changed = false,
+                // The session lets go of its own and follows the settings again.
+                other if other.starts_with("default ") => {
+                    changed = false;
+                    for key in other.split(' ').skip(1) {
+                        let place = match (name, key) {
+                            ("tts", "voice" | "speed" | "style" | "sink") => {
+                                &mut saved["tts"]["speech"]
+                            }
+                            _ => &mut saved[own],
+                        };
+                        if let Some(map) = place.as_object_mut() {
+                            map.remove(if key == "reasoning" {
+                                "reasoningSummaries"
+                            } else {
+                                key
+                            });
+                        }
+                        if key == "sink" {
+                            sink = None;
+                        }
+                    }
+                }
                 "off" => on = false,
                 "" | "on" => on = true,
                 other => {
