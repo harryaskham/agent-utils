@@ -79,6 +79,12 @@ test("without them it reads as before, and nobody is asked where it isn't set up
   assert.deepEqual([free.said, free.sent], [["What name?"], []]);
 });
 
+test("choices given as objects are read by their label", async () => {
+  const at = host({ keys: "" });
+  await at.ask("1", { question: "Which first?", choices: [{ label: "the loop fix" }, { label: "ask me tomorrow", preview: "later" }] });
+  assert.deepEqual(at.said, [PLAIN]);
+});
+
 test("a dash that is away is asked once a minute, not once a question", async () => {
   const at = host({ reply: async () => { throw new Error("connection refused"); } });
   await at.ask("1");
