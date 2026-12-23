@@ -19,6 +19,8 @@ use std::{
     time::Duration,
 };
 
+/// The voice default where agents take theirs from a pool: each its own.
+pub const OWN_VOICE: &str = "own";
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One default: the command it belongs to and the name that command's
@@ -201,9 +203,20 @@ pub struct DefaultRow {
     pub differ: usize,
 }
 
+/// The default voice: what every agent that follows speaks in, or `own`
+/// where each is given one of the pool's.
+fn voice(defaults: &Defaults) -> Option<String> {
+    match defaults.voices.as_slice() {
+        [] => defaults.speech.tts.voice.clone(),
+        [one] => Some(one.clone()),
+        _ => Some(OWN_VOICE.into()),
+    }
+}
+
 /// Every default, with who follows it, over the agents whose settings were read.
 pub fn rows(agents: &[Agent], defaults: &Defaults) -> Vec<DefaultRow> {
-    let speech = defaults.speech.clone().with_builtins();
+    let mut speech = defaults.speech.clone().with_builtins();
+    speech.tts.voice = voice(defaults);
     let sinks = Sinks {
         tts: defaults.tts_sink.clone(),
         narrate: Some(defaults.narrate_sink.clone().unwrap_or("tts".into())),
@@ -390,6 +403,26 @@ fn edits(input: &DefaultInput, defaults: &Defaults) -> Result<Vec<(&'static Sett
     Ok(out)
 }
 
+/// Where the default voice is written, and as what. The pool comes before
+/// `tts.voice`, so one voice for everyone is a pool of that one, and `own` is
+/// agent-utils' pool again. A pool someone wrote out is theirs to change.
+/// None: that is how it is already.
+fn voice_edit(settings: &Value, value: &Value) -> Result<Option<(&'static str, Value)>> {
+    let pool = settings.pointer("/agentUtils/tts/voices");
+    let own = value == OWN_VOICE;
+    Ok(match pool.and_then(Value::as_array).map(Vec::len) {
+        Some(n) if n > 1 && !own => {
+            return Err(Error::Invalid(format!(
+                "Pi's settings list {n} voices for agents to take theirs from: change agentUtils.tts.voices there"
+            )));
+        }
+        Some(n) if n > 1 => None,
+        Some(0) if !own => Some(("voice", value.clone())),
+        _ if own => Some(("voices", Value::Null)),
+        _ => Some(("voices", json!([value]))),
+    })
+}
+
 /// `text` with the value at `path` replaced, or added where there was none.
 /// Everything else stays as it was written.
 fn set_in(text: &str, path: &[&str], value: &Value) -> Result<String> {
@@ -547,7 +580,8 @@ pub async fn change(
         .map_err(|e| Error::Invalid(format!("Pi's settings {}: {e}", file.display())))?;
     let name = file.to_string_lossy().into_owned();
     let before = std::fs::read_to_string(&file)?;
-    let speech = defaults.speech.clone().with_builtins();
+    let mut speech = defaults.speech.clone().with_builtins();
+    speech.tts.voice = voice(defaults);
     let sinks = Sinks {
         tts: defaults.tts_sink.clone(),
         narrate: defaults.narrate_sink.clone(),
@@ -557,7 +591,16 @@ pub async fn change(
     for (setting, value) in &edits {
         let mut path = vec!["agentUtils", setting.path[0], setting.path[1]];
         path.extend(setting.leaf);
-        after = set_in(&after, &path, value)?;
+        if setting.name == "tts voice" {
+            let settings = serde_json::from_str(&after)
+                .map_err(|e| Error::Invalid(format!("Pi's settings are not JSON: {e}")))?;
+            if let Some((key, value)) = voice_edit(&settings, value)? {
+                path[2] = key;
+                after = set_in(&after, &path, &value)?;
+            }
+        } else {
+            after = set_in(&after, &path, value)?;
+        }
         let to = match value {
             Value::Bool(on) => on_off(*on).to_owned(),
             Value::String(text) => text.clone(),
@@ -672,6 +715,62 @@ mod tests {
             &json!(true),
         );
         assert!(computed.unwrap_err().to_string().contains("by a command"));
+    }
+
+    #[tokio::test]
+    async fn one_voice_for_everyone_takes_the_place_of_the_pool() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let write = |tts: Value| {
+            std::fs::write(&file, json!({"agentUtils": {"tts": tts}}).to_string()).unwrap()
+        };
+        let read = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+        let now = || Defaults::from_settings(&read());
+        let said = || {
+            let rows = rows(&[], &now());
+            rows.iter()
+                .find(|r| r.setting == "tts voice")
+                .unwrap()
+                .value
+                .clone()
+        };
+        let set = async |voice: &str| {
+            let input = DefaultInput {
+                tts: TtsSpeech {
+                    voice: Some(voice.into()),
+                    ..TtsSpeech::default()
+                },
+                ..DefaultInput::default()
+            };
+            change(&file, false, &input, &now()).await
+        };
+        // A voice in the settings is not what agents speak in while a pool is
+        // there, and one is where the settings name none.
+        write(json!({"voice": "en-US-Harper"}));
+        assert_eq!(said().as_deref(), Some(OWN_VOICE));
+        assert_eq!(now().voices.len(), crate::voices::SESSION_VOICES.len());
+        let done = set("en-GB-SoniaNeural").await.unwrap();
+        assert_eq!(done.changed[0].from.as_deref(), Some(OWN_VOICE));
+        assert_eq!(said().as_deref(), Some("en-GB-SoniaNeural"));
+        assert_eq!(
+            read()["agentUtils"]["tts"],
+            json!({"voice": "en-US-Harper", "voices": ["en-GB-SoniaNeural"]})
+        );
+        set(OWN_VOICE).await.unwrap();
+        assert_eq!(said().as_deref(), Some(OWN_VOICE));
+        // No pool at all: the voice itself.
+        write(json!({"voice": "a", "voices": []}));
+        assert_eq!(said().as_deref(), Some("a"));
+        set("b").await.unwrap();
+        assert_eq!(
+            read()["agentUtils"]["tts"],
+            json!({"voice": "b", "voices": []})
+        );
+        // A list someone wrote stays as it is.
+        write(json!({"voices": ["a", "b"]}));
+        assert!(set("c").await.is_err());
+        set(OWN_VOICE).await.unwrap();
+        assert_eq!(read()["agentUtils"]["tts"], json!({"voices": ["a", "b"]}));
     }
 
     #[test]

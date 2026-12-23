@@ -29,6 +29,7 @@ pub mod thumbs;
 pub mod transport;
 pub mod ui;
 pub mod undo;
+pub mod voices;
 pub use error::{Error, Result};
 
 pub fn terminal_text(value: &str) -> String {

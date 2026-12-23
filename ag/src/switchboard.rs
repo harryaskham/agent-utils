@@ -325,6 +325,9 @@ pub struct Agent {
     pub solo: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<Call>,
+    /// The voice it speaks in: its own, or the one of the pool its id gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
     /// Voice, style, prefix and the like, where the session saved its own.
     #[serde(default, skip_serializing_if = "Speech::is_empty")]
     pub speech: Speech,
@@ -380,7 +383,8 @@ pub struct Switchboard {
     /// Agents with a route on, and live calls.
     pub routed: usize,
     pub calls: usize,
-    /// The voices sessions are given from (Pi's `agentUtils.tts.voices`).
+    /// The voices sessions are given from (Pi's `agentUtils.tts.voices`, else
+    /// agent-utils' own).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub voices: Vec<String>,
     /// The rewrite profiles a session may pick: agent-utils' own, then
@@ -420,7 +424,8 @@ pub struct Defaults {
     /// Plain `enabled` values; none when unset or computed (`$boolCommand`).
     pub tts_on: Option<bool>,
     pub narrate_on: Option<bool>,
-    /// The pool sessions' voices come from (`agentUtils.tts.voices`).
+    /// The pool sessions' voices come from (`agentUtils.tts.voices`, else
+    /// agent-utils' own). Empty: they all speak in `speech.tts.voice`.
     pub voices: Vec<String>,
     /// agent-utils' rewrite profiles and `agentUtils.tts.rewrite.profiles`.
     pub rewrite_profiles: Vec<RewriteProfile>,
@@ -639,18 +644,21 @@ impl Defaults {
                 .get("narrate")
                 .and_then(|t| t.get("enabled"))
                 .and_then(Value::as_bool),
-            voices: au
-                .get("tts")
-                .and_then(|t| t.get("voices"))
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|v| named(v, MAX_VOICE))
-                .map(str::to_owned)
-                .take(64)
-                .collect(),
+            voices: match au.get("tts").and_then(|t| t.get("voices")) {
+                Some(Value::Array(voices)) => {
+                    let mut pool: Vec<String> = vec![];
+                    for voice in voices.iter().filter_map(Value::as_str).map(str::trim) {
+                        if named(voice, MAX_VOICE)
+                            && pool.len() < 64
+                            && !pool.iter().any(|v| v == voice)
+                        {
+                            pool.push(voice.to_owned());
+                        }
+                    }
+                    pool
+                }
+                _ => crate::voices::SESSION_VOICES.map(str::to_owned).into(),
+            },
             rewrite_profiles: rewrite_profiles(au.get("tts").and_then(|t| t.get("rewrite"))),
         }
     }
@@ -1551,6 +1559,13 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
                 focus: saved.focus,
                 solo: saved.solo,
                 call,
+                voice: saved
+                    .speech
+                    .tts
+                    .voice
+                    .clone()
+                    .or_else(|| crate::voices::of_session(&session.id, &defaults.voices))
+                    .or_else(|| defaults.speech.tts.voice.clone()),
                 speech: saved.speech.clone(),
                 own_sinks: Sinks {
                     tts: saved.tts_sink.clone(),
