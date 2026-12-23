@@ -480,11 +480,35 @@ enum SwitchboardCommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// The speech defaults: what each is, how many agents follow it, and how many keep their own.
+    Defaults,
+    /// Bring agents back to a default: `ag switchboard follow "tts priority" --expect 7`.
+    Follow {
+        /// Which defaults: `tts priority`, `narrate phases` (`ag switchboard defaults` lists them).
+        #[arg(required = true)]
+        settings: Vec<String>,
+        /// Only this agent (as for send). Repeatable. Default: all that keep their own.
+        #[arg(short = 'a', long = "agent")]
+        agents: Vec<String>,
+        /// How many agents keep their own; nothing is sent when it is another number.
+        #[arg(long)]
+        expect: Option<usize>,
+    },
     /// Change how agents speak (not whether): `ag switchboard set -a 3 --voice en-GB-SoniaNeural --speed 1.2`.
     Set {
         /// An agent: a roster slot (3), HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
-        #[arg(short = 'a', long = "agent", required = true)]
+        #[arg(short = 'a', long = "agent", required_unless_present = "default")]
         agents: Vec<String>,
+        /// Change the default instead, for every agent that keeps none of its own: Pi's
+        /// settings, committed and pushed where they are in a git checkout.
+        #[arg(long, conflicts_with = "agents")]
+        default: bool,
+        /// With --default: the sink speech plays on.
+        #[arg(long, requires = "default")]
+        sink: Option<String>,
+        /// With --default: the sink narration plays on (tts: where speech does).
+        #[arg(long, requires = "default")]
+        narrate_sink: Option<String>,
         /// /tts: the voice's name (none: the provider's own).
         #[arg(long)]
         voice: Option<String>,
@@ -1718,6 +1742,87 @@ fn print_switchboard(board: &ag::switchboard::Switchboard, color: bool) -> Resul
     ));
     text(&out)?;
     Ok(0)
+}
+
+/// The defaults, who follows them, and how to bring the others back.
+fn print_defaults(board: &ag::switchboard::Switchboard, color: bool) -> Result<u8> {
+    // Spaces that would not show are quoted.
+    fn shown(row: &ag::defaults::DefaultRow) -> String {
+        match row.value.as_deref() {
+            Some(v) if v.trim() != v => format!("“{v}”"),
+            Some(v) => v.to_owned(),
+            None => "–".into(),
+        }
+    }
+    let wide = |len: fn(&ag::defaults::DefaultRow) -> usize| {
+        board.defaults.iter().map(len).max().unwrap_or(0).min(40)
+    };
+    let (name, value) = (
+        wide(|r| r.setting.len()),
+        wide(|r| shown(r).chars().count()),
+    );
+    let mut out = String::new();
+    for row in &board.defaults {
+        let said: String = terminal_text(&shown(row)).chars().take(40).collect();
+        let mut own = vec![];
+        if row.copies > 0 {
+            own.push(format!("{} keep a copy", row.copies));
+        }
+        if row.differ > 0 {
+            own.push(paint(color, "33", &format!("{} differ", row.differ)));
+        }
+        out.push_str(&format!(
+            "{:<name$}  {said:<value$}  {:>4} follow  {}\n",
+            row.setting,
+            row.follow,
+            own.join(" · "),
+        ));
+    }
+    let unread = board.agents.iter().filter(|a| a.settings_pending).count();
+    if unread > 0 {
+        out.push_str(&paint(
+            color,
+            "2",
+            &format!("{unread} agents not read yet\n"),
+        ));
+    }
+    out.push_str(&paint(
+        color,
+        "2",
+        "ag switchboard set --default --priority p1 changes one · ag switchboard follow \"tts priority\" --expect N brings agents back",
+    ));
+    text(&out)?;
+    Ok(0)
+}
+
+fn print_default(receipt: &ag::defaults::DefaultReceipt, color: bool) -> Result<u8> {
+    let mut out = String::new();
+    for c in &receipt.changed {
+        out.push_str(&format!(
+            "{} {}  {} → {}\n",
+            paint(color, "32", "✓"),
+            c.setting,
+            terminal_text(c.from.as_deref().unwrap_or("–")),
+            terminal_text(&c.to),
+        ));
+    }
+    if receipt.changed.is_empty() {
+        out.push_str("already so\n");
+    }
+    out.push_str(&match (&receipt.shared, &receipt.error) {
+        (Some(to), _) => format!("pushed to {to}: every node has it once it pulls"),
+        (None, Some(error)) => paint(
+            color,
+            "31",
+            &format!(
+                "changed on this machine, but not pushed: {}",
+                terminal_text(error)
+            ),
+        ),
+        (None, None) => format!("on this machine only: {}", receipt.file),
+    });
+    text(&out)?;
+    Ok(if receipt.error.is_some() { 3 } else { 0 })
 }
 
 /// What each agent was told and what it answered, then the totals.
@@ -2956,6 +3061,78 @@ fn execute(cli: Cli) -> Result<u8> {
                     source,
                     confirmed: true,
                 })?,
+                Some(SwitchboardCommand::Defaults) => {
+                    let board = service.switchboard(SwitchboardInput { selection })?;
+                    return if cli.json {
+                        json(&board.defaults)?;
+                        Ok(0)
+                    } else {
+                        print_defaults(&board, color)
+                    };
+                }
+                Some(SwitchboardCommand::Follow {
+                    settings,
+                    agents,
+                    expect,
+                }) => service.switchboard_set(SwitchboardSetInput {
+                    selection,
+                    agents,
+                    follow: settings,
+                    expect,
+                    confirmed: true,
+                    ..SwitchboardSetInput::default()
+                })?,
+                Some(SwitchboardCommand::Set {
+                    default: true,
+                    sink,
+                    narrate_sink,
+                    voice,
+                    speed,
+                    style,
+                    prefix,
+                    suffix,
+                    choices,
+                    rewrite,
+                    priority,
+                    narrate_phases,
+                    narrate_speed,
+                    narrate_style,
+                    narrate_prefix,
+                    narrate_suffix,
+                    reasoning_summaries,
+                    ..
+                }) => {
+                    let receipt = service.switchboard_default(&ag::defaults::DefaultInput {
+                        tts: TtsSpeech {
+                            voice,
+                            speed,
+                            style,
+                            prefix,
+                            suffix,
+                            choices: choices.map(|c| c == "on"),
+                            rewrite,
+                            priority,
+                        },
+                        narrate: NarrateSpeech {
+                            phases: narrate_phases,
+                            speed: narrate_speed,
+                            style: narrate_style,
+                            prefix: narrate_prefix,
+                            suffix: narrate_suffix,
+                            reasoning_summaries: reasoning_summaries.map(|r| r == "on"),
+                        },
+                        sinks: ag::defaults::Sinks {
+                            tts: sink,
+                            narrate: narrate_sink,
+                        },
+                    })?;
+                    return if cli.json {
+                        json(&receipt)?;
+                        Ok(if receipt.error.is_some() { 3 } else { 0 })
+                    } else {
+                        print_default(&receipt, color)
+                    };
+                }
                 Some(SwitchboardCommand::Set {
                     agents,
                     voice,
@@ -2972,9 +3149,12 @@ fn execute(cli: Cli) -> Result<u8> {
                     narrate_prefix,
                     narrate_suffix,
                     reasoning_summaries,
+                    ..
                 }) => service.switchboard_set(SwitchboardSetInput {
                     selection,
                     agents,
+                    follow: vec![],
+                    expect: None,
                     tts: TtsSpeech {
                         voice,
                         speed,

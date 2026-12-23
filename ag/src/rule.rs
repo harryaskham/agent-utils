@@ -7,8 +7,9 @@
 use crate::{Error, Result, sessions::Session};
 
 /// The names a term may have, for `--help` and a mistyped one.
-pub const NAMES: [&str; 9] = [
-    "model", "idle", "name", "node", "project", "state", "context", "thinking", "profile",
+pub const NAMES: [&str; 10] = [
+    "model", "idle", "name", "node", "project", "state", "context", "thinking", "thoughts",
+    "profile",
 ];
 const STATES: [&str; 5] = ["working", "idle", "stopped", "failed", "asked"];
 
@@ -34,6 +35,8 @@ enum Test {
     Project(Pattern),
     Profile(Pattern),
     Thinking(String),
+    /// Its own choice of visual thoughts; `auto`: it follows the default.
+    Thoughts(String),
     State(String),
     /// Milliseconds since it last worked.
     Idle(Bound),
@@ -198,6 +201,12 @@ impl Rule {
             "project" => Test::Project(Pattern::new(value, false)),
             "profile" => Test::Profile(Pattern::new(value, false)),
             "thinking" => Test::Thinking(value.to_lowercase()),
+            "thoughts" => match value.to_lowercase() {
+                choice if ["on", "off", "auto"].contains(&choice.as_str()) => {
+                    Test::Thoughts(choice)
+                }
+                _ => return Err(wrong("on, off or auto")),
+            },
             "state" => match value.to_lowercase() {
                 state if STATES.contains(&state.as_str()) => Test::State(state),
                 _ => return Err(wrong(&format!("one of {}", STATES.join(", ")))),
@@ -308,6 +317,8 @@ impl Test {
                 (None, true) => return None,
                 (None, false) => false,
             },
+            Test::Thoughts(_) if s.settings_pending => return None,
+            Test::Thoughts(choice) => s.thoughts.choice == *choice,
             Test::State(state) => {
                 let stopped = s.stopped.as_ref();
                 match state.as_str() {

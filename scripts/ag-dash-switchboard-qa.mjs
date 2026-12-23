@@ -309,6 +309,48 @@ try{
   assert.equal(sink(of(board,'notes').narrate),'off','and whoever did not narrate does not');
   await page.locator('#sb-clear').click();
 
+  // Defaults: what each is, who follows it, who keeps their own; changing one, and bringing agents back.
+  const defs=page.locator('#sb-defs'),line=label=>defs.locator('.df',{has:page.locator('span:first-child',{hasText:new RegExp('^'+label+'$')})});
+  await page.locator('#sb-defaults').click();
+  assert.equal(await defs.isVisible(),true);
+  assert.equal(await defs.locator('.df:not(.head)').count(),16);
+  const cells=label=>line(label).evaluate(l=>[...l.children].map(c=>c.textContent));
+  assert.deepEqual(await cells('Speak from priority'),['Speak from priority','P3','15 follow','none',''],'nobody has a priority of their own by now');
+  assert.deepEqual(await cells('Narrate tool use'),['Narrate tool use','before','0 follow','15 copies','Bring back'],'all fifteen were told before: a changed default would pass them by');
+  assert.deepEqual(await cells('Rewrite before speaking'),['Rewrite before speaking','tts-friendly','13 follow','2 differ','Bring back']);
+  await line('Rewrite before speaking').locator('.ow').click();
+  assert.deepEqual((await defs.locator('.who li').allTextContents()).sort(),['ideassummary','web-clientsummary']);
+  await sleep(200);await page.screenshot({path:path.join(out,'switchboard-defaults-dark-1440x900.png')});
+  // A default changes for those that follow it; no agent is told anything.
+  await line('Speak from priority').locator('.val').click();
+  await defs.locator('.dx button',{hasText:'P1'}).click();await settle();
+  assert.deepEqual(bodies.at(-1),{tts:{priority:'p1'}});
+  assert.equal(JSON.parse(await readFile(settings,'utf8')).agentUtils.tts.priority.threshold,'p1');
+  assert.deepEqual((await cells('Speak from priority')).slice(1,3),['P1','15 follow']);
+  assert.match(await defs.locator('.foot').textContent(),/^Speak from priority: P1 · on this machine$/);
+  await page.locator('#sb-undo').click();await settle();
+  assert.equal(JSON.parse(await readFile(settings,'utf8')).agentUtils.tts.priority.threshold,'p3');
+  // A name that cannot be one holds Save back; a speed is a number.
+  await line('Speed').locator('.val').click();
+  const typed=defs.locator('.dx input'),save=defs.locator('.dx .primary');
+  assert.equal(await typed.inputValue(),'1.2');assert.equal(await save.isDisabled(),true);
+  await typed.fill('9');assert.equal(await save.isDisabled(),true);
+  await typed.fill('1.5');await typed.press('Enter');await settle();
+  assert.deepEqual(bodies.at(-1),{tts:{speed:1.5}});assert.equal((await cells('Speed'))[1],'1.5×');
+  // Two differ: back in one press, and given back by Undo.
+  await line('Rewrite before speaking').locator('.back').click();await settle();
+  assert.deepEqual(bodies.at(-1),{settings:['tts rewrite'],expect:2});
+  assert.deepEqual((await cells('Rewrite before speaking')).slice(2),['15 follow','none','']);
+  await page.locator('#sb-undo').click();await settle();
+  assert.equal(of(await read(),'ideas').speech.tts.rewrite,'summary');
+  // Fifteen: pressed twice.
+  await line('Narrate tool use').locator('.back').click();
+  assert.equal(await line('Narrate tool use').locator('.back').textContent(),'Confirm 15');
+  await line('Narrate tool use').locator('.back').click();await settle();
+  assert.deepEqual((await cells('Narrate tool use')).slice(2),['15 follow','none','']);
+  await sleep(200);await page.screenshot({path:path.join(out,'switchboard-defaults-after.png')});
+  await page.keyboard.press('Escape');assert.equal(await defs.isHidden(),true);
+
   // Probe: assumed routes become the sessions' own word. Repin renumbers.
   const assumed=(await read()).agents.filter(a=>a.tts.basis==='assumed'||a.narrate.basis==='assumed').length;
   assert.ok(assumed>0&&assumed<=8);
@@ -338,6 +380,12 @@ try{
   for(const box of await panel.locator('input,button').evaluateAll(nodes=>nodes.filter(n=>n.offsetParent).map(n=>n.getBoundingClientRect().height)))assert.ok(box>=34,'a control '+box+'px high');
   await page.screenshot({path:path.join(out,'switchboard-speech-390x844.png')});
   await page.keyboard.press('Escape');await page.locator('#sb-clear').click();
+  // The defaults on a phone, over the board too.
+  if(!await page.locator('#sb-defaults').isVisible())await page.locator('#sb-tools-toggle').click();
+  await page.locator('#sb-defaults').click();await sleep(200);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'the defaults overflow a phone');
+  await page.screenshot({path:path.join(out,'switchboard-defaults-390x844.png')});
+  await defs.locator('[data-act="close"]').click();assert.equal(await defs.isHidden(),true);
   // Tabs: leaving the tab closes its stream; the dash then stops reading.
   await page.setViewportSize({width:1440,height:900});
   await page.locator('#tab-health').click();
@@ -371,7 +419,7 @@ try{
   server.kill('SIGTERM');let timer;
   try{await Promise.race([exit,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('dash shutdown timed out')),6000)})])}finally{clearTimeout(timer)}
   await writeFile(path.join(out,'receipt.json'),JSON.stringify({ok:true,source:'isolated ag + fake pi-daemons + Chromium',commands:sent,pageErrors,cleanExit:server.exitCode===0,
-    states:['dark','light','390x844','1440x420','hover','selection','filter','cable','routed','undo','jack','off','sink-to-agent','menus','microphone','exclusive','mute','held','speech','speech-rewrite','priority','speech-390x844','calm','probe','repin']},null,2));
+    states:['dark','light','390x844','1440x420','hover','selection','filter','cable','routed','undo','jack','off','sink-to-agent','menus','microphone','exclusive','mute','held','speech','speech-rewrite','priority','speech-390x844','defaults','default-changed','brought-back','defaults-390x844','calm','probe','repin']},null,2));
   console.log(JSON.stringify({ok:true,evidence:out,commands:sent.length}));
 }catch(error){
   console.error(error);process.exitCode=1;

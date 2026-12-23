@@ -8,6 +8,7 @@ pub mod chord;
 pub mod config;
 pub mod dash;
 pub mod dash_tts;
+pub mod defaults;
 pub mod doctor;
 pub mod error;
 pub mod gallery;
