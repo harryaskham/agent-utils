@@ -61,6 +61,11 @@ EXTRA = [("404.html", "", "Not found · Agent Utils", "This page does not exist.
 REDIRECTS: dict[str, str] = {}
 
 
+# The picture chat apps show beside a shared link: 1200×630, by its full address.
+CARD = "https://a.skh.am/agent-utils/assets/card.png"
+CARD_ALT = "Agent Utils. The toolbox around a coding agent."
+
+
 def head(title: str, desc: str, base: str | None = None) -> str:
     out = [f'<base href="{base}">'] if base else []
     out += [
@@ -73,6 +78,11 @@ def head(title: str, desc: str, base: str | None = None) -> str:
         f'<meta property="og:title" content="{html.escape(title, quote=True)}">',
         f'<meta property="og:description" content="{html.escape(desc, quote=True)}">',
         '<meta property="og:type" content="website">',
+        f'<meta property="og:image" content="{CARD}">',
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        f'<meta property="og:image:alt" content="{CARD_ALT}">',
+        '<meta name="twitter:card" content="summary_large_image">',
         '<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">',
     ]
     out += [f'<link rel="preload" href="assets/fonts/{f}.woff2" as="font" type="font/woff2" crossorigin>' for f in FONTS]
