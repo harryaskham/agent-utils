@@ -628,7 +628,7 @@ export function createGoalTools({ task, now = () => Date.now(), next = nextTools
         const details = { goals: result.ended.map((goal) => goal.number), blocked, open: left };
         if (given.attachments.length === 0 && given.left.length === 0) return text(ending, details);
         // The goal has ended, whatever becomes of what is shown with it.
-        const stored = await storeAttachments(given.attachments, api.env, context, media === undefined ? {} : { bridge: media }).catch(() => ({ attachments: [], kept: new Set(), left: [], canStore: true }));
+        const stored = await storeAttachments(given.attachments, api.env, context, media === undefined ? {} : { bridge: media }).catch(() => ({ attachments: [], kept: new Map(), left: [], canStore: true }));
         // Where the host has no store for a card's pictures, they are shared as image_share's are.
         const shown = given.attachments.filter((item) => stored.kept.has(item) || !stored.canStore);
         const missed = [...given.left, ...stored.left];
