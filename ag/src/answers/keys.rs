@@ -33,7 +33,7 @@ const COLOURS: [(&str, Rgb); 6] = [
 /// the keyboard, so none is ever a corner.
 const ROW: usize = 3;
 /// The voice waits a little longer than this before it goes on without.
-const TAKE: Duration = Duration::from_millis(1_200);
+const TAKE: Duration = Duration::from_millis(2_000);
 /// Not a word from the voice after this long: light every key.
 const SILENT: Duration = Duration::from_secs(12);
 /// A question still unanswered this long after the board was taken is left to

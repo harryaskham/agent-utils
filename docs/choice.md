@@ -274,7 +274,7 @@ address of the dash that has it (`ag dash` with a `keys` section, see
 { "agentUtils": { "choice": { "keys": "http://dash-host:7795" } } }
 ```
 
-`PI_CHOICE_KEYS` overrides it. Before it speaks, the voice asks that dash for up to 1.5 seconds.
+`PI_CHOICE_KEYS` overrides it. Before it speaks, the voice asks that dash for up to 2.3 seconds.
 Given colours, it says "Green: the loop fix. Blue: ask me tomorrow." and tells the dash when each
 is named. Otherwise it reads "Option 1: …" as always; a dash that can't be reached is left alone
 for a minute. The dash's own switch turns this on, and it is off by default.
