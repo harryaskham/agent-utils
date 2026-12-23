@@ -41,6 +41,7 @@ import { speechCredentialStatus } from "./lib/tts-provider-config.js";
 import { bindSpeechOutputRouting, speechRoutingStatus } from "./lib/speech-output-routing.js";
 import { createSpeechPriority } from "./lib/tts-priority.js";
 import { appendTtsFeed } from "./lib/tts-feed.js";
+import { endsQuietly } from "./lib/quiet-turn.js";
 import { ttsFeedEnabled } from "./lib/privacy.js";
 import { artifactIdentity } from "./lib/artifact-state.js";
 
@@ -388,6 +389,8 @@ export function createTtsNarrationExtension({
       const message = event?.message;
       priority.observeUser(message);
       const calls = assistantToolCalls(message);
+      // Nothing to report: neither this reply nor a line still being made for the turn is spoken.
+      if (endsQuietly(calls)) { supersedeNarrationWork(); return undefined; }
       const text = assistantPlainText(message);
       const reasoningSummary = narrationReasoningSummaries ? normalizeNarrationText(assistantReasoningSummary(message), "before") : "";
       const preamble = normalizeNarrationText(text, "before");

@@ -17,6 +17,8 @@ const LAST_SENTENCES: usize = 4;
 const FLOW_TURN: &str = "Continue typed Flow invocation";
 /// The tools that ask with a question card.
 const CARDS: [&str; 3] = ["async_choice", "ask_user", "interactive_choice"];
+/// How an agent ends a turn with nothing to report: its last reply is this call alone.
+const QUIET: &str = "end_quietly";
 /// What it needs ([`Stopped::next`]).
 const CONTINUE: &str = "continue";
 const MODEL: &str = "model";
@@ -79,6 +81,17 @@ fn text_of(message: &Value) -> String {
     }
 }
 
+/// Whether a reply only ends its turn quietly: it finished, with nothing to say.
+fn ends_quietly(reply: &Value) -> bool {
+    let mut calls = reply["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["type"] == "toolCall")
+        .peekable();
+    calls.peek().is_some() && calls.all(|b| b["name"] == QUIET)
+}
+
 /// Whether what this turn asks is not for the operator to find here: another
 /// agent or a tool began it, or it asked with a question card (Choices).
 fn asks_elsewhere(entries: &[Value]) -> bool {
@@ -132,6 +145,7 @@ pub fn ending(history: &Value) -> Option<Ending> {
     let last = *replies.clone().next()?;
     let how = match last["stopReason"].as_str().unwrap_or_default() {
         "error" => How::Failed,
+        "toolUse" if ends_quietly(last) => return Some(Ending::default()),
         // Stopped while a tool ran, it leaves the call as its last reply.
         "aborted" | "toolUse" => How::Cut,
         _ if asks_elsewhere(entries) => return Some(Ending::default()),
@@ -558,6 +572,23 @@ mod tests {
         running["running"] = json!(true);
         assert_eq!(told(json!({}), &running), None);
         assert_eq!(told(json!({}), &json!({"entries": []})), None);
+    }
+
+    #[test]
+    fn one_that_ended_its_turn_quietly_did_not_stop_short() {
+        let calls = |names: &[&str]| {
+            let calls = names.iter().map(|n| json!({"type": "toolCall", "name": n}));
+            json!({"role": "assistant", "stopReason": "toolUse", "content": calls.collect::<Vec<_>>()})
+        };
+        let after = |last: Value| turn(&[reply("toolUse", "Should I look at the inbox?"), last]);
+        assert_eq!(told(json!({}), &after(calls(&["end_quietly"]))), None);
+        for names in [&["bash"][..], &["bash", "end_quietly"]] {
+            let got = told(json!({}), &after(calls(names))).unwrap();
+            assert_eq!(got.kind, "cut", "{names:?}");
+        }
+        // Its run failed all the same: that is told.
+        let failed = told(json!({"failed": true}), &after(calls(&["bash"]))).unwrap();
+        assert_eq!(failed.kind, "failed");
     }
 
     /// Endings as agents wrote them on 22 December 2026, shortened.

@@ -200,6 +200,7 @@ restart. Its solo sink is removed when the worker lets the session go.
 | --- | --- |
 | `message_end` with assistant text | `/tts`, unless `/narrate` is on and the message also calls tools. |
 | `message_end` with tool calls | `/narrate` before-line for the batch. |
+| `message_end` whose only call is `end_quietly` | None: neither its text nor the call. A narration line still being made for the turn is dropped. |
 | `tool_execution_start` of `ask_user` | The question and its numbered options, on the `/choices` stream. |
 | `tool_execution_start` of a tool with no batch | `/narrate` before-line for that tool alone. |
 | `tool_execution_end` completing a batch | `/narrate` after-line. |
