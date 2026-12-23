@@ -222,6 +222,25 @@ test("a card names what it cannot draw, cuts a long diff, and passes on no termi
   assert.match(none.render(80).join("\n"), /\[picture: Compact shot\] \(this terminal draws none\)/);
 });
 
+test("a card fits the terminal: smaller pictures and diffs, never the choices or the keys", async () => {
+  const diff = Array.from({ length: 30 }, (_, index) => `+line ${index}`).join("\n");
+  const picture = (uri) => ({ type: "image", uri, mimeType: "image/png", title: uri });
+  const tall = { ...question, attachments: [picture("now")], choiceAttachments: { Compact: [picture("after"), { type: "diff", text: diff, title: "fix.diff" }] } };
+  // A picture as tall as it may be.
+  const sized = { ...kit, Image: class { constructor(data, _type, _theme, options) { this.rows = options.maxHeightCells; this.data = data; } render() { return Array.from({ length: this.rows }, (_, index) => `<${this.data} ${index + 1}/${this.rows}>`); } } };
+  const lines = async (rows) => {
+    const card = new ChoiceCard({ kit: sized, tui: { terminal: { rows }, requestRender() {} }, theme, question: tall, options: question.choices, media: async (uri) => ({ data: uri, mimeType: "image/png" }), done() {} });
+    await settle();
+    return card.render(80);
+  };
+  assert.ok((await lines(90)).includes(" <after 14/14>"), "full size where there is room");
+  for (const rows of [60, 50, 40, 32]) assert.ok((await lines(rows)).length <= rows - 7, `${rows} rows`);
+  assert.ok((await lines(50)).some((line) => line.startsWith(" <after")), "still pictures in 50 rows");
+  assert.ok((await lines(32)).some((line) => line.includes("no room to draw it")), "names where there is no room");
+  const low = (await lines(12)).slice(0, 12).join("\n");
+  for (const text of ["Which header?", "▸ Compact", "Tall · recommended", "enter answer"]) assert.ok(low.includes(text), `${text} in twelve rows`);
+});
+
 test("only a question with something to show has a card", () => {
   assert.equal(hasCard({ question: "x", choices: ["a", "b"], context: "y" }), false);
   assert.equal(hasCard({ attachments: [], choiceAttachments: {}, recommended: "" }), false);
