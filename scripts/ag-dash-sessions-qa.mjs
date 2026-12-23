@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The dash's Sessions tab and the Loops view's controls in real Chromium,
-// against fake pi-daemons: selection, a change to one session and to many
+// against fake pi-daemons: the agents that stopped short (why, their last
+// words, Continue, Reply, Leave), selection, a change to one session and to many
 // (model, thinking, context limit, visual thoughts, compact), registering
 // sessions with Cacophony and deregistering them, the second press a large
 // change wants, a message for the selection, stop, rename and archive, the
@@ -104,6 +105,34 @@ try{
   const tops=await rows.evaluateAll(list=>list.map(r=>[...r.querySelectorAll('.sk,.st,.sv,.sc')].map(c=>Math.round(c.getBoundingClientRect().top+c.getBoundingClientRect().height/2-r.getBoundingClientRect().top-r.getBoundingClientRect().height/2))));
   assert.ok(tops.every(row=>row.every(dy=>Math.abs(dy)<=3)),'a row is one line: '+JSON.stringify(tops[0]));
   await shot('sessions-dark-1440x900');
+
+  // ---- the agents that stopped short, above the table.
+  const stops=page.locator('#ss-list .zr'),stop=title=>page.locator('#ss-list .zr',{has:page.locator('.zt b',{hasText:new RegExp('^'+title+'$')})});
+  const groups=async()=>(await page.locator('#ss-list .zh').allTextContents()).map(t=>t.trim());
+  assert.deepEqual(await stops.locator('.zt b').allTextContents(),['transcriber','cache','synth','notes','tui-client'],'failed runs, one stopped part-way, then those that asked; the latest first');
+  assert.deepEqual(await groups(),['Stopped3Continue 2','Asked you2']);
+  assert.equal(await stop('transcriber').locator('.zy').textContent(),"It couldn't renew its sign-in");
+  assert.match(await stop('transcriber').locator('.zy').getAttribute('title'),/Lock file is already being held/);
+  assert.equal(await stop('synth').locator('q').textContent(),'Halfway through the rename: 14 of 31 files are done.');
+  assert.equal(await stop('notes').locator('q').textContent(),'Which one do you prefer for the phone?');
+  const before=sent.length;
+  await stop('cache').getByRole('button',{name:'Choose model'}).click();
+  assert.deepEqual(await picked(),['cache']);
+  assert.ok(await page.locator('#ss-edit select').evaluate(e=>e===document.activeElement),'its model is chosen in the panel');
+  await stop('notes').getByRole('button',{name:'Reply'}).click();
+  assert.deepEqual(await picked(),['notes']);
+  assert.ok(await page.locator('#ss-edit textarea').evaluate(e=>e===document.activeElement),'the answer is typed in the panel');
+  assert.equal(sent.length,before,'neither told an agent anything');
+  await page.locator('#ss-edit .se-close').click();
+  await stop('tui-client').getByRole('button',{name:'Leave'}).click();
+  await stop('tui-client').waitFor({state:'detached'});
+  assert.equal(await page.textContent('#toast'),'Left tui-client');
+  await stop('transcriber').getByRole('button',{name:'Continue'}).click();
+  await stop('transcriber').waitFor({state:'detached'});
+  assert.deepEqual([sent.at(-1).action,sent.at(-1).sessions],['continue',['lyra/chord-d3']]);
+  assert.ok(await row('transcriber').locator('.st.working').count(),'it goes on');
+  assert.deepEqual(await groups(),['Stopped2','Asked you1'],'one left that needs a push: its own button is enough');
+  assert.equal(sent.length,before+2);
 
   // ---- one session: a model and a thinking level.
   await row('planner').locator('.st').click();
