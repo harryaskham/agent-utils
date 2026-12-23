@@ -153,6 +153,23 @@ enum Commands {
         #[command(subcommand)]
         command: Option<SwitchboardCommand>,
     },
+    /// The agents on a lit keyboard (Keychron C100, through keygrid): a key each, in switchboard
+    /// slot order, coloured working, waiting for you, stopped or listening. Press: its last words.
+    /// Press twice: continue. Hold: talk to it. Holds the board until Ctrl-C.
+    Keys {
+        /// The dash whose slots the keys follow (default keys.dash, http://127.0.0.1:7795).
+        #[arg(long)]
+        dash: Option<String>,
+        /// The voice alias whose microphone a held key opens (default keys.mic; none: each session's own).
+        #[arg(long)]
+        mic: Option<String>,
+        /// The command that opens the board (default keys.board: keygrid --device c100 io).
+        #[arg(long, num_args = 1.., allow_hyphen_values = true)]
+        board: Option<Vec<String>>,
+        /// Print who sits on each key and what it shows, without the board.
+        #[arg(long)]
+        list: bool,
+    },
     /// Serve a live local web dashboard of choices, health, speech, images, audio and canvases.
     Dash {
         /// Listener (default dash.bind, 127.0.0.1:7795). Loopback and Tailscale
@@ -3470,6 +3487,49 @@ fn execute(cli: Cli) -> Result<u8> {
             } else {
                 print_doctor(&report, color_enabled(cli.color))
             };
+        }
+        Commands::Keys {
+            dash,
+            mic,
+            board,
+            list,
+        } => {
+            let mut config = service.config.keys.clone();
+            config.dash = dash.unwrap_or(config.dash);
+            config.mic = mic.unwrap_or(config.mic);
+            config.board = board.unwrap_or(config.board);
+            if !list {
+                if cli.json {
+                    return Err(Error::Invalid(
+                        "ag keys runs until it is stopped: --json goes with --list".into(),
+                    ));
+                }
+                service.runtime.block_on(ag::keys::run(config))?;
+                return Ok(0);
+            }
+            let seats = service.runtime.block_on(ag::keys::list(&config))?;
+            if cli.json {
+                json(
+                    seats
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, seat)| Some((i, seat.as_ref()?)))
+                        .map(|(i, seat)| serde_json::json!({"key_index": i, "seat": seat}))
+                        .collect::<Vec<_>>(),
+                )?;
+                return Ok(0);
+            }
+            for (i, seat) in seats.iter().enumerate() {
+                let Some(seat) = seat else { continue };
+                println!(
+                    "{:>3}  row {} key {:<2}  {:<15}  {}",
+                    i + 1,
+                    i / 10 + 1,
+                    i % 10 + 1,
+                    seat.look.name(),
+                    ag::terminal_text(&seat.title)
+                );
+            }
         }
         Commands::Dash {
             bind,

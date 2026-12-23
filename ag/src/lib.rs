@@ -14,6 +14,7 @@ pub mod doctor;
 pub mod error;
 pub mod gallery;
 pub mod http;
+pub mod keys;
 pub mod loops;
 pub mod mail;
 pub mod model;

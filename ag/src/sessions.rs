@@ -1632,6 +1632,29 @@ impl Fleet {
         (keys, untold)
     }
 
+    /// An agent's last words, read now on a connection of its own: a person
+    /// waits for them, and the fleet's read may be under way. A turn without
+    /// any (a slash command, one just begun) is passed over.
+    pub async fn said(&self, key: &str) -> Result<String> {
+        let (host, id) = agent_key(key)?;
+        let endpoint = self
+            .endpoint(host)
+            .ok_or_else(|| Error::Config(format!("no pi-daemon is configured for {host}")))?;
+        let mut chord = Chord::connect(endpoint).await?;
+        let mut page = json!({"sessionId": id, "turns": 1});
+        for _ in 0..COMMANDS_AFTER {
+            let turn = chord.call("conversation.history", page.clone()).await?;
+            if let Some(said) = stopped::heard(&turn) {
+                return Ok(said);
+            }
+            if turn["before"].is_null() {
+                break;
+            }
+            page["before"] = turn["before"].clone();
+        }
+        Ok(String::new())
+    }
+
     /// The sessions a rule picks. What it can't tell of some (`untold`) is
     /// read from their workers, the most recently active first, up to `reads`
     /// on each node; only those the rest of the rule does not rule out.

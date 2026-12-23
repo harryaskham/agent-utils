@@ -1564,6 +1564,30 @@ fn the_dash_serves_the_sessions_live_and_changes_them_only_for_its_own_page() {
 }
 
 #[test]
+fn the_dash_reads_out_what_an_agent_last_said() {
+    let fixture = stopping();
+    fixture.fake.lock().unwrap().history[2].1["commands"] = json!(2);
+    let (_server, address) = dash(&fixture);
+    let said = |path: &str, headers: &[&str]| {
+        let (status, text) = http(address, "GET", path, headers, None);
+        (status, object(&text)["said"].clone())
+    };
+    let old = "/api/sessions/said?session=vega/chord-old";
+    assert_eq!(
+        said(old, &[]).0,
+        403,
+        "only for a client that says it is one"
+    );
+    // Past the commands it was given since.
+    let mine = ["x-ag-dash: 1"];
+    assert_eq!(said(old, &mine), (200, json!("It is merged and live.")));
+    let planner = "/api/sessions/said?session=vega/chord-a";
+    assert_eq!(said(planner, &mine), (200, json!("")));
+    assert_eq!(said("/api/sessions/said?session=nobody", &mine).0, 400);
+    assert!(fixture.calls().is_empty());
+}
+
+#[test]
 fn the_dash_without_the_sessions_view_serves_none() {
     let fixture = Fixture::new(Fake::default(), "sessions:\n  enabled: false\n");
     let (_server, address) = dash(&fixture);
