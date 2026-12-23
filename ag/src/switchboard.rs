@@ -1020,10 +1020,11 @@ pub fn pulse_view(list: &Value, info: &Value) -> PulseView {
     }
 }
 
-async fn pactl(program: &str, server: &str, what: &str) -> Result<Value> {
+pub(crate) async fn pactl(program: &str, server: &str, what: &[&str]) -> Result<Value> {
     let mut command = tokio::process::Command::new(program);
     command
-        .args(["-s", server, "-f", "json", what])
+        .args(["-s", server, "-f", "json"])
+        .args(what)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1054,8 +1055,8 @@ async fn pactl(program: &str, server: &str, what: &str) -> Result<Value> {
 /// One Pulse server's sinks, sources and client streams.
 pub async fn read_pulse(program: &str, server: &str) -> Result<PulseView> {
     let (list, info) = tokio::join!(
-        pactl(program, server, "list"),
-        pactl(program, server, "info")
+        pactl(program, server, &["list"]),
+        pactl(program, server, &["info"])
     );
     Ok(pulse_view(&list?, &info.unwrap_or(Value::Null)))
 }
@@ -1140,13 +1141,13 @@ fn id_label(session_id: &str) -> String {
 }
 
 /// `/KIND:LABEL` → `(KIND, LABEL)` for the kinds agents' streams have.
-fn stream_kind(name: &str) -> Option<(&str, &str)> {
+pub(crate) fn stream_kind(name: &str) -> Option<(&str, &str)> {
     let (kind, label) = name.strip_prefix('/')?.split_once(':')?;
     matches!(kind, "tts" | "narrate" | "choices" | "call" | "stt" | "ptt").then_some((kind, label))
 }
 
 /// The labels a session's Pulse streams may carry.
-fn session_labels(id: &str, names: &[Option<&str>]) -> Vec<String> {
+pub(crate) fn session_labels(id: &str, names: &[Option<&str>]) -> Vec<String> {
     let mut out = vec![id_label(id)];
     for name in names.iter().flatten() {
         let label = stream_label(name);
@@ -1158,7 +1159,7 @@ fn session_labels(id: &str, names: &[Option<&str>]) -> Vec<String> {
 }
 
 /// A stream's client host is this node (`node`, or `node.domain`).
-fn on_node(stream_host: &str, node: &str) -> bool {
+pub(crate) fn on_node(stream_host: &str, node: &str) -> bool {
     let (host, node) = (stream_host.to_ascii_lowercase(), node.to_ascii_lowercase());
     host == node || host.starts_with(&format!("{node}."))
 }

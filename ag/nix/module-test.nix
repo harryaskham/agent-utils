@@ -90,6 +90,18 @@ let
     };
   };
   customScript = builtins.readFile custom.systemd.user.services.ag-dash.Service.ExecStart;
+  answersScript = builtins.readFile (
+    (eval {
+      services.ag-dash = {
+        enable = true;
+        inherit package;
+        answers = {
+          lifetail = "http://127.0.0.1:8402";
+          lifetail_token_file = "~/.config/lifetail/token";
+        };
+      };
+    }).systemd.user.services.ag-dash.Service.ExecStart
+  );
   ipv6 = eval {
     services.ag-dash = {
       enable = true;
@@ -131,6 +143,8 @@ assert !(lib.hasInfix "--no-sessions" script);
 assert !(lib.hasInfix "--no-mail" script);
 assert !(lib.hasInfix "--canvas-cache-dir" script);
 assert !(lib.hasInfix "--no-tts" script);
+assert !(lib.hasInfix "--answers" script);
+assert lib.hasInfix "--answers /nix/store/" answersScript;
 assert lib.hasInfix "--no-tts" customScript;
 assert lib.hasInfix "--bind 100.64.1.2:7796" customScript;
 assert lib.hasInfix "--public-origin http://fleet.example.ts.net:7796" customScript;

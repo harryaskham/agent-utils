@@ -209,6 +209,10 @@ enum Commands {
         /// Canvas cache directory (as for ag canvas).
         #[arg(long)]
         canvas_cache_dir: Option<String>,
+        /// Offer the answers experiment on the TTS tab, off until switched on
+        /// there: where Lifetail and the classifier are (JSON or YAML).
+        #[arg(long, value_name = "FILE")]
+        answers: Option<String>,
     },
     /// Manage canonical YAML configuration (symlinks preserved).
     Config {
@@ -3072,6 +3076,7 @@ fn execute(cli: Cli) -> Result<u8> {
             no_mail,
             canvas_refresh,
             canvas_cache_dir,
+            answers,
         } => {
             let bind = match bind {
                 Some(bind) => bind,
@@ -3122,6 +3127,10 @@ fn execute(cli: Cli) -> Result<u8> {
                 switchboard: !no_switchboard && service.config.switchboard.enabled,
                 sessions: !no_sessions && service.config.sessions.enabled,
                 mail: !no_mail && service.config.mail.enabled,
+                answers: answers
+                    .as_deref()
+                    .map(ag::answers::AnswersConfig::load)
+                    .transpose()?,
             };
             let as_json = cli.json;
             service.runtime.block_on(ag::dash::run(service.config.clone(), targets, options, |started| {

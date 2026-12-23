@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod answers;
 pub mod audio_play;
 pub mod canvas;
 pub mod choices_tui;

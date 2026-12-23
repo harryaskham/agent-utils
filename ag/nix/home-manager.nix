@@ -53,7 +53,11 @@ let
   ++ lib.optional (!cfg.canvases) "--no-canvases"
   ++ lib.optional (!cfg.switchboard) "--no-switchboard"
   ++ lib.optional (!cfg.sessions) "--no-sessions"
-  ++ lib.optional (!cfg.mail) "--no-mail";
+  ++ lib.optional (!cfg.mail) "--no-mail"
+  ++ lib.optionals (cfg.answers != null) [
+    "--answers"
+    "${(pkgs.formats.json { }).generate "ag-answers.json" cfg.answers}"
+  ];
   # Use a store-owned launcher so systemd does not reinterpret %, $, quotes or
   # whitespace in user-specified arguments/environment. Never shell-eval config.
   launcher = pkgs.writeShellScript "ag-dash-start" ''
@@ -180,6 +184,22 @@ in
       type = lib.types.bool;
       default = true;
       description = "Serve the fleet's pi-daemon A2A mailboxes (the Mail tab): agents with unread non-waking mail or recent active mail, full message inspection, and wake/cancel actions over each node's pi-daemon /chord. False adds --no-mail.";
+    };
+    answers = lib.mkOption {
+      type = lib.types.nullOr (pkgs.formats.json { }).type;
+      default = null;
+      example = lib.literalExpression ''
+        {
+          lifetail = "http://127.0.0.1:8402";
+          lifetail_token_file = "~/.config/lifetail/token";
+          judge = {
+            url = "http://127.0.0.1:4000/v1";
+            model = "gpt-6-luna";
+            token_file = "/run/secrets/litellm";
+          };
+        }
+      '';
+      description = "Offer the answers experiment on the TTS tab (ag dash --answers): which agent each spoken reply was meant for, written down and not sent. It listens to nothing until someone switches it on there. Token files are paths, read at runtime; never put a token here.";
     };
     tts = lib.mkOption {
       type = lib.types.bool;

@@ -199,6 +199,31 @@ impl Feed {
                 .collect(),
         }
     }
+    /// The retained speech with its node and when it arrived, the oldest first.
+    pub fn recent(&self) -> Vec<(String, Speech, u64)> {
+        let j = self.lock();
+        j.entries
+            .iter()
+            .filter_map(|e| match &e.entry.data {
+                EventData::Speech { record, node } => {
+                    Some((node.host.clone(), record.clone(), e.entry.received_ms))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+    /// Every session the nodes' catalogues list: node, id and title.
+    pub fn names(&self) -> Vec<(String, String, String)> {
+        let j = self.lock();
+        j.names
+            .iter()
+            .flat_map(|(host, names)| {
+                names
+                    .iter()
+                    .map(move |(id, title)| (host.clone(), id.clone(), title.clone()))
+            })
+            .collect()
+    }
     pub fn snapshot(&self) -> Snapshot {
         self.snapshot_locked(&self.lock(), "snapshot")
     }
