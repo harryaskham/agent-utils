@@ -40,7 +40,7 @@ const MAX_ENTRIES = 5000;
 export const HAND_BACK_TEXT = [
   "Your last reply ends by asking the operator something in prose, where it is easily missed.",
   "If you need the answer, ask it now with async_choice (or ask_user if you cannot go on without it), then finish with one line; do not repeat your reply.",
-  "If it was not for the operator, or needs no answer, say so in one line.",
+  "If it was not for the operator, needs no answer, or is already waiting as a question, say so in one line.",
 ].join(" ");
 
 /** `agentUtils.choice.handBack` as false, true, or absolute directories. */
