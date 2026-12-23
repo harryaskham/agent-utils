@@ -1355,6 +1355,25 @@ async fn read_link(
     Ok((sessions, models))
 }
 
+/// Slash commands an agent was given after its last turn, at most.
+const COMMANDS_AFTER: usize = 16;
+
+/// `turn` as the last one that is more than a slash command.
+async fn before_commands(chord: &mut Chord, id: &str, turn: &mut Value) -> Result<()> {
+    for _ in 0..COMMANDS_AFTER {
+        let Some(before) = stopped::only_command(turn) else {
+            break;
+        };
+        *turn = chord
+            .call(
+                "conversation.history",
+                json!({"sessionId": id, "turns": 1, "before": before}),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 /// How the agents that are not working stopped (see [`crate::stopped`]).
 /// Where pi-daemon keeps no ending of its own, the last turn is read once for
 /// each time an agent stops: failed runs of any age first, then the others
@@ -1419,10 +1438,13 @@ async fn endings(
         // One that cannot be read is not asked again until it next works.
         let mut replies = replies.unwrap_or_default().into_iter();
         for s in chunk {
-            let ending = replies
-                .next()
-                .and_then(Result::ok)
-                .and_then(|history| stopped::ending(&history));
+            let mut history = replies.next().and_then(Result::ok);
+            if let (Some(turn), Some(chord)) = (&mut history, link.chord.as_mut())
+                && before_commands(chord, &s.id, turn).await.is_err()
+            {
+                history = None;
+            }
+            let ending = history.and_then(|history| stopped::ending(&history));
             link.endings.insert(s.id.clone(), (s.active_at_ms, ending));
             read += 1;
         }

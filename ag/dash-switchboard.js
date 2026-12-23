@@ -338,9 +338,9 @@ const CHECK={
   affix:v=>[...v].length<=120&&!/[\u0000-\u001f\u007f$]/.test(v),
 };
 /** What the selected agents have now for a setting: its text, 'mixed', or '' when it cannot be told.
- * One that saved nothing follows the fleet's defaults; its voice is the pool's, which is not known here. */
+ * One that saved nothing follows the fleet's defaults; its voice is the pool's. */
 function speechNow(group,key){
-  const values=new Set(liveKeys([...selected]).map(k=>byKey(k).speech?.[group]?.[key]??(key==='voice'?undefined:speechDefault(group,key))));
+  const values=new Set(liveKeys([...selected]).map(k=>byKey(k).speech?.[group]?.[key]??(key==='voice'?byKey(k).voice:speechDefault(group,key))));
   if(values.size>1)return'mixed';
   const[value]=values;
   return value===undefined?'':typeof value==='boolean'?(value?'on':'off'):String(value);
@@ -491,11 +491,14 @@ const defOwn=(agent,name)=>{
   const[group,key]=defField(name),value=key==='sink'?agent.own_sinks?.[group]:agent.speech?.[group]?.[key];
   return value===undefined||typeof value!=='boolean'?(value===undefined?undefined:String(value)):value?'on':'off';
 };
+/** The voice default where each agent has a voice of its own. */
+const OWN_VOICE='own',ownVoices=(name,value)=>name==='tts voice'&&value===OWN_VOICE;
 /** How a value is written: a priority in capitals, a voice by its name, spaces that would not show in quotes. */
 const defText=(name,value)=>{
   if(value===undefined)return'not set';
   const[,key]=name.split(' ');
   if(key==='priority')return value.toUpperCase();
+  if(ownVoices(name,value))return`one of ${data.voices?.length||'several'}`;
   if(key==='voice')return voiceLabel(value);
   if(key==='speed')return value+'×';
   if(key==='sink'&&value==='tts')return'where TTS does';
@@ -524,9 +527,8 @@ function defsRender(){
   const out=[head];
   for(const row of rows){
     const name=row.setting,own=row.copies+row.differ,line=el('div','df');
-    const pool=name==='tts voice'&&data.voices?.length,said=pool?`one of ${pool}`:defText(name,row.value);
-    const value=el('button','val'+(row.value===undefined&&!pool?' unset':''),said);
-    value.type='button';value.dataset.act='edit '+name;value.title=(pool?'Each agent has a voice of its own from Pi’s agentUtils.tts.voices':row.value??'Pi’s settings say nothing')+'\nClick to change it for every agent that follows';
+    const said=defText(name,row.value),value=el('button','val'+(row.value===undefined?' unset':''),said);
+    value.type='button';value.dataset.act='edit '+name;value.title=(ownVoices(name,row.value)?'Each agent has a voice of its own':row.value??'Pi’s settings say nothing')+'\nClick to change it for every agent that follows';
     value.setAttribute('aria-label',`${row.label}: ${said}. Change the default`);value.setAttribute('aria-expanded',String(defs.edit===name));
     value.onclick=()=>{defs.edit=defs.edit===name?'':name;defs.who='';defs.armed='';defsRender();defsEl.querySelector('.dx input')?.focus()};
     const follow=el('span','fo',String(row.follow));follow.append(el('i','',' follow'));
@@ -573,12 +575,13 @@ function defEditor(row){
     line.append(seg);
   }else{
     const input=el('input'),go=el('button','primary','Save');
-    input.type='text';input.value=row.value??'';input.setAttribute('aria-label',row.label);
+    input.type='text';input.value=ownVoices(name,row.value)?'':row.value??'';input.setAttribute('aria-label',row.label);
     const list=key==='voice'?(data.voices||[]):key==='style'?['auto','none']:key==='sink'?[...(name==='narrate sink'?['tts']:[]),...data.sinks.map(p=>p.name)]:[];
     if(list.length){const d=el('datalist');d.id='sb-def-list';d.append(...list.map(v=>new Option(v)));box.append(d);input.setAttribute('list',d.id)}
     const kind=key==='speed'?'speed':key==='prefix'||key==='suffix'?'affix':'name';
     const check=()=>{const v=kind==='affix'?input.value:input.value.trim(),ok=kind==='affix'?CHECK.affix(v):kind==='speed'?CHECK.speed(v):CHECK.name(v)||SAFE.test(v);input.classList.toggle('bad',!ok&&v!=='');go.disabled=busy||!ok||v===(row.value??'');return v};
     input.oninput=check;go.type='submit';line.append(input,go);
+    if(key==='voice'&&row.value!==OWN_VOICE){const each=el('button','','One each');each.type='button';each.disabled=busy;each.title='Give each agent a voice of its own';each.onclick=()=>save(OWN_VOICE);line.append(each)}
     box.onsubmit=e=>{e.preventDefault();const v=check();if(!go.disabled){input.blur();save(v)}};
     check();
   }

@@ -322,6 +322,7 @@ try{
   assert.deepEqual((await defs.locator('.who li').allTextContents()).sort(),['ideassummary','web-clientsummary']);
   await sleep(200);await page.screenshot({path:path.join(out,'switchboard-defaults-dark-1440x900.png')});
   // A default changes for those that follow it; no agent is told anything.
+  assert.equal((await cells('Voice'))[1],'one of 3','each has a voice of its own from the settings’ list');
   await line('Speak from priority').locator('.val').click();
   await defs.locator('.dx button',{hasText:'P1'}).click();await settle();
   assert.deepEqual(bodies.at(-1),{tts:{priority:'p1'}});

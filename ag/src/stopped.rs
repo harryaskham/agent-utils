@@ -101,6 +101,18 @@ fn asks_elsewhere(entries: &[Value]) -> bool {
         })
 }
 
+/// Where a turn that is only a slash command begins: what the agent last did
+/// is before it. (`/tts` and the like leave a turn of their own.)
+pub fn only_command(history: &Value) -> Option<u64> {
+    let entries = history["entries"].as_array()?;
+    let commands = history["running"] != true
+        && !entries.is_empty()
+        && entries
+            .iter()
+            .all(|e| e["data"]["piDaemonCommand"].is_object());
+    commands.then(|| history["before"].as_u64()).flatten()
+}
+
 /// How the last turn of `conversation.history` ended. None: a run is going,
 /// it never answered, or its runner ends it (a Cacophony flow's worker).
 pub fn ending(history: &Value) -> Option<Ending> {

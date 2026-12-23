@@ -1747,19 +1747,22 @@ fn print_switchboard(board: &ag::switchboard::Switchboard, color: bool) -> Resul
 /// The defaults, who follows them, and how to bring the others back.
 fn print_defaults(board: &ag::switchboard::Switchboard, color: bool) -> Result<u8> {
     // Spaces that would not show are quoted.
-    fn shown(row: &ag::defaults::DefaultRow) -> String {
+    let shown = |row: &ag::defaults::DefaultRow| -> String {
         match row.value.as_deref() {
+            Some(ag::defaults::OWN_VOICE) if row.setting == "tts voice" => {
+                format!("one of {}", board.voices.len())
+            }
             Some(v) if v.trim() != v => format!("“{v}”"),
             Some(v) => v.to_owned(),
             None => "–".into(),
         }
-    }
-    let wide = |len: fn(&ag::defaults::DefaultRow) -> usize| {
+    };
+    let wide = |len: &dyn Fn(&ag::defaults::DefaultRow) -> usize| {
         board.defaults.iter().map(len).max().unwrap_or(0).min(40)
     };
     let (name, value) = (
-        wide(|r| r.setting.len()),
-        wide(|r| shown(r).chars().count()),
+        wide(&|r| r.setting.len()),
+        wide(&|r| shown(r).chars().count()),
     );
     let mut out = String::new();
     for row in &board.defaults {
