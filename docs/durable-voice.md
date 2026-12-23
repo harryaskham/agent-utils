@@ -11,7 +11,7 @@ on and write into its editor. In pi-client, which loads `realtime-agent.js` as a
 extension, `/stt` and `/ptt` are those local ones, and `/call` is the daemon's.
 
 List it in a pi-daemon profile's `extensions:` beside `tts.mjs`. A session's speech from
-`tts.mjs` mutes its microphone while it plays.
+`tts.mjs` mutes its microphone while it plays; a press of push-to-talk stops the speech instead.
 
 ## Commands
 
@@ -22,7 +22,7 @@ List it in a pi-daemon profile's `extensions:` beside `tts.mjs`. A session's spe
 | `/call aliases` | The aliases from settings.json. |
 | `/call settings` | Show this session’s preferences for the next call, without opening the microphone. |
 | `/call settings thinking=low mute_sinks=music,radio` | Save either or both preferences. `thinking=inherit` keeps the normal level; `mute_sinks=off` selects no sinks. Use `default` for either value to follow the profile again. |
-| `/call talk` | Push-to-talk: open the microphone (starting a call if none is live), then send what was said. Any client can press it. |
+| `/call talk` | Push-to-talk: open the microphone (starting a call if none is live), then send what was said. Any client can press it. A press stops what the agent is saying, and hears from its first moment. |
 | `/call send`, `/call cancel` | End a push-to-talk turn, sending it or dropping it. |
 | `/call mute`, `/call unmute` | Drop the microphone's audio while the call stays up. |
 | `/call hangup` (`end`, `stop`, `off`) | Hang up. Speech already heard is still sent. |
@@ -331,6 +331,13 @@ A session's settings and call are one Durable session document, `agent-utils.voi
 
 Each turn is submitted with the request id `voice:<task>:<n>`, so a turn retried after a restart
 is not sent twice. The call is a Durable background task, which resumes at startup.
+
+**Over AHP.** A client that follows the session and sees none of its documents (Culture) has the live
+call in the session's UI slots, `_meta["pi-daemon/ui"].slots.call`:
+`{ kind: "call", mode, phase, muted, open, alias, startedAt, error }`. It is written with the
+document and goes when the call does, however that ends. `open` is true while the microphone's sound
+arrives, so a client can say it is listening when it is. Dictation has no slot, and nothing that was
+heard is in it.
 
 [`extensions/durable/voice-client.js`](../extensions/durable/voice-client.js) is the client part
 for pi-client: list it in `client.extensions`. It follows the focused session's document and shows:

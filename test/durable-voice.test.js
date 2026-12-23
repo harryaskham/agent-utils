@@ -58,7 +58,7 @@ function durable(sessionId) {
       return id;
     },
   };
-  const doc = () => clone(docs.get(VOICE_DOC.definition.kind));
+  const doc = (kind = VOICE_DOC.definition.kind) => clone(docs.get(kind));
   const notify = () => { const value = doc(); for (const watcher of [...watchers]) watcher(value); };
   // What a commit returns is the change's own value: drafts in it are settled afterwards.
   const settle = async (run) => {
@@ -529,6 +529,65 @@ test("/call talk is push-to-talk from any client: the microphone opens, then wha
   assert.equal(store.doc().last.reason, "hung up");
 });
 
+test("a press of push-to-talk stops the agent's speech and hears from its first moment (paratenic bd-d42bbb)", async () => {
+  let speaking = true;
+  const hushed = [];
+  const voice = setup({ speaking: () => speaking, options: { hush: (sessionId) => hushed.push(sessionId) } });
+  const store = durable("s");
+  const { ctx } = commandContext(store, "s");
+  await voice.commands.call.run("ptt", ctx);
+  const ended = voice.run(store);
+  await until(() => store.doc().call.phase === "armed", "armed");
+  assert.deepEqual(hushed, [], "an armed call leaves the agent talking");
+  await voice.commands.call.run("talk", ctx);
+  await until(() => voice.mics.opened.length === 1, "the microphone");
+  assert.deepEqual(hushed, ["s"]);
+  say(voice.mics.opened[0], { speech: 6 }); // the last of its speech is not gone yet
+  await voice.commands.call.run("send", ctx);
+  await until(() => store.submitted.length === 1, "the turn");
+  assert.equal(voice.heard.length, 1);
+  await voice.commands.call.run("hangup", ctx);
+  await ended;
+  assert.deepEqual(hushed, ["s"]);
+  speaking = false;
+});
+
+test("a live call is in the session's UI slots, for clients that see no documents (paratenic bd-d42bbb)", async () => {
+  const voice = setup({ aliases: { phone: "source=source.phone" } });
+  const store = durable("s");
+  const { ctx } = commandContext(store, "s");
+  const slot = () => store.doc("pi.ui")?.slots?.call;
+  await voice.commands.stt.run("", ctx);
+  let ended = voice.run(store);
+  await until(() => voice.mics.opened.length === 1, "the microphone");
+  assert.equal(slot(), undefined, "dictation is no call");
+  await voice.commands.stt.run("off", ctx);
+  await ended;
+
+  await voice.commands.call.run("phone mode=ptt", ctx);
+  const { rev, updatedAt, ...first } = slot();
+  assert.deepEqual(first, { kind: "call", mode: "ptt", phase: "armed", muted: false, alias: "phone", startedAt: voice.now(), owner: "agent-utils/voice" });
+  assert.ok(rev > 0 && Date.parse(updatedAt) === voice.now());
+  ended = voice.run(store);
+  await voice.commands.call.run("talk", ctx);
+  await until(() => voice.mics.opened.length === 2, "the microphone");
+  await until(() => slot().phase === "on-air", "on air");
+  assert.notEqual(slot().open, true, "no sound has come yet");
+  say(voice.mics.opened[1], { speech: 6 });
+  await until(() => slot().open === true, "it hears");
+  await voice.commands.call.run("send", ctx);
+  await until(() => store.submitted.length === 1 && slot().phase === "armed" && slot().open === false, "ready again");
+  assert.equal(JSON.stringify(store.doc("pi.ui")).includes("hello agent"), false, "none of what was heard");
+  await voice.commands.call.run("mute", ctx);
+  assert.equal(slot().phase, "muted");
+  await voice.commands.call.run("unmute", ctx);
+  // It goes with the call, whoever ends it.
+  voice.advance(DEFAULT_HANGUP_AFTER_MS);
+  await ended;
+  assert.equal(store.doc().last.reason, "silence");
+  assert.equal(slot(), undefined);
+});
+
 test("a call hangs up after hangup_after without speech, or when the agent calls end_call; dictation does not time out", async () => {
   const voice = setup();
   const store = durable("s");
@@ -627,7 +686,7 @@ test("the session overlay is TUI /stt's mapping; device= and server= reach the c
   const spawned = [];
   const spawnImpl = (command, args, options) => { spawned.push({ command, args, env: options.env }); return new EventEmitter(); };
   defaultCapture({ env: { PULSE_SOURCE: "mic", PULSE_SERVER: "tcp:mac:4713" }, executables: { pacat: "/nix/pacat" }, streamName: "pi-call-s", spawnImpl });
-  assert.deepEqual(spawned[0].args, ["--record", "--raw", "--format=s16le", "--rate=24000", "--channels=1", "--client-name=pi-call-s", "--stream-name=pi-call-s", "--device=mic", "--server=tcp:mac:4713"]);
+  assert.deepEqual(spawned[0].args, ["--record", "--raw", "--format=s16le", "--rate=24000", "--channels=1", "--latency-msec=100", "--client-name=pi-call-s", "--stream-name=pi-call-s", "--device=mic", "--server=tcp:mac:4713"]);
   assert.equal(spawned[0].command, "/nix/pacat");
   defaultCapture({ env: { PI_RT_RECORD_CMD: "my-recorder", PULSE_SOURCE: "mic" }, executables: { pacat: "/nix/pacat" }, streamName: "x", spawnImpl });
   assert.deepEqual([spawned[1].command, spawned[1].args, spawned[1].env.PULSE_SOURCE], ["/bin/sh", ["-c", "my-recorder"], "mic"]);

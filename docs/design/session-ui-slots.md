@@ -230,6 +230,7 @@ v1 has only daemon-hosted sessions, module producers and no demand signal. TUI P
 |---|---|---|
 | visual thoughts | TUI kitty and the pi-client pane backdrop | `backdrop` (image set) |
 | speech indicator (`/ptt`, `/stt`, `/rt`) | editor chip | `status` (coarse phase only; the meter stays local) |
+| a live `/call` | the voice document, for pi-client | `call` (`lib/voice-slot.js`; written by its task, in the voice document's transaction) |
 | loops chip | editor chip (pi-daemon `/loop`) | `status` / `badge` |
 | git chip (pi-git) | editor chip, sidebar segment | `badge` (branch, ±diff) |
 | sidebar segments | pi-client only | `badge` in `SessionSummary._meta` |

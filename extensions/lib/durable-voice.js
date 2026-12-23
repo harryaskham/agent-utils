@@ -36,6 +36,7 @@ import { sttEnvUpdates } from "./stt-session-values.js";
 import { labelUntrustedTranscript } from "./untrusted-transcript.js";
 import { VOICE_DOC } from "./voice-doc.js";
 import { setCallScope } from "./durable-call.js";
+import { showingCall } from "./voice-slot.js";
 import { createCallMixer } from "./call-sinks.js";
 import { createPulseSinks } from "./pulse-sinks.js";
 import { callSettings, changeCallSettings, describeCallSettings } from "./call-settings.js";
@@ -156,7 +157,9 @@ export function defaultCapture({ env, executables = {}, streamName, spawnImpl = 
   const options = { env, stdio: ["ignore", "pipe", "pipe"] };
   let proc;
   if (!env.PI_RT_RECORD_CMD && executables.pacat) {
-    const args = ["--record", "--raw", "--format=s16le", `--rate=${SAMPLE_RATE}`, `--channels=${CHANNELS}`, `--client-name=${streamName}`, `--stream-name=${streamName}`];
+    // (With no latency asked for, Pulse may hand over up to two seconds at a time: a short press of
+    // push-to-talk would end before any of it came.)
+    const args = ["--record", "--raw", "--format=s16le", `--rate=${SAMPLE_RATE}`, `--channels=${CHANNELS}`, "--latency-msec=100", `--client-name=${streamName}`, `--stream-name=${streamName}`];
     if (env.PULSE_SOURCE) args.push(`--device=${env.PULSE_SOURCE}`);
     if (env.PULSE_SERVER) args.push(`--server=${env.PULSE_SERVER}`);
     proc = spawnImpl(executables.pacat, args, options);
@@ -233,7 +236,9 @@ class VoiceCall {
     this.currentModel = null;
   }
 
-  get muted() { return this.seen.muted === true || this.deps.speaking(this.sessionId); }
+  // Its own speech is kept out of the microphone, except while a person holds push-to-talk: that
+  // stopped the speech (apply), and their first words come before the last of it is gone.
+  get muted() { return this.seen.muted === true || (this.seen.talking !== true && this.deps.speaking(this.sessionId)); }
 
   /** Refresh the conversation's active model (for `insert=auto`), best-effort. */
   async refreshModel() {
@@ -267,6 +272,7 @@ class VoiceCall {
     const settingsKey = JSON.stringify(values);
     const before = this.seen;
     this.seen = { kind: call.kind, mode: call.mode, talking: call.mode === "ptt" && call.talking === true, muted: call.muted === true, settingsKey, discard: call.discard === true };
+    if (this.seen.talking && !before.talking && !this.seen.muted) this.deps.hush(this.sessionId);
     // Its speech output (sink, pan) while it lasts: tts.mjs reads it for this session.
     this.publishOutput(call.overlay?.output ?? null);
     // New settings or another mode: the microphone reopens with them.
@@ -356,6 +362,13 @@ class VoiceCall {
     this.patch({ phase });
   }
 
+  /** Whether the microphone's sound arrives: a client says "listening" when it is true. */
+  setOpen(open) {
+    if (open === this.open) return;
+    this.open = open;
+    this.patch({ open });
+  }
+
   fail(error) {
     const message = bounded(error?.message || String(error), MAX_ERROR);
     if (message === this.error) return;
@@ -401,6 +414,7 @@ class VoiceCall {
     let stderr = "";
     capture.stdout?.on?.("data", (chunk) => {
       if (this.capture !== capture || this.ending) return;
+      this.setOpen(true);
       controller.pushFrame(chunk).catch((error) => this.fail(error));
     });
     capture.stderr?.on?.("data", (chunk) => { stderr = bounded(`${stderr}${chunk}`.trim(), MAX_ERROR); });
@@ -424,6 +438,7 @@ class VoiceCall {
     const { capture, controller } = this;
     this.capture = null;
     this.controller = null;
+    if (this.open) this.setOpen(false);
     try { capture?.kill?.("SIGTERM"); } catch {}
     if (!controller) return;
     if (flush) await controller.flush().catch((error) => this.fail(error));
@@ -435,6 +450,7 @@ class VoiceCall {
     const { capture, controller } = this;
     this.capture = null;
     this.controller = null;
+    if (this.open) this.setOpen(false);
     try { capture?.kill?.("SIGTERM"); } catch {}
     if (!controller) return;
     if (discard) controller.discardHeld();
@@ -575,8 +591,9 @@ class VoiceCall {
  */
 export function createVoiceTask(options = {}) {
   const deps = voiceDeps(options);
+  const committing = (runtime) => showingCall((change, context) => runtime.commit(change, context), { now: deps.now });
   const finish = (runtime, context, outcome) =>
-    runtime.commit(async (tx) => {
+    committing(runtime)(async (tx) => {
       const doc = await tx.doc(VOICE_DOC);
       const call = doc.call;
       if (call?.taskId === String(runtime.taskId)) {
@@ -612,8 +629,9 @@ export function createVoiceTask(options = {}) {
 
   async function runVoice(task, runtime, context) {
     const taskId = String(runtime.taskId);
+    const commit = committing(runtime);
     // Recover a pre-bridge call or one resumed after a host upgrade.
-    await runtime.commit(async (tx) => {
+    await commit(async (tx) => {
       const { call } = await tx.doc(VOICE_DOC);
       if (call?.taskId !== taskId || call.end) return;
       call.conversationId ??= runtime.conversationId;
@@ -632,14 +650,14 @@ export function createVoiceTask(options = {}) {
     // changes the checkpoint (its count names the next turn's request id).
     let chain = Promise.resolve();
     const patch = (fields, checkpoint) => {
-      chain = chain.then(() => runtime.commit(async (tx) => {
+      chain = chain.then(() => commit(async (tx) => {
         const doc = await tx.doc(VOICE_DOC);
         if (doc.call?.taskId === taskId && !doc.call.end) Object.assign(doc.call, fields);
         return checkpoint?.sent === undefined ? undefined : { status: "running", checkpoint: { phase: "live", sent: checkpoint.sent } };
       }, context)).catch((error) => deps.log(`agent-utils voice: commit failed: ${error?.message || error}`));
       return chain;
     };
-    const requestEnd = ({ reason }) => runtime.commit(async (tx) => {
+    const requestEnd = ({ reason }) => commit(async (tx) => {
       const doc = await tx.doc(VOICE_DOC);
       if (doc.call?.taskId === taskId && !doc.call.end) {
         doc.call.end = { reason, by: "daemon", at: deps.now() };
@@ -747,6 +765,7 @@ function voiceDeps({
   insert = DEFAULT_VOICE_INSERT,
   transcriptNotice = true,
   speaking = (sessionId) => globalThis[AUDIO_INSTANCE]?.isSpeaking?.(sessionId) === true,
+  hush = (sessionId) => { void globalThis[AUDIO_INSTANCE]?.hush?.(sessionId)?.catch?.(() => {}); },
   now = () => Date.now(),
   setInterval: setTimer = setInterval,
   clearInterval: clearTimer = clearInterval,
@@ -766,7 +785,7 @@ function voiceDeps({
     env, persisted, audioProviders, executables, transcribe, encodeAudio, sessionMedia, sessionNotice, audioModels,
     insert: normalizeVoiceInsert(insert, "agentUtils.voice.insert"),
     transcriptNotice: transcriptNotice !== false,
-    speaking, now, tickMs, log, callDefaults, speechDefaults, speechRoute,
+    speaking, hush, now, tickMs, log, callDefaults, speechDefaults, speechRoute,
     mixer: createCallMixer({ pulse: pulse ?? createPulseSinks({ env, pactl: executables.pactl, timeoutMs: 2000 }), log }),
     aliases: callAliases(aliases), send: normalizeVoiceSend(send, "agentUtils.voice.send"), setCallOutput, lastSpeech,
     capture: capture ?? ((options) => defaultCapture({ ...options, ...(spawnImpl ? { spawnImpl } : {}) })),
@@ -785,6 +804,7 @@ const plain = (value) => (value === undefined || value === null ? value ?? null 
 /** Voice operations over a Durable commit (a command's harness, or a tool's api). */
 export function voiceOperations({ task, now = () => Date.now() }) {
   const deps = task.deps;
+  const showing = (commit) => showingCall(commit, { now });
   return {
     /** Merge validated settings: each value as typed; an empty value removes it. */
     async configure(commit, values, surface) {
@@ -811,7 +831,7 @@ export function voiceOperations({ task, now = () => Date.now() }) {
     },
     /** Start voice input, or change the live one to this kind and mode. */
     async start(commit, { sessionId, conversationId, kind, mode, talking = false, overlay, label }) {
-      return commit(async (tx) => {
+      return showing(commit)(async (tx) => {
         const doc = await tx.doc(VOICE_DOC);
         const at = now();
         if (isLive(doc.call)) {
@@ -843,7 +863,7 @@ export function voiceOperations({ task, now = () => Date.now() }) {
       });
     },
     async update(commit, change) {
-      return commit(async (tx) => {
+      return showing(commit)(async (tx) => {
         const doc = await tx.doc(VOICE_DOC);
         if (!isLive(doc.call)) return null;
         change(doc.call);
@@ -851,7 +871,7 @@ export function voiceOperations({ task, now = () => Date.now() }) {
       });
     },
     async end(commit, { reason, by, note, discard = false }) {
-      return commit(async (tx) => {
+      return showing(commit)(async (tx) => {
         const doc = await tx.doc(VOICE_DOC);
         if (!isLive(doc.call)) return null;
         doc.call.end = { reason, by, at: now(), ...(note ? { note: bounded(note, 200) } : {}), ...(discard ? { discard: true } : {}) };
@@ -867,7 +887,7 @@ export function voiceOperations({ task, now = () => Date.now() }) {
     },
     /** Forget a call whose task is gone (it ended without saying so). */
     async reconcile(commit, liveTaskIds, inspectedId) {
-      return commit(async (tx) => {
+      return showing(commit)(async (tx) => {
         const doc = await tx.doc(VOICE_DOC);
         // An older inspector's task list says nothing about a replacement started
         // by another client between inspect() and this transaction.
