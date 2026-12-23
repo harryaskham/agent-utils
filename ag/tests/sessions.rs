@@ -1167,6 +1167,35 @@ fn stopping() -> Fixture {
 }
 
 #[test]
+fn a_slash_command_after_it_stopped_does_not_hide_how() {
+    let fixture = stopping();
+    for (at, commands) in [2, 1].into_iter().enumerate() {
+        fixture.fake.lock().unwrap().history[at].1["commands"] = json!(commands);
+    }
+    let (code, board) = fixture.json(&["sessions", "stopped"]);
+    assert_eq!(code, 0, "{board}");
+    let said: Vec<_> = board["data"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["stopped"]["said"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "The tests pass. I'll open the pull request.",
+            "Which one do you prefer?"
+        ]
+    );
+    let mut read = fixture.fake.lock().unwrap().history_reads.clone();
+    read.sort();
+    assert_eq!(
+        read,
+        ["chord-b", "chord-b", "chord-b", "vega-dev-0", "vega-dev-0"]
+    );
+}
+
+#[test]
 fn agents_that_stopped_short_are_listed_with_why_and_continued_on_a_press() {
     let fixture = stopping();
     let reads = || std::mem::take(&mut fixture.fake.lock().unwrap().history_reads);

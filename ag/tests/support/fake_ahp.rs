@@ -72,7 +72,8 @@ pub struct Fake {
     /// `session.mark` and `rename`): the method and its params, without the
     /// request id.
     pub calls: Vec<(String, Value)>,
-    /// `conversation.history` by session id: its last turn.
+    /// `conversation.history` by session id: its last turn, after which it was
+    /// given as many slash commands as the turn's `commands` says.
     pub history: Vec<(String, Value)>,
     pub history_reads: Vec<String>,
     /// How each submission that said so is admitted while its session is
@@ -979,13 +980,22 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 let mut s = state.lock().unwrap();
                 let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 s.history_reads.push(session.clone());
-                Some(
-                    s.history
-                        .iter()
-                        .find(|(id, _)| *id == session)
-                        .map(|(_, turn)| turn.clone())
-                        .unwrap_or_else(|| json!({"entries": [], "running": false})),
-                )
+                let turn = s
+                    .history
+                    .iter()
+                    .find(|(id, _)| *id == session)
+                    .map(|(_, turn)| turn.clone())
+                    .unwrap_or_else(|| json!({"entries": [], "running": false}));
+                // The newest first: each command is a turn, and so a page.
+                let back = 1000 - params["before"].as_u64().unwrap_or(1000);
+                Some(if back < turn["commands"].as_u64().unwrap_or(0) {
+                    let id = 999 - back;
+                    let entry = json!({"id": id, "kind": "pi.user",
+                        "data": {"piDaemonCommand": {"text": "/tts status", "output": "tts:on"}}});
+                    json!({"entries": [entry], "before": id, "running": false})
+                } else {
+                    turn
+                })
             }
             // The turn ends; an idle session answers the same.
             "conversation.abort" => {
