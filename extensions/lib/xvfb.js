@@ -4,7 +4,7 @@
 // classifies display availability but explicitly does NOT spawn anything. This
 // module adds the orchestration slice: on a headless Linux node it can spawn an
 // Xvfb virtual display and export DISPLAY so display-dependent extensions
-// (tendril capture, android screenshots, app-automation browser) can run, then
+// (tendril capture, android screenshots) can run, then
 // tear the process down on session shutdown.
 //
 // Safety constraints (from the bead):

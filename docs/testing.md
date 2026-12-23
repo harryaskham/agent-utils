@@ -34,8 +34,8 @@ threshold, so they never gate a merge.
 Extensions keep their hard-to-test surface (Pi `ctx`, live processes, the
 terminal) thin and push real logic into pure submodules under
 `extensions/<area>/` that both the extension and the tests import. For example
-`extensions/pi-graphics/*.js`, `extensions/kitty-image-preview/*.js`, and
-`extensions/app-automation/*.js` are imported directly by `test/*.test.js`. When
+`extensions/pi-graphics/*.js` and `extensions/kitty-image-preview/*.js`
+are imported directly by `test/*.test.js`. When
 you add behaviour, put the logic in a pure function that takes its inputs as
 arguments and returns a value, and unit-test that function.
 

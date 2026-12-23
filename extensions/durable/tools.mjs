@@ -10,11 +10,9 @@
 // `pi.exec` through the session's own environment, and UI prompts are answered
 // headlessly (confirmations decline).
 //
-// Every tool's schema is in each request's context, so rarely used families are
-// opt-in: firecracker_vm_* and app_automation_* (the superseded remote-CDP work-app
-// snapshots) load only when AGENT_UTILS_DURABLE_TOOLS names them. That variable
-// edits the default families: `+name` (or a bare name) adds one and `-name`
-// removes one, comma- or space-separated, e.g. `+firecracker-vm,-android`.
+// Every tool's schema is in each request's context. AGENT_UTILS_DURABLE_TOOLS edits the
+// default families: `+name` (or a bare name) adds one and `-name` removes one, comma- or
+// space-separated, e.g. `+macos-native,-android`.
 //
 // Configuration comes from the worker's environment and the files each tool
 // already reads (e.g. Pi's auth.json for search_web's Copilot token).
@@ -27,8 +25,6 @@ export const TOOL_FAMILIES = {
   "xvfb": () => import("../xvfb.js"),
   "android": () => import("../android.js"),
   "macos-native": () => import("../macos-native.js"),
-  "firecracker-vm": () => import("../firecracker-vm.js"),
-  "app-automation": () => import("../app-automation.js"),
 };
 
 /** The families pi-daemon sessions get without AGENT_UTILS_DURABLE_TOOLS. */

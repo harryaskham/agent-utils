@@ -1,8 +1,8 @@
 // Headless-node display detection (bd-44d94e).
 //
 // Several agent-utils extensions are display-dependent: tendril-share captures
-// windows/displays, android screenshots an emulator, app-automation drives a
-// browser, and the kitty/pi-graphics surfaces render into a terminal. On
+// windows/displays, android screenshots an emulator, and the
+// kitty/pi-graphics surfaces render into a terminal. On
 // headless Linux/WSL nodes these silently fail with no guidance. This helper
 // classifies display availability from the environment and returns an
 // actionable remediation hint (e.g. start an Xvfb virtual display, or note the

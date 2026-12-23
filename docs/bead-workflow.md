@@ -14,7 +14,7 @@ Without a label, an idle worker must hydrate each draft with `caco bd show` one 
 
 - `owning-checkout:agent-utils` — category 1; the fix lands in this repo.
 - `out-of-checkout` — category 2; the fix lands elsewhere. Where the target repo is known, pair it with a specific `owning-checkout:<repo>` label, e.g. `owning-checkout:caco-cli`, `owning-checkout:cacophony-daemon`, or `owning-checkout:pi-core`. A bead is either `owning-checkout:agent-utils` **or** `out-of-checkout`, never both.
-- `lane:<surface>` *(optional)* — narrows an in-lane bead to a surface/specialist lane: `lane:kitty`, `lane:pi-graphics`, `lane:app-automation`, `lane:realtime`, `lane:web-search`, `lane:skill-server`, `lane:tendril`, `lane:tui`. A draft may carry both an `owning-checkout:*` and a `lane:*` label.
+- `lane:<surface>` *(optional)* — narrows an in-lane bead to a surface/specialist lane: `lane:kitty`, `lane:pi-graphics`, `lane:realtime`, `lane:web-search`, `lane:skill-server`, `lane:tendril`, `lane:tui`. A draft may carry both an `owning-checkout:*` and a `lane:*` label.
 
 An idle agent-utils worker scanning for claimable-in-lane work then runs:
 
@@ -38,7 +38,7 @@ Use `dependencies` only for prerequisite work that must close before the current
 When the intent is only to group work under an epic, do **not** put the epic id in `dependencies`. Instead:
 
 - mention the parent epic in the description, e.g. `Parent epic: bd-XXXXXX`;
-- add shared labels for the epic surface, e.g. `app-automation`, `realtime`, or `pi-extension`;
+- add shared labels for the epic surface, e.g. `realtime` or `pi-extension`;
 - if the project later grows a first-class parent/epic link field, prefer that field for hierarchy and reserve `dependencies` for blockers.
 
 ## Filing ready tasks under an open epic
@@ -49,8 +49,8 @@ A ready implementation slice under an open epic should be claimable immediately.
 caco bd create \
   --type task \
   --priority P2 \
-  --labels app-automation,pi-extension \
-  --title "Implement one concrete app automation action" \
+  --labels realtime,pi-extension \
+  --title "Implement one concrete slice" \
   --description "Parent epic: bd-XXXXXX. This slice is ready; no blocking dependencies. ..."
 ```
 

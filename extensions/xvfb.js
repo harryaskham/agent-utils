@@ -2,7 +2,7 @@
 //
 // Exposes guarded tools to start/stop/inspect an Xvfb virtual display on a
 // headless Linux node so display-dependent extensions (tendril capture, android
-// screenshots, app-automation browser) can run where there is otherwise no
+// screenshots) can run where there is otherwise no
 // DISPLAY. Building blocks (policy, free-display selection, command
 // construction, spawn/teardown) live in ./lib/xvfb.js; this file is the thin
 // tool + lifecycle surface.
