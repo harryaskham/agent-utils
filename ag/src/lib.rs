@@ -14,6 +14,7 @@ pub mod doctor;
 pub mod error;
 pub mod gallery;
 pub mod http;
+pub mod keys;
 pub mod loops;
 pub mod mail;
 pub mod model;
@@ -29,6 +30,7 @@ pub mod thumbs;
 pub mod transport;
 pub mod ui;
 pub mod undo;
+pub mod voices;
 pub use error::{Error, Result};
 
 pub fn terminal_text(value: &str) -> String {

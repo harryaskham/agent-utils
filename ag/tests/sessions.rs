@@ -1167,6 +1167,35 @@ fn stopping() -> Fixture {
 }
 
 #[test]
+fn a_slash_command_after_it_stopped_does_not_hide_how() {
+    let fixture = stopping();
+    for (at, commands) in [2, 1].into_iter().enumerate() {
+        fixture.fake.lock().unwrap().history[at].1["commands"] = json!(commands);
+    }
+    let (code, board) = fixture.json(&["sessions", "stopped"]);
+    assert_eq!(code, 0, "{board}");
+    let said: Vec<_> = board["data"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["stopped"]["said"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "The tests pass. I'll open the pull request.",
+            "Which one do you prefer?"
+        ]
+    );
+    let mut read = fixture.fake.lock().unwrap().history_reads.clone();
+    read.sort();
+    assert_eq!(
+        read,
+        ["chord-b", "chord-b", "chord-b", "vega-dev-0", "vega-dev-0"]
+    );
+}
+
+#[test]
 fn agents_that_stopped_short_are_listed_with_why_and_continued_on_a_press() {
     let fixture = stopping();
     let reads = || std::mem::take(&mut fixture.fake.lock().unwrap().history_reads);
@@ -1532,6 +1561,30 @@ fn the_dash_serves_the_sessions_live_and_changes_them_only_for_its_own_page() {
         std::thread::sleep(Duration::from_millis(100));
     }
     panic!("the stopped loop is still listed");
+}
+
+#[test]
+fn the_dash_reads_out_what_an_agent_last_said() {
+    let fixture = stopping();
+    fixture.fake.lock().unwrap().history[2].1["commands"] = json!(2);
+    let (_server, address) = dash(&fixture);
+    let said = |path: &str, headers: &[&str]| {
+        let (status, text) = http(address, "GET", path, headers, None);
+        (status, object(&text)["said"].clone())
+    };
+    let old = "/api/sessions/said?session=vega/chord-old";
+    assert_eq!(
+        said(old, &[]).0,
+        403,
+        "only for a client that says it is one"
+    );
+    // Past the commands it was given since.
+    let mine = ["x-ag-dash: 1"];
+    assert_eq!(said(old, &mine), (200, json!("It is merged and live.")));
+    let planner = "/api/sessions/said?session=vega/chord-a";
+    assert_eq!(said(planner, &mine), (200, json!("")));
+    assert_eq!(said("/api/sessions/said?session=nobody", &mine).0, 400);
+    assert!(fixture.calls().is_empty());
 }
 
 #[test]

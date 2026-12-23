@@ -1098,6 +1098,7 @@ fn switchboard_refused(error: &Error) -> Response {
 async fn switchboard_send(
     State(dash): State<Shared>,
     headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
     Json(mut input): Json<switchboard::SendInput>,
 ) -> Response {
     if let Err(response) = dash.mutation(&headers) {
@@ -1124,6 +1125,11 @@ async fn switchboard_send(
                 r.error.as_deref().unwrap_or("refused")
             }
         );
+    }
+    if query.get("read").is_some_and(|read| read == "0") {
+        // Answered as soon as it is done: whoever watches the board sees it.
+        state.live.wake.notify_one();
+        return no_store(Json(&receipt).into_response());
     }
     let board = read_switchboard(&dash, state).await;
     switchboard_done(Some(&receipt), &board)
@@ -1356,6 +1362,29 @@ async fn sessions_match(
     }
     let (keys, untold) = state.fleet.picked(&rule);
     no_store(Json(serde_json::json!({ "keys": keys, "untold": untold })).into_response())
+}
+
+/// `GET /api/sessions/said?session=HOST/ID`: an agent's last words.
+async fn sessions_said(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    // It reads the agent's own node: only for a client that says it is one.
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.fleet else {
+        return no_sessions();
+    };
+    match state
+        .fleet
+        .said(query.get("session").map_or("", |s| s.trim()))
+        .await
+    {
+        Ok(said) => no_store(Json(serde_json::json!({ "said": said })).into_response()),
+        Err(error) => switchboard_refused(&error),
+    }
 }
 
 /// Change sessions' settings, and answer with the sessions read after it.
@@ -2962,6 +2991,7 @@ pub async fn run(
         .route("/api/sessions", get(sessions_get))
         .route("/api/sessions/events", get(sessions_events))
         .route("/api/sessions/match", get(sessions_match))
+        .route("/api/sessions/said", get(sessions_said))
         .route("/api/sessions/set", post(sessions_set))
         .route("/api/sessions/act", post(sessions_act))
         .route("/mail.js", get(mail_script))

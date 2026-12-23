@@ -497,6 +497,8 @@ pub struct Config {
     pub switchboard: SwitchboardConfig,
     pub sessions: SessionsConfig,
     pub mail: MailConfig,
+    /// The agents on a lit keyboard (`ag keys`).
+    pub keys: crate::keys::KeysConfig,
     pub hosts: Vec<Host>,
     /// SSH executable (primarily useful for an isolated transport fixture).
     pub ssh_command: String,
@@ -519,6 +521,7 @@ impl Default for Config {
             switchboard: SwitchboardConfig::default(),
             sessions: SessionsConfig::default(),
             mail: MailConfig::default(),
+            keys: Default::default(),
             ssh_command: "ssh".into(),
             connect_timeout_seconds: 10,
             command_timeout_seconds: 20,

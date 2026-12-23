@@ -101,6 +101,18 @@ fn asks_elsewhere(entries: &[Value]) -> bool {
         })
 }
 
+/// Where a turn that is only a slash command begins: what the agent last did
+/// is before it. (`/tts` and the like leave a turn of their own.)
+pub fn only_command(history: &Value) -> Option<u64> {
+    let entries = history["entries"].as_array()?;
+    let commands = history["running"] != true
+        && !entries.is_empty()
+        && entries
+            .iter()
+            .all(|e| e["data"]["piDaemonCommand"].is_object());
+    commands.then(|| history["before"].as_u64()).flatten()
+}
+
 /// How the last turn of `conversation.history` ended. None: a run is going,
 /// it never answered, or its runner ends it (a Cacophony flow's worker).
 pub fn ending(history: &Value) -> Option<Ending> {
@@ -133,6 +145,20 @@ pub fn ending(history: &Value) -> Option<Ending> {
             .find(|t| !t.trim().is_empty())
             .unwrap_or_default(),
     })
+}
+
+/// The end of what an agent last said in a turn of `conversation.history`, as
+/// it would be read out: no code, no table, whole sentences.
+pub fn heard(history: &Value) -> Option<String> {
+    let entries = history["entries"].as_array()?;
+    let all: Vec<&Value> = entries.iter().flat_map(messages).collect();
+    let said = all
+        .iter()
+        .rev()
+        .filter(|m| m["role"] == "assistant")
+        .map(|m| last_words(&text_of(m)))
+        .find(|t| !t.is_empty())?;
+    Some(clip(&crate::terminal_text(&said)))
 }
 
 /// What the catalogue row says of the ending by itself, where pi-daemon keeps
