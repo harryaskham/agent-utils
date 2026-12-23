@@ -110,7 +110,6 @@
       "./extensions/m.js",
       "./extensions/tendril-share.js",
       "./extensions/android.js",
-      "./extensions/xvfb.js",
       "./extensions/nix-devshell.js",
       "./extensions/macos-native.js",
       "./extensions/screenshot.js",

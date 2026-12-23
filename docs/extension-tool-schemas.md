@@ -39,8 +39,8 @@ parameters: Type.object({
 The shim's API is intentionally lowercase and TypeBox-shaped
 (`Type.object` / `Type.string` / `Type.boolean` / `Type.number`, with
 `Type.optional` acting as identity), so most simple schemas port by changing
-only the import line. `extensions/android.js` and `extensions/xvfb.js` use this
-`as Type` alias.
+only the import line. `extensions/android.js` uses this `as Type`
+alias.
 
 ## Which extensions use the shim vs TypeBox (import-test consequence)
 
@@ -58,7 +58,6 @@ by importing the extension module itself.
 | `realtime-agent.js` | `lib/tool-schema.js` shim | Yes |
 | `self-compact.js` | `lib/tool-schema.js` shim | Yes |
 | `scrub.js` | `lib/tool-schema.js` shim | Yes |
-| `xvfb.js` | `lib/tool-schema.js` shim (`as Type`) | Yes |
 | `kitty-image-preview.js` | `lib/tool-schema.js` shim (`as Type`) | Yes |
 | `audio-reel.js` | `lib/tool-schema.js` shim (`as Type`) | Yes |
 | `pi-graphics.js` | `lib/tool-schema.js` shim (`as Type`) | Yes — the `@earendil-works/pi-coding-agent` Component import is lazified inside the async activation factory (bd-e1a23d), so the module top level is dependency-free |

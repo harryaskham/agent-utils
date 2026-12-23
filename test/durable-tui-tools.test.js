@@ -79,9 +79,11 @@ test("without a session environment pi.exec runs locally in the session's direct
 test("the Durable tools module adapts agent-utils' TUI tools for pi-daemon sessions", async () => {
   const { extension } = await import("../extensions/durable/tools.mjs");
   const names = extension.tools.map((tool) => tool.name);
-  for (const name of ["search_web", "xvfb_status", "android_cli_doctor"]) {
+  for (const name of ["search_web", "android_cli_doctor"]) {
     assert.ok(names.includes(name), `${name} adapted`);
   }
+  // A program's own screen is a cage (`cages`), so no tool here makes one.
+  assert.equal(names.filter((name) => name.startsWith("xvfb_")).length, 0);
   // Slack's tools ship with Slick (its own pi-daemon module), so none here.
   assert.equal(names.filter((name) => name.startsWith("slack_")).length, 0);
   assert.equal(new Set(names).size, names.length, "no duplicate tool names");
@@ -93,11 +95,11 @@ test("the Durable tools module adapts agent-utils' TUI tools for pi-daemon sessi
 
 test("AGENT_UTILS_DURABLE_TOOLS adds and removes tool families", async () => {
   const { defaultToolFamilies, selectToolFamilies } = await import("../extensions/durable/tools.mjs");
-  assert.deepEqual(defaultToolFamilies("linux"), ["web-search", "xvfb", "android"]);
-  assert.deepEqual(defaultToolFamilies("darwin"), ["web-search", "xvfb", "android", "macos-native"]);
-  assert.deepEqual(selectToolFamilies("", "linux"), { families: ["web-search", "xvfb", "android"], named: new Set(), unknown: [] });
+  assert.deepEqual(defaultToolFamilies("linux"), ["web-search", "android"]);
+  assert.deepEqual(defaultToolFamilies("darwin"), ["web-search", "android", "macos-native"]);
+  assert.deepEqual(selectToolFamilies("", "linux"), { families: ["web-search", "android"], named: new Set(), unknown: [] });
   assert.deepEqual(selectToolFamilies("+macos-native, -android web-search,nope", "linux"), {
-    families: ["web-search", "xvfb", "macos-native"],
+    families: ["web-search", "macos-native"],
     named: new Set(["macos-native", "web-search"]),
     unknown: ["nope"],
   });

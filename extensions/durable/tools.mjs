@@ -3,7 +3,7 @@
 // List this file in a pi-daemon profile's `extensions:`. It runs these TUI
 // extensions against a capturing `pi` (../lib/durable-tui-tools.js) and exposes
 // the tools they register as one Durable extension, so pi-daemon sessions get the
-// same tools as TUI Pi: search_web, xvfb_* and android_* (and the macOS-native
+// same tools as TUI Pi: search_web and android_* (and the macOS-native
 // tools on macOS). Slack's slack_* tools ship with Slick
 // (share/slick/pi/pi-daemon/slick.mjs). Their commands, hooks and widgets are TUI
 // behaviour and are not carried over; tool calls run in the session's directory,
@@ -12,9 +12,9 @@
 //
 // Every tool's schema is in each request's context. AGENT_UTILS_DURABLE_TOOLS edits the
 // default families: `+name` (or a bare name) adds one and `-name` removes one, comma- or
-// space-separated, e.g. `+macos-native,-android`. xvfb and android are seldom used, so from the
-// next Pi update they are found with tool_search instead of declared (../lib/on-demand-tools.js);
-// naming one (`+android`) declares it.
+// space-separated, e.g. `+macos-native,-android`. android is seldom used, so from the
+// next Pi update its tools are found with tool_search instead of declared (../lib/on-demand-tools.js);
+// naming it (`+android`) declares them.
 //
 // Configuration comes from the worker's environment and the files each tool
 // already reads (e.g. Pi's auth.json for search_web's Copilot token).
@@ -25,18 +25,17 @@ import { defersModuleTools } from "../lib/on-demand-tools.js";
 /** Every family this module can adapt, by name; loaded only when selected. */
 export const TOOL_FAMILIES = {
   "web-search": () => import("../web-search.js"),
-  "xvfb": () => import("../xvfb.js"),
   "android": () => import("../android.js"),
   "macos-native": () => import("../macos-native.js"),
 };
 
 /** The families pi-daemon sessions get without AGENT_UTILS_DURABLE_TOOLS. */
 export function defaultToolFamilies(platform = process.platform) {
-  return ["web-search", "xvfb", "android", ...(platform === "darwin" ? ["macos-native"] : [])];
+  return ["web-search", "android", ...(platform === "darwin" ? ["macos-native"] : [])];
 }
 
 /** Found with tool_search rather than declared, where the host can. */
-export const ON_DEMAND_FAMILIES = new Set(["xvfb", "android"]);
+export const ON_DEMAND_FAMILIES = new Set(["android"]);
 
 /** The selected families, in TOOL_FAMILIES order, those `spec` names itself, and the unknown names it gave. */
 export function selectToolFamilies(spec = "", platform = process.platform) {

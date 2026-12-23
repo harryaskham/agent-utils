@@ -5,21 +5,21 @@
 // kitty/pi-graphics surfaces render into a terminal. On
 // headless Linux/WSL nodes these silently fail with no guidance. This helper
 // classifies display availability from the environment and returns an
-// actionable remediation hint (e.g. start an Xvfb virtual display, or note the
+// actionable remediation hint (run the program in a cage, or note the
 // WSLg path) so diagnostics can point operators at a fix instead of a dead end.
 //
 // Pure over its `env` / `platform` inputs so it is trivially unit-testable. It
-// does NOT spawn Xvfb or mutate the environment; orchestration is a follow-up
-// slice.
+// starts nothing and does not change the environment: a screen of its own is what
+// `cages` gives a program (github.com/harryaskham/cages).
 
 export const DISPLAY_NATIVE = "native-display";
 export const DISPLAY_WSLG = "wslg";
 export const DISPLAY_HEADLESS = "headless-no-display";
 
-const XVFB_HINT =
-  'No DISPLAY detected. Start a virtual display, e.g. `Xvfb :99 -screen 0 1920x1080x24 &` then `export DISPLAY=:99` before running display-dependent tools.';
+const CAGE_HINT =
+  "No DISPLAY detected. Run a program on a screen of its own with `cages run -- PROGRAM`, then `cages read`, `cages press` and `cages shot`: no display is needed.";
 const WSLG_HINT =
-  "WSLg display detected (WAYLAND_DISPLAY under /mnt/wslg). GUI/capture should work via the WSLg compositor; no Xvfb needed.";
+  "WSLg display detected (WAYLAND_DISPLAY under /mnt/wslg). GUI/capture should work via the WSLg compositor.";
 const NATIVE_HINT = "Native display available; no virtual-display setup required.";
 const MACOS_HINT = "macOS always has a window server / display; no virtual-display setup required.";
 
@@ -100,7 +100,7 @@ export function detectHeadlessDisplay({ env = process.env, platform = process.pl
     display: "",
     waylandDisplay: "",
     isWslg: false,
-    hint: XVFB_HINT,
+    hint: CAGE_HINT,
   };
 }
 

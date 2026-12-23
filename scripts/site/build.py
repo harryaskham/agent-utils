@@ -46,7 +46,7 @@ PAGES = [
      "voice agent, a machine-wide playback queue, audio providers, routing and a fleet speech feed.", "speech"),
     ("screens.html", "Screens", "Screens · images, terminals and desktops",
      "Agent Utils for images and screens: a kitty-graphics preview gallery, durable shared images, oversized-image "
-     "recovery, editor chips and e-ink mode, desktop capture, Android emulators and Xvfb.", "screens"),
+     "recovery, editor chips and e-ink mode, desktop capture and Android emulators.", "screens"),
     ("sessions.html", "Sessions", "Sessions · choices, control and continuity",
      "Agent Utils for running Pi sessions: spoken multi-input choices and async questions, deferred compaction, endless "
      "and delayed prompts, self-update and restart, model and effort control, session forks and devshells.", "sessions"),
