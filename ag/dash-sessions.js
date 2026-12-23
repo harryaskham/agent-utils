@@ -12,7 +12,10 @@
  * level are pi-daemon's own change, the limit and visual thoughts are the
  * session's own commands (/context, /thoughts, /caco-agent-register,
  * /caco-agent-deregister). The same selection takes a
- * message for its agents, and Stop, Kill jobs and Archive (pressed twice). */
+ * message for its agents, and Stop, Kill jobs and Archive (pressed twice).
+ *
+ * The filter is words, or a rule (model:neon idle:>14d -name:*x): ag picks by
+ * it, as `ag sessions --rule` does, and says how many it can't tell yet. */
 (()=>{
 'use strict';
 const{$,el,icon,ago}=ag;
@@ -25,7 +28,7 @@ const SHORT={minimal:'min',medium:'med'};
 const LIMIT=/^(\d+(?:\.\d+)?)\s*([km]?)$/i;
 let data=null,source=null,visible=false,closed=false,busy=false,pending=null;
 /** How a result names what was done. */
-const DONE={set:'Changed',message:'Sent to',continue:'Continued',leave:'Left',stop:'Stopped',jobs:'Stopped the jobs of',archive:'Archived',rename:'Renamed'};
+const DONE={undo:'Put back',set:'Changed',message:'Sent to',continue:'Continued',leave:'Left',stop:'Stopped',jobs:'Stopped the jobs of',archive:'Archived',rename:'Renamed'};
 const ACTS={stop:'Stop',jobs:'Kill jobs',archive:'Archive'};
 let selected=new Set(),anchor=null,filter='',draft={},result=null,armed='',armTimer=0,built=false;
 let whenBusy='steer',renaming=false;
@@ -38,7 +41,27 @@ let unfolded=false;
 let recent=false;
 const inScope=s=>!recent||s.recent;
 const chosen=()=>(data?.sessions||[]).filter(s=>selected.has(s.key));
-const shown=()=>{const q=filter.trim().toLowerCase();return(data?.sessions||[]).filter(s=>inScope(s)&&(!q||`${s.title} ${s.host} ${s.id} ${s.model||''} ${s.cacophony?.project||''} ${s.cacophony?.agent||''}`.toLowerCase().includes(q)))};
+/** A filter with a term in it is a rule, which ag reads; plain words are looked for here. */
+const TERM=/(^|\s)-?[a-z]+:/i;
+const TERMS=['model:','idle:>14d','name:','node:','project:','state:stopped','context:>200k','thinking:'];
+const ruled=()=>TERM.test(filter);
+/** What the rule picks: `{of, keys, untold, error}`; `of` is the rule it answers. */
+let picks=null,asked=0,askTimer=0,reading=false;
+async function ask(read){
+  const of=filter.trim(),n=++asked;
+  if(read){reading=true;render()}
+  let next;
+  try{
+    const r=await fetch('/api/sessions/match?rule='+encodeURIComponent(of)+(read?'&read=1':''),{credentials:'same-origin',cache:'no-store',headers:{'x-ag-dash':'1'}});
+    const value=await r.json().catch(()=>({}));
+    next=r.ok?{of,keys:new Set(value.keys),untold:value.untold}:{of,keys:new Set(),untold:0,error:value.error||'HTTP '+r.status};
+  }catch(e){next={of,keys:new Set(),untold:0,error:e.message}}
+  if(read)reading=false;
+  // A later rule was typed: its answer counts.
+  if(n!==asked||of!==filter.trim())return;
+  picks=next;prune();render();
+}
+const shown=()=>{const q=filter.trim().toLowerCase(),rule=ruled();return(data?.sessions||[]).filter(s=>inScope(s)&&(rule?!!picks?.keys.has(s.key):!q||`${s.title} ${s.host} ${s.id} ${s.model||''} ${s.cacophony?.project||''} ${s.cacophony?.agent||''}`.toLowerCase().includes(q)))};
 /** Those of `rows` that stopped short and were not left so: failed runs, then
  * those stopped part-way, then those that asked; the latest first in each. */
 const stopped=rows=>rows.filter(s=>s.stopped&&!s.stopped.seen).sort((a,b)=>STOPS.indexOf(a.stopped.kind)-STOPS.indexOf(b.stopped.kind)||b.stopped.since_ms-a.stopped.since_ms);
@@ -55,6 +78,7 @@ function apply(next){
   // A read that arrives while a change is being sent waits for its answer.
   if(busy){pending=next;return}
   data=next;pending=null;
+  if(ruled()&&!reading)ask();
   $('ss-recent').title=`Working or active in the last ${data.window_minutes} minutes`;
   prune();
   if(!selected.size)reset();
@@ -82,7 +106,7 @@ function status(rows){
     if(visible&&source&&source.readyState!==1){text+=' · reconnecting';cls='warn'}
   }
   s.textContent=narrow.matches?text.replace(' · ','\n'):text;
-  $('ss-filter').placeholder=narrow.matches?'Filter':'Session, node or model';
+  $('ss-filter').placeholder=narrow.matches?'Filter':'Filter, or model:neon idle:>14d';
   s.title=[text,...(data?.nodes||[]).filter(n=>n.state==='offline').map(n=>n.host+': '+(n.error||'offline'))].join('\n');s.className='status'+(cls?' '+cls:'');
 }
 
@@ -178,6 +202,22 @@ function stops(rows){
   }
   return[el('div',{class:'zs',role:'group','aria-label':'Agents that stopped short'},...out)];
 }
+/** What a rule picks, and the press that selects it; the terms while none is typed yet. */
+function ruleBar(rows){
+  const box=$('ss-filter');
+  if(ruled()){
+    if(picks?.error&&picks.of===filter.trim())return[el('div',{class:'zq bad',role:'status'},el('b',{text:picks.error}))];
+    if(!picks)return[];
+    const n=rows.length,all=n>0&&rows.every(s=>selected.has(s.key));
+    return[el('div',{class:'zq',role:'status'},el('b',{text:n===1?'1 session':`${n} sessions`}),
+      picks.untold?el('span',{class:'n',text:`${picks.untold} not known yet`}):'',
+      picks.untold?el('button',{disabled:reading||null,title:'Asks these agents for their model or context',onclick:()=>ask(true)},reading?'Asking…':`Ask ${picks.untold}`):'',
+      el('span',{class:'spacer'}),
+      n&&!all?el('button',{class:'primary',onclick:()=>{selected=new Set(rows.map(s=>s.key));changed()}},n===1?'Select it':`Select all ${n}`):'')];
+  }
+  if(document.activeElement!==box||filter.trim())return[];
+  return[el('div',{class:'zq'},...TERMS.map(t=>el('button',{class:'term ghost',onpointerdown:e=>e.preventDefault(),onclick:()=>{box.value=t;box.focus();box.dispatchEvent(new Event('input'))}},t)))];
+}
 /** Select this session alone, and show it in the table and the panel. */
 function show(key){
   selected=new Set([key]);anchor=key;if(narrow.matches)root.classList.add('open');changed();
@@ -192,7 +232,7 @@ function render(){
   const rows=shown();status(rows);
   if(!data){list.replaceChildren();draw();return}
   const providers=new Set(data.sessions.map(s=>String(s.model||'').split('/')[0])).size;
-  const kids=stops(rows);
+  const kids=[...ruleBar(rows),...stops(rows)];
   if(rows.length){
     const all=el('input',{type:'checkbox',class:'sk','aria-label':'Select every session shown'});
     const n=rows.filter(s=>selected.has(s.key)).length;all.checked=n===rows.length;all.indeterminate=n>0&&n<rows.length;
@@ -212,8 +252,8 @@ function render(){
     kids.push(head);
     for(const s of mine)kids.push(row(s,providers));
   }
-  if(!kids.length){
-    const none=el('div',{class:'empty'},icon('sessions'),el('strong',{text:filter.trim()?'No session matches':'No sessions'}));
+  if(!rows.length&&!data.nodes.some(n=>n.state==='error')&&!(ruled()&&picks?.error)){
+    const none=el('div',{class:'empty'},icon('sessions'),el('strong',{text:picks?.error&&ruled()?'Not a rule':filter.trim()?'No session matches':'No sessions'}));
     kids.push(none);
   }
   list.replaceChildren(...kids);
@@ -404,6 +444,7 @@ function summary(r){
 function report(){
   const head=summary(result);
   f.result.classList.add(head.ok?'ok':'bad');
+  if(result.undo)f.result.append(el('button',{class:'ghost',onclick:takeBack(result)},'Undo'));
   f.result.append(el('b',null,icon(head.ok?'check':'close'),head.text));
   if(result.error)return;
   const failed=result.receipts.filter(r=>!r.ok),notes=new Set();
@@ -419,7 +460,7 @@ function report(){
 async function run(what,path,body,done,those){
   const picked=those||chosen(),n=picked.length;
   if(busy||!n)return;
-  body.sessions=picked.map(s=>s.key);
+  body.sessions=what==='undo'?[]:picked.map(s=>s.key);
   const titles=Object.fromEntries(picked.map(s=>[s.key,s.title]));
   busy=true;result=null;if(those)render();else draw();
   let out;
@@ -427,7 +468,7 @@ async function run(what,path,body,done,those){
     const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-ag-dash':'1'},body:JSON.stringify(body)});
     const value=await r.json().catch(()=>({}));
     if(!r.ok)throw new Error(value.error||('HTTP '+r.status));
-    out={what,receipts:value.receipts||[],count:n,title:picked[0].title,titles};
+    out={what,receipts:value.receipts||[],count:n,title:picked[0].title,titles,undo:value.undo,picked};
     // The answer carries the read after it: an older one is dropped.
     busy=false;pending=null;
     if(value.sessions)apply(value.sessions);
@@ -435,7 +476,7 @@ async function run(what,path,body,done,those){
   }catch(e){out={error:e.message}}
   busy=false;result=out;
   // Nothing is selected any more (archived, or gone): the dash says what happened.
-  if(those||!selected.size){const head=summary(out);result=null;window.toast?.(head.text,head.ok?'':'bad')}
+  if(those||!selected.size){const head=summary(out);result=null;window.toast?.(head.text,head.ok?'':'bad',out.undo&&takeBack(out))}
   if(pending)apply(pending);else render();
 }
 function send(){
@@ -465,6 +506,12 @@ function act(action,those){
   if(busy||!those&&(!selected.size||!arm(action)))return;
   run(action,'/api/sessions/act',{action},undefined,those);
 }
+/** Undoes what a result says was done. */
+/** Its result is said where the change's was: in the panel while the same sessions are selected. */
+const takeBack=done=>()=>{
+  const same=selected.size===done.picked.length&&done.picked.every(s=>selected.has(s.key));
+  run('undo','/api/sessions/act',{action:'undo',text:done.undo},undefined,same?undefined:done.picked);
+};
 const on=(s,action)=>act(action,[s]);
 function rename(){
   const title=f.name.value.trim().replace(/\s+/g,' '),now=chosen()[0];
@@ -486,7 +533,12 @@ function refilter(){
 }
 $('ss-all').onclick=()=>{recent=false;refilter()};
 $('ss-recent').onclick=()=>{recent=true;refilter()};
-$('ss-filter').oninput=e=>{filter=e.target.value;refilter()};
+$('ss-filter').oninput=e=>{
+  filter=e.target.value;clearTimeout(askTimer);
+  if(!ruled())picks=null;else askTimer=setTimeout(ask,150);
+  refilter();
+};
+$('ss-filter').onfocus=$('ss-filter').onblur=()=>{if(!filter.trim())render()};
 $('ss-message').onclick=()=>{root.classList.add('open');f.text?.focus()};
 $('ss-change').onclick=()=>{root.classList.add('open')};
 $('ss-clear').onclick=clear;

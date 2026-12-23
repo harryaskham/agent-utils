@@ -1020,6 +1020,7 @@ impl MailFleet {
             receipts,
             sent,
             failed,
+            undo: None,
         })
     }
 

@@ -18,6 +18,16 @@ pub struct Service {
     pub config_path: Option<PathBuf>,
     pub runtime: Runtime,
 }
+/// A change names its sessions, takes a rule's, or takes them all.
+fn one_of(sessions: &[String], all: bool, rule: bool) -> Result<()> {
+    match usize::from(!sessions.is_empty()) + usize::from(all) + usize::from(rule) {
+        1 => Ok(()),
+        _ => Err(Error::Invalid(
+            "name the sessions, or give a rule, or all=true for every listed one".into(),
+        )),
+    }
+}
+
 impl Service {
     pub fn new(config: Config, config_path: Option<PathBuf>) -> Result<Self> {
         Ok(Self {
@@ -724,6 +734,14 @@ impl Service {
         input: crate::sessions::SessionsInput,
     ) -> Result<crate::sessions::Sessions> {
         let fleet = self.fleet(&input.selection)?;
+        if let Some(rule) = &input.rule {
+            let rule = crate::rule::Rule::parse(rule)?;
+            let mut found = self.runtime.block_on(Self::matching(&fleet, &rule));
+            if input.stopped {
+                found.sessions.retain(|s| s.stopped.is_some());
+            }
+            return Ok(found);
+        }
         if input.stopped {
             return Ok(self.runtime.block_on(fleet.stopped()));
         }
@@ -733,6 +751,62 @@ impl Service {
             self.runtime.block_on(fleet.watched())
         };
         Ok((*read).clone())
+    }
+    /// The sessions a rule picks, reading what it asks of each until no more
+    /// can be told.
+    async fn matching(
+        fleet: &crate::sessions::Fleet,
+        rule: &crate::rule::Rule,
+    ) -> crate::sessions::Sessions {
+        let mut found = fleet.matching(rule, crate::sessions::RULE_READS).await;
+        for _ in 0..10 {
+            let before = found.untold;
+            if before == 0 {
+                break;
+            }
+            found = fleet.matching(rule, crate::sessions::RULE_READS).await;
+            if found.untold >= before {
+                break;
+            }
+        }
+        found
+    }
+    /// The sessions a change by rule is for: those the caller has seen.
+    async fn by_rule(
+        fleet: &crate::sessions::Fleet,
+        rule: &str,
+        expect: Option<usize>,
+    ) -> Result<Vec<String>> {
+        let rule = crate::rule::Rule::parse(rule)?;
+        if rule.is_empty() {
+            return Err(Error::Invalid(
+                "an empty rule picks every session: use all=true".into(),
+            ));
+        }
+        let found = Self::matching(fleet, &rule).await;
+        if expect != Some(found.sessions.len()) {
+            let names: Vec<String> = found
+                .sessions
+                .iter()
+                .take(20)
+                .map(|s| format!("{}/{}", s.host, s.title))
+                .collect();
+            return Err(Error::Invalid(format!(
+                "nothing was changed: the rule picks {} session{}, and expect has to say so. {}{}{}",
+                found.sessions.len(),
+                if found.sessions.len() == 1 { "" } else { "s" },
+                names.join(", "),
+                match found.sessions.len().saturating_sub(names.len()) {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                },
+                match found.untold {
+                    0 => String::new(),
+                    n => format!(" ({n} more could not be read)"),
+                },
+            )));
+        }
+        Ok(found.sessions.into_iter().map(|s| s.key).collect())
     }
     pub fn sessions_set(
         &self,
@@ -744,15 +818,13 @@ impl Service {
                 "confirmed=true is required: this changes what agents run on and cost".into(),
             ));
         }
-        if input.all == !input.sessions.is_empty() {
-            return Err(Error::Invalid(
-                "name the sessions, or all=true for every listed one".into(),
-            ));
-        }
+        one_of(&input.sessions, input.all, input.rule.is_some())?;
         let fleet = self.fleet(&input.selection)?;
         self.runtime.block_on(async {
             let seen = fleet.targets_for_change().await;
-            let sessions = if input.all {
+            let sessions = if let Some(rule) = &input.rule {
+                Self::by_rule(&fleet, rule, input.expect).await?
+            } else if input.all {
                 seen.sessions.iter().map(|s| s.key.clone()).collect()
             } else {
                 input
@@ -786,10 +858,13 @@ impl Service {
                 "confirmed=true is required: this interrupts or instructs agents".into(),
             ));
         }
-        if input.all == !input.sessions.is_empty() {
-            return Err(Error::Invalid(
-                "name the sessions, or all=true for every listed one".into(),
-            ));
+        if input.action.trim() == "undo" {
+            let fleet = self.fleet(&input.selection)?;
+            return self.runtime.block_on(fleet.undo(input.text.as_deref()));
+        }
+        one_of(&input.sessions, input.all, input.rule.is_some())?;
+        if input.rule.is_some() && input.action.trim() == "rename" {
+            return Err(Error::Invalid("name the session to rename".into()));
         }
         if input.all && matches!(input.action.trim(), "archive" | "rename") {
             return Err(Error::Invalid(format!(
@@ -799,7 +874,9 @@ impl Service {
         }
         let fleet = self.fleet(&input.selection)?;
         self.runtime.block_on(async {
-            let sessions = if input.all && matches!(input.action.trim(), "continue" | "leave") {
+            let sessions = if let Some(rule) = &input.rule {
+                Self::by_rule(&fleet, rule, input.expect).await?
+            } else if input.all && matches!(input.action.trim(), "continue" | "leave") {
                 // Every one that stopped short, of those a push may be enough
                 // for: never every session of the fleet.
                 let go_on = input.action.trim() == "continue";
@@ -1081,9 +1158,9 @@ pub fn router() -> ToolRouter<Service> {
     router.add_typed_tool_with_output_schema("ag_choices_answer", "Answer one pending elicitation through its AHP host (host = node, <node>-pi-daemon or <node>-pi-bridge) with chat/inputCompleted. Requires confirmed=true after operator approval. Pass revision from ag_choices_list to refuse a changed request. state=indeterminate means no authoritative echo arrived; re-list instead of retrying.", Service::answer);
     router.add_typed_tool_with_output_schema("ag_loops_list", "List the loops, schedules and goals (/loop, /after, /cron, /goal) live in each node's pi-daemon sessions, read from their agent-utils.loops documents over /chord. Read-only; unarchived and working sessions, including long-idle sessions; unreachable nodes are reported quietly.", Service::loops);
     router.add_typed_tool_with_output_schema("ag_loops_send", "Stop a loop, schedule or goal, or resume a paused goal, in one pi-daemon session: agent is HOST/SESSION and number the loop's number, both as ag_loops_list gives them; action is stop or resume. Sent as the session's own command (/loop stop, /after cancel, /cron stop, /goal stop, /goal resume), only where the session lists it. Requires confirmed=true after operator approval. The receipt carries what the session answered.", Service::loops_send);
-    router.add_typed_tool_with_output_schema("ag_sessions", "Every live pi-daemon session across the fleet with its runtime settings: model and thinking level, context (tokens now, the model's window, where it compacts, the session's own /context limit), visual thoughts (on, off or auto, and its own style) and what it is to Cacophony (a visiting agent with its id and project, a managed agent, or deregistered). Also each node's models. All unarchived sessions, including long-idle ones. Large nodes return settings_pending and context_pending when details have not been checked. full=true requests an expensive exhaustive read. stopped=true lists only the agents that stopped short: failed (its last run did, and why), cut (someone stopped it part-way) or asked (it ended on a question in words only), each with its last words; next says what it needs (continue, another model, or a reply), seen that the operator left it. Read over each node's pi-daemon /chord. Read-only.", Service::sessions);
-    router.add_typed_tool_with_output_schema("ag_sessions_set", "Change pi-daemon sessions' runtime settings: model (provider/model, one the node lists), thinking (a level the model has), context (500k, 1.2m, off), compact=true (compact now), thoughts (on, off, auto), thoughts_style (text; empty for none), cacophony (register: as a Cacophony visiting agent, in the project its checkout's git remotes match; deregister: remove that registration, after which the session stays unregistered until registered again; managed agents are left alone). sessions are HOST/SESSION keys, HOST/TITLE or unique titles; all=true addresses every listed session of the selected nodes instead. Requires confirmed=true after operator approval: it changes what agents on other machines run on and cost. Each part of the change has its own receipt per session; a command is sent only where the session lists it. A Cacophony agent's model changes in its runtime only: Cacophony's record keeps the old one.", Service::sessions_set);
-    router.add_typed_tool_with_output_schema("ag_sessions_act", "Act on pi-daemon sessions: action=message sends text to their agents (when_busy=steer, the default, has a working agent read it at its next step; queue waits for its turn to end; text starting with a session's own command, such as /loop 10m check the inbox, a skill or a prompt template, runs it there; pi-daemon's built-in commands, unknown commands and ! shell commands are refused), stop ends the turn in progress, jobs stops their background jobs (/jobs kill all), continue tells agents that are not working to go on (all=true: every one that stopped short and only needs a push), leave marks them as fine to stay stopped, archive archives them, rename gives one session a title. sessions are HOST/SESSION keys, HOST/TITLE or unique titles; all=true addresses every listed session of the selected nodes (not for archive or rename). Requires confirmed=true after operator approval: it interrupts or instructs agents on other machines. One receipt per session.", Service::sessions_act);
+    router.add_typed_tool_with_output_schema("ag_sessions", "Every live pi-daemon session across the fleet with its runtime settings: model and thinking level, context (tokens now, the model's window, where it compacts, the session's own /context limit), visual thoughts (on, off or auto, and its own style) and what it is to Cacophony (a visiting agent with its id and project, a managed agent, or deregistered). Also each node's models. All unarchived sessions, including long-idle ones. Large nodes return settings_pending and context_pending when details have not been checked. full=true requests an expensive exhaustive read. rule picks sessions: 'model:neon idle:>14d name:*(imported) -node:ms-mac' (terms model, name, node, project, profile, thinking, state, idle, context, or a plain word; - excludes, a comma gives alternatives), asking agents for a model or context only where the rest of the rule leaves it open; untold counts those it could not ask. stopped=true lists only the agents that stopped short: failed (its last run did, and why), cut (someone stopped it part-way) or asked (it ended on a question in words only), each with its last words; next says what it needs (continue, another model, or a reply), seen that the operator left it. Read over each node's pi-daemon /chord. Read-only.", Service::sessions);
+    router.add_typed_tool_with_output_schema("ag_sessions_set", "Change pi-daemon sessions' runtime settings: model (provider/model, one the node lists), thinking (a level the model has), context (500k, 1.2m, off), compact=true (compact now), thoughts (on, off, auto), thoughts_style (text; empty for none), cacophony (register: as a Cacophony visiting agent, in the project its checkout's git remotes match; deregister: remove that registration, after which the session stays unregistered until registered again; managed agents are left alone). sessions are HOST/SESSION keys, HOST/TITLE or unique titles; all=true addresses every listed session of the selected nodes instead, and rule those it picks: list them with ag_sessions first and give their number as expect, or nothing changes. undo in the answer puts a model or thinking level back (ag_sessions_act action=undo). Requires confirmed=true after operator approval: it changes what agents on other machines run on and cost. Each part of the change has its own receipt per session; a command is sent only where the session lists it. A Cacophony agent's model changes in its runtime only: Cacophony's record keeps the old one.", Service::sessions_set);
+    router.add_typed_tool_with_output_schema("ag_sessions_act", "Act on pi-daemon sessions: action=message sends text to their agents (when_busy=steer, the default, has a working agent read it at its next step; queue waits for its turn to end; text starting with a session's own command, such as /loop 10m check the inbox, a skill or a prompt template, runs it there; pi-daemon's built-in commands, unknown commands and ! shell commands are refused), stop ends the turn in progress, jobs stops their background jobs (/jobs kill all), continue tells agents that are not working to go on (all=true: every one that stopped short and only needs a push), leave marks them as fine to stay stopped, archive archives them, rename gives one session a title, undo puts back the last change of a model, thinking level or name, or what was archived (text: an earlier one, by its undo id). sessions are HOST/SESSION keys, HOST/TITLE or unique titles; all=true addresses every listed session of the selected nodes (not for archive or rename), rule those it picks (with expect, as ag_sessions_set). Requires confirmed=true after operator approval: it interrupts or instructs agents on other machines. One receipt per session.", Service::sessions_act);
     router.add_typed_tool_with_output_schema("ag_mail", "Every active pi-daemon A2A mailbox across the fleet: all unarchived sessions with held or settled mail, including idle agents. For each mailbox: working vs idle, pending held count, read/canceled/expired counts, oldest/newest pending wait time, distinct senders, and previews of held and recent messages showing delivery (now, soon, next-turn). Held soon has a scheduled wake only with wake_at_ms; otherwise it waits for another turn. Read over each node's pi-daemon /chord in bounded batches. Read-only.", Service::mail);
     router.add_typed_tool_with_output_schema("ag_mail_show", "Read the full untruncated text and metadata of one A2A mail message from a pi-daemon session's mailbox (session is HOST/SESSION, HOST/TITLE or unique title; task_id is the full id or unique prefix). Read-only.", Service::mail_show);
     router.add_typed_tool_with_output_schema("ag_mail_act", "Act on held pi-daemon A2A mail: action=wake starts a turn on sessions that hold unread mail so pi-daemon delivers every non-expired held message into that turn (optional task_id highlights one held message; optional note; all_idle=true wakes every idle mailbox with unread mail); action=cancel cancels one held message (sessions=[one], task_id=ID) or specific items ([{session, task_id}]) via /mail cancel without waking an idle agent; action=cancel_all cancels every held message in the named sessions without waking them. Requires confirmed=true after operator approval. One receipt per target.", Service::mail_act);
