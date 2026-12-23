@@ -1758,13 +1758,7 @@ fn print_defaults(board: &ag::switchboard::Switchboard, color: bool) -> Result<u
         }
     };
     let wide = |len: &dyn Fn(&ag::defaults::DefaultRow) -> usize| {
-        board
-            .defaults
-            .iter()
-            .map(len)
-            .max()
-            .unwrap_or(0)
-            .min(40)
+        board.defaults.iter().map(len).max().unwrap_or(0).min(40)
     };
     let (name, value) = (
         wide(&|r| r.setting.len()),
