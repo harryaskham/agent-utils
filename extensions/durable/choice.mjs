@@ -4,10 +4,22 @@
 // pi-daemon's (needs pi-daemon 1.13): they survive restarts and need no client open.
 // /answer ID TEXT answers one in words (pi-client's /choices: "✎ Your own answer").
 // See lib/durable-choice.js.
+// A reply that ends by asking the operator in prose goes back to its agent once, where
+// agentUtils.choice.handBack says so (off by default): lib/ask-hand-back.js.
+import { createAskHandBack } from "../lib/ask-hand-back.js";
 import { createAsyncChoiceTask, createChoiceCommands, createChoiceTools } from "../lib/durable-choice.js";
+import { readPersistedChoiceSettings } from "../lib/tts-settings.js";
 
 const asyncTask = createAsyncChoiceTask();
+const handBack = createAskHandBack({ read: () => readPersistedChoiceSettings() });
 
-export const extension = { name: "agent-utils-choice", tasks: [asyncTask], tools: createChoiceTools({ asyncTask }) };
+export const extension = {
+  name: "agent-utils-choice",
+  tasks: [asyncTask, ...handBack.tasks],
+  tools: createChoiceTools({ asyncTask }),
+  hooks: handBack.hooks,
+};
+
+export const observe = handBack.observe;
 
 export const commands = createChoiceCommands();

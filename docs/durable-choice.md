@@ -31,6 +31,27 @@ The same goes for the commands other client parts send for a person: `/ptt talk`
 `cancel` (each push-to-talk press), `/tts overlay` (local voice input starting and stopping) and
 `/git lane apply` (a fork's lane record). A command typed by hand is kept.
 
+### A question asked in prose goes back once
+
+A reply that ends by asking the operator something, with no question tool called, is easily missed:
+it is in no list and on no other device. With `agentUtils.choice.handBack` in `settings.json`, the
+agent is told so once, and asks with `async_choice` or `ask_user`, or says that no answer is needed.
+
+```json
+{ "agentUtils": { "choice": { "handBack": ["~/yoneda"] } } }
+```
+
+`false` is the default, `true` is every session, and a list is the sessions in or below those
+directories. It is read when a reply needs it, so a change needs no restart.
+
+- **When:** one of the reply's last two sentences is a question put to its reader (code and
+  quotations left out), and the run called none of `async_choice`, `ask_user` and
+  `interactive_choice`, also not from a codemode script.
+- **Never:** twice in a row; for a run that another agent or a tool started, whose question is
+  theirs; or once the operator has spoken since.
+- **How it reads:** a short run of its own after the reply, started by a system notification, not
+  by a message that looks like the operator's.
+
 ## The client part: `choice-client.js`
 
 List it in pi-client's `client.extensions`. Questions that wait without blocking show behind a
