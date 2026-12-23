@@ -475,6 +475,40 @@ The **TTS** tab filters by node, speech kind and text/agent. Metadata sits above
 
 The TTS collector follows the same top-level `--local` / `--host` selection as the rest of dash. `--tts-lines 0` starts with new appends only. The finite CLI/MCP read remains `ag tts list` / `ag_tts_list`; SSE is a dashboard transport, not a new feed authority.
 
+### Answering aloud (ag 0.16, an experiment)
+
+Agents speak, and you talk back. With `ag dash --answers FILE` the TTS tab gets a row, **Answering aloud**, that works out which agent each thing you say was meant for. **It sends nothing.** It is off until **Watch** is pressed there, and hears nothing while it is off. Watching writes down one pick per thing said near an agent's speech, so you can see how often it would have been right; **Right** and **Wrong** on a pick keep the score.
+
+How it picks:
+
+1. Words that open with an agent's name go to that agent: "Harbour, …", "tell Harbour …", or a name of several words ("Harbour orbs how's yours going"). A name is a session's title, or the part of it before a ` · ` or a dash. Of several agents with one name, the one that has just spoken.
+2. "No, Harbour" moves what was said before, and counts the pick before as wrong.
+3. Otherwise the words answer an agent that stopped speaking at most 30 seconds before. The `judge`, a small language model, is asked which of the last eight it was, or none. Without a judge, or when it does not answer within 5 seconds, it is the last speaker, or nobody if another agent spoke within 8 seconds of the words as well.
+4. What is for nobody stays where it is today, in Dispatch.
+
+Who spoke last comes from the player, not from the feed of requests: Pulse says when each agent's stream (`/tts:NAME`) opens and closes (`pactl subscribe`, one connection per server, no polling), and the feed says which session and words it was. If no Pulse server can be read, times are estimated from the feed and the pick says so (`played: false`).
+
+Left alone, and only counted: an agent's own voice in the microphone, words while a session is on a `/call`, `/stt` or `/ptt`, words a Lifetail hook took (`hook:NAME` marks), and words inside any marked stretch in Lifetail (`NAME start` … `NAME end`): push to talk, a meeting, or `telepath:ID` for what Telepath took. A mark that comes up to two minutes late still takes its words out of the picks.
+
+A pick is kept for 30 days in `answers.json` in ag's state: when, Lifetail's record numbers, how many words, the agents and the verdict, **never the words**. The page reads the words from Lifetail when it shows a pick, for the dash's own page only.
+
+```yaml
+# FILE, or services.ag-dash.answers in Home Manager
+lifetail: http://127.0.0.1:8402
+lifetail_token_file: ~/.config/lifetail/token
+# pulse: [sgu24:4713]            # default: agentUtils.tts.server in Pi's settings
+judge:                           # optional; OpenAI-compatible, plain http
+  url: http://127.0.0.1:4000/v1
+  model: gpt-6-luna
+  token_file: ~/.config/litellm/key
+```
+
+| Route | Does |
+| --- | --- |
+| `GET /api/answers`, `/api/answers/events` | The mode, connections, score and the latest 100 picks; the second streams them as they change |
+| `POST /api/answers/set` | `{"mode": "off"\|"watch"}`, or `{"pick": ID, "verdict": "right"\|"wrong"\|null}` |
+| `POST /api/answers/words` | `{"pick": ID}`: what was said |
+
 ### Home Manager service
 
 Both the root flake and `./ag` export `homeManagerModules.ag-dash` (also `default`). The module adds an opt-in Linux user service; it does not rewrite the existing ag/Culture configs, start Paratenic, open firewall ports, or install Tailscale Serve/Funnel routes.
@@ -499,6 +533,7 @@ Both the root flake and `./ag` export `homeManagerModules.ag-dash` (also `defaul
     # audioCacheDirectory = null;
     # canvases = true;                         # --no-canvases when false
     # sessions = true;                         # --no-sessions when false
+    # answers = null;                          # --answers: see Answering aloud
     # canvasRefreshSeconds = 300;
     # canvasCacheDirectory = null;
     # environment.SSH_AUTH_SOCK = "/run/user/1000/ssh-agent";

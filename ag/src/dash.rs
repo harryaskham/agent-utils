@@ -18,6 +18,7 @@
 //! DNS rebinding.
 use crate::{
     Error, Result,
+    answers::{Answers, AnswersConfig},
     config::{Config, DashAccess, Host},
     dash_tts::{self, Delivery, Feed},
     doctor::{self, DoctorReport},
@@ -101,6 +102,8 @@ pub struct DashOptions {
     pub sessions: bool,
     /// Serve the fleet's pi-daemon A2A mailboxes (the Mail tab).
     pub mail: bool,
+    /// Offer the answers experiment (see [`crate::answers`]); off until switched on.
+    pub answers: Option<AnswersConfig>,
 }
 
 /// The switchboard as last read, for the tab's count.
@@ -188,6 +191,8 @@ pub struct AudioStatus {
 pub struct Snapshot {
     /// The ag serving this dash: which routes and fields a client can expect.
     pub version: &'static str,
+    /// The answers experiment is offered (it may still be off).
+    pub answers: bool,
     pub choices: Option<FleetChoices>,
     pub choices_ms: Option<u64>,
     pub choices_refreshing: bool,
@@ -285,6 +290,12 @@ struct MailState {
     live: Live,
 }
 
+/// The process's one listener for spoken answers.
+struct AnswersState {
+    answers: Arc<Answers>,
+    live: Live,
+}
+
 struct Dash {
     config: Config,
     /// One per node with its Paratenic, pi-daemon and bridge: doctor and speech.
@@ -313,6 +324,7 @@ struct Dash {
     board: Option<BoardState>,
     fleet: Option<FleetState>,
     mail: Option<MailState>,
+    answers: Option<AnswersState>,
     /// Limits how many image previews are being made at once.
     previews: tokio::sync::Semaphore,
     /// Limits `/api/events` streams.
@@ -969,6 +981,10 @@ fn fleet_live(dash: &Dash) -> Option<&Live> {
 
 fn mail_live(dash: &Dash) -> Option<&Live> {
     dash.mail.as_ref().map(|state| &state.live)
+}
+
+fn answers_live(dash: &Dash) -> Option<&Live> {
+    dash.answers.as_ref().map(|state| &state.live)
 }
 
 struct Watching(Shared, Pick);
@@ -1791,6 +1807,114 @@ async fn tts_script(State(dash): State<Shared>, headers: HeaderMap) -> Response 
         .into_response()
 }
 
+async fn answers_script(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        include_str!("../dash-answers.js"),
+    )
+        .into_response()
+}
+
+/// The dash's answers, or why the request is refused. `act`: it changes
+/// something, or reads what was said, so only the dash's own page may.
+fn answers_of<'a>(
+    dash: &'a Dash,
+    headers: &HeaderMap,
+    act: bool,
+) -> std::result::Result<&'a Answers, Box<Response>> {
+    match act {
+        true => dash.mutation(headers)?,
+        false => dash.authorized(headers)?,
+    }
+    match &dash.answers {
+        Some(state) => Ok(&state.answers),
+        None => Err(Box::new(
+            (StatusCode::NOT_FOUND, "this view is off").into_response(),
+        )),
+    }
+}
+fn answers_done(done: Result<serde_json::Value>) -> Response {
+    no_store(match done {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => {
+            let status = match error {
+                Error::Invalid(_) => StatusCode::BAD_REQUEST,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            let said = serde_json::json!({"error": error.to_string()});
+            (status, Json(said)).into_response()
+        }
+    })
+}
+async fn answers_get(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    match answers_of(&dash, &headers, false) {
+        Ok(answers) => no_store(Json(answers.view()).into_response()),
+        Err(response) => *response,
+    }
+}
+async fn answers_events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
+    live_events(dash, &headers, answers_live, "answers")
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnswersSet {
+    mode: Option<crate::answers::Mode>,
+    /// A pick's id, with what Harry says of it.
+    pick: Option<String>,
+    verdict: Option<String>,
+}
+async fn answers_set(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(set): Json<AnswersSet>,
+) -> Response {
+    let answers = match answers_of(&dash, &headers, true) {
+        Ok(answers) => answers,
+        Err(response) => return *response,
+    };
+    let done = match (set.mode, &set.pick) {
+        (Some(mode), None) => answers.set_mode(mode),
+        (None, Some(id)) => answers.judge(id, set.verdict.as_deref()),
+        _ => Err(Error::Invalid("set a mode or judge a pick".into())),
+    };
+    answers_done(done.map(|()| serde_json::json!({"ok": true})))
+}
+#[derive(Deserialize)]
+struct AnswersWords {
+    pick: String,
+}
+/// What was said, read from Lifetail now and kept nowhere.
+async fn answers_words(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(asked): Json<AnswersWords>,
+) -> Response {
+    let answers = match answers_of(&dash, &headers, true) {
+        Ok(answers) => answers,
+        Err(response) => return *response,
+    };
+    let words = answers.words(&asked.pick).await;
+    answers_done(words.map(|text| serde_json::json!({"text": text})))
+}
+/// Tell watching browsers when the answers' view changes.
+async fn follow_answers(dash: Shared) {
+    let Some(state) = &dash.answers else { return };
+    let mut changed = state.answers.changed.subscribe();
+    loop {
+        changed.borrow_and_update();
+        state.live.publish(&state.answers.view());
+        if changed.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
 async fn tts_snapshot(State(dash): State<Shared>, headers: HeaderMap) -> Response {
     if let Err(response) = dash.authorized(&headers) {
         return *response;
@@ -2566,6 +2690,7 @@ pub async fn run(
         .collect();
     let snapshot = Snapshot {
         version: env!("CARGO_PKG_VERSION"),
+        answers: options.answers.is_some(),
         refresh_seconds: options.refresh.as_secs(),
         image_refresh_seconds: options.image_refresh.as_secs(),
         images: ImageStatus {
@@ -2633,6 +2758,15 @@ pub async fn run(
     crate::store::check_limit(options.tts_lines)?;
     let speech_hosts: Vec<_> = targets.iter().map(|(h, _)| h.clone()).collect();
     let tts = Feed::new(options.tts, &speech_hosts);
+    let answers = options.answers.clone().map(|heard| AnswersState {
+        answers: Answers::new(
+            heard,
+            tts.clone(),
+            config.switchboard.pactl.clone(),
+            switchboard::Defaults::load(&config).server,
+        ),
+        live: Live::new(),
+    });
     let shutdown = tokio_util::sync::CancellationToken::new();
     let mut collector = tokio::spawn(tts.clone().run(
         config.clone(),
@@ -2664,6 +2798,7 @@ pub async fn run(
         board,
         fleet,
         mail,
+        answers,
         previews: tokio::sync::Semaphore::new(PREVIEW_WORKERS),
         watchers: Arc::new(tokio::sync::Semaphore::new(MAX_EVENT_WATCHERS)),
         shutdown: shutdown.clone(),
@@ -2673,6 +2808,11 @@ pub async fn run(
         .route("/api/state", get(state))
         .route("/api/events", get(events))
         .route("/tts.js", get(tts_script))
+        .route("/answers.js", get(answers_script))
+        .route("/api/answers", get(answers_get))
+        .route("/api/answers/events", get(answers_events))
+        .route("/api/answers/set", post(answers_set))
+        .route("/api/answers/words", post(answers_words))
         .route("/api/tts", get(tts_snapshot))
         .route("/api/tts/events", get(tts_events))
         .route("/switchboard.js", get(switchboard_script))
@@ -2767,6 +2907,12 @@ pub async fn run(
         .mail
         .is_some()
         .then(|| tokio::spawn(follow_mail(dash.clone())));
+    let listeners = dash.answers.as_ref().map(|state| {
+        [
+            tokio::spawn(state.answers.clone().run(shutdown.child_token())),
+            tokio::spawn(follow_answers(dash.clone())),
+        ]
+    });
     let stopping = shutdown.clone();
     let serving = axum::serve(listener, router).with_graceful_shutdown(async move {
         tokio::select! {
@@ -2795,6 +2941,9 @@ pub async fn run(
     }
     if let Some(postmaster) = postmaster {
         postmaster.abort();
+    }
+    for listener in listeners.into_iter().flatten() {
+        listener.abort();
     }
     shutdown.cancel();
     if tokio::time::timeout(Duration::from_secs(4), &mut collector)

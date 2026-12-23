@@ -275,6 +275,19 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 #tts-count{font:12px var(--mono);color:var(--faint);white-space:nowrap}
 #tts-follow{min-width:86px}#tts-follow[aria-pressed=true]{border-color:var(--line);color:var(--text)}#tts-follow[aria-pressed=false]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:650}
 .feedinfo{font:12px var(--mono);color:var(--muted)}
+#ans{border-bottom:1px solid var(--line)}
+.ans-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:7px var(--gut)}
+.ans-bar b{color:var(--text);font-weight:600}
+.ans-bar .seg button{flex:0 0 auto;height:28px;padding:0 12px}
+#ans-state.bad{color:var(--bad);overflow-wrap:anywhere}#ans-score{white-space:nowrap}
+#ans-toggle{height:28px;padding:0 10px;font:12px var(--mono)}
+#ans-list{max-height:min(46vh,460px);overflow:auto;padding:0 var(--gut) 10px;outline-offset:-3px}
+.ans-pick{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 16px;padding:9px 0;border-top:1px solid var(--line)}
+.ans-to{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;min-width:0}
+.ans-to time,.ans-gap{color:var(--faint)}.ans-to b{color:var(--accent);font-weight:600;overflow-wrap:anywhere}.ans-none{color:var(--text)}
+.ans-words{grid-column:1;font:14px/1.5 var(--sans);color:var(--text);overflow-wrap:anywhere}
+.ans-verdict{grid-column:2;grid-row:1/span 2}.ans-verdict button{flex:0 0 auto;height:28px;padding:0 10px}
+.ans-aside{padding-top:9px;border-top:1px solid var(--line);color:var(--faint);line-height:1.6}
 #tts-notice:not(:empty){display:block;padding:6px var(--gut);color:var(--warn);border-bottom:1px solid var(--line)}
 #tts-priority{border-bottom:1px solid var(--line)}
 #tts-priority summary{cursor:pointer;padding:8px var(--gut);line-height:16px;outline-offset:-3px}
@@ -560,6 +573,17 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
     <button id="tts-follow" aria-pressed="true" title="Hold the scroll still; speech is still collected">Pause</button>
   </div>
   <div class="feedinfo">
+    <div id="ans" hidden>
+      <div class="ans-bar">
+        <b>Answering aloud</b>
+        <div class="seg" role="group" aria-label="Answering aloud"><button data-mode="off" aria-pressed="true">Off</button><button data-mode="watch" aria-pressed="false">Watch</button></div>
+        <span id="ans-state" role="status"></span>
+        <span class="spacer"></span>
+        <span id="ans-score"></span>
+        <button id="ans-toggle" aria-expanded="false" aria-controls="ans-list" hidden>Show picks</button>
+      </div>
+      <div id="ans-list" role="region" aria-label="Whom your replies would have gone to" tabindex="0" hidden></div>
+    </div>
     <details id="tts-priority" hidden>
       <summary title="Priority decisions for the requests shown">Priority <b id="tts-rate"></b> <span id="tts-ratio"></span><progress id="tts-meter" aria-hidden="true"></progress><span id="tts-passed"></span></summary>
       <div id="tts-breakdown">
@@ -611,6 +635,7 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 </main>
 <div id="toast" role="status" hidden></div>
 <script src="/tts.js" defer></script>
+<script src="/answers.js" defer></script>
 <script src="/switchboard.js" defer></script>
 <script src="/sessions.js" defer></script>
 <script src="/mail.js" defer></script>
@@ -679,7 +704,7 @@ function render(){
   $('tab-sessions').hidden=!data?.sessions?.enabled;
   const ml=data?.mail;$('tab-mail').hidden=!ml?.enabled;const mp=ml?.idle_pending||ml?.pending||0;badge('b-mail',mp?compact(mp):'',ml?.idle_pending?'hot':'');
   const sb=data?.switchboard;$('tab-switchboard').hidden=!sb?.enabled;badge('b-switchboard',sb?.observed_ms?sb.calls||sb.routed||'':'',sb?.calls?'call':'',sb?.calls?' on call':'');
-  window.agTts?.status(data.tts);
+  window.agTts?.status(data.tts);window.agAnswers?.offer(data.answers);
   document.title=(waiting?`(${waiting}) `:'')+'ag · fleet';
   if(wanted){const hit=items.find(i=>i.choice.host===wanted.host&&i.choice.request_id===wanted.request);if(hit){selected=keyOf(hit.choice);wanted=null;opened=true}}
   if(!items.some(i=>keyOf(i.choice)===selected)){opened=false;selected=(items.find(i=>i.choice.actionable)||items[0])?.choice;selected=selected?keyOf(selected):null}
@@ -940,7 +965,7 @@ addEventListener('message',e=>{
 const views=['choices','health','mail','sessions','loops','tts','switchboard','images','audio','canvases'];
 function show(name){
   tab=name;document.body.classList.remove('immersive');for(const t of views){$('tab-'+t).setAttribute('aria-selected',String(t===name));$('tab-'+t).tabIndex=t===name?0:-1;$(t).hidden=t!==name}
-  window.agTts?.visibility(name==='tts');window.agSwitchboard?.visibility(name==='switchboard');window.agSessions?.visibility(name==='sessions');window.agMail?.visibility(name==='mail');
+  window.agTts?.visibility(name==='tts');window.agAnswers?.visibility(name==='tts');window.agSwitchboard?.visibility(name==='switchboard');window.agSessions?.visibility(name==='sessions');window.agMail?.visibility(name==='mail');
   if(frames[name]&&data)renderFrame(name);
 }
 // Deep links: #choices, #health, #sessions, #loops, #tts, #switchboard, #images, #audio, #canvases, and
