@@ -21,6 +21,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { basename, delimiter, isAbsolute, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { parseEnvStyleArgs, expandEnvReferences } from "./env-args.js";
 import { createStyleAutoResolver, formatStyleHistory, isAutoStyle, resolveStyleAutoSettings } from "./tts-style-auto.js";
 import { createSpeechRewriter, previewText, resolveRewriteSettings } from "./tts-rewrite.js";
@@ -253,6 +254,8 @@ function memoryStateStore(map, sessionId) {
  * - `sessionEnv(ctx)` optionally returns a session's host-owned variables, such as
  *   pi-daemon `sessionEnvFiles`; they overlay `env` for that session only.
  * - `readPersistedSettings(env)` rereads settings special forms with that session environment.
+ * - `settingsStamp()` says which version of the settings file is there now. When it changes, each
+ *   session reads its defaults again at its next event, so a changed default needs no restart.
  */
 const ROUTING_MODES = ["focus", "solo"];
 
@@ -281,6 +284,7 @@ export function createDurableAgentAudio({
   runTextTurn = runPiTextTurn,
   sessionEnv,
   readPersistedSettings,
+  settingsStamp = () => "",
 } = {}) {
   const startupPersisted = persistedSlices(persistedSettings);
   const graceMs = Number.isFinite(Number(replayGraceMs ?? env.PI_DURABLE_AUDIO_REPLAY_GRACE_MS))
@@ -299,12 +303,16 @@ export function createDurableAgentAudio({
   const pending = new Set();
   let disposed = false;
 
+  const stamp = () => { try { return String(settingsStamp() ?? ""); } catch { return ""; } };
+  const startupStamp = stamp();
+
   const sessionEnvironment = async (ctx) => {
-    if (typeof sessionEnv !== "function") return { env, persisted: startupPersisted, key: "" };
+    const settings = stamp();
+    if (typeof sessionEnv !== "function") return { env, persisted: settings === startupStamp ? startupPersisted : persistedFor(env), key: settings };
     let overlay = {};
     try { overlay = sessionEnvValues(await sessionEnv(ctx)); }
     catch (error) { log(`agent-utils durable audio: session environment unavailable: ${error?.message || error}`); }
-    return { overlay, key: sessionEnvKey(overlay) };
+    return { overlay, key: `${settings} ${sessionEnvKey(overlay)}` };
   };
 
   const persistedFor = (sessionEnvValue) => {
@@ -374,7 +382,7 @@ export function createDurableAgentAudio({
     let entry = sessions.get(sessionId);
     if (entry) {
       sessions.delete(sessionId);
-      // A rewritten session environment changes that session's startup defaults and voice.
+      // A rewritten session environment, or changed settings, change that session's defaults and voice.
       if (entry.envKey !== environment.key) {
         disposeEntry(entry);
         return loadSession(ctx, environment);
@@ -451,6 +459,11 @@ export function createDurableAgentAudio({
         durable,
         tts,
         narrate,
+        // What the session saved, and what that and the defaults gave: saveSettings keeps the rest out.
+        own: {
+          tts: { saved: Object.fromEntries(Object.entries(plainObject(saved.tts)).filter(([key]) => key in tts)), loaded: { ...tts } },
+          narrate: { saved: plainObject(saved.narrate), loaded: { ...narrate } },
+        },
         sinks: base.sinks,
         ttsPrefix: base.ttsPrefix,
         routing,
@@ -541,12 +554,51 @@ export function createDurableAgentAudio({
     identity: { session: session.sessionId },
   });
 
-  const saveSettings = async (session, ctx) => {
-    await storeFor(session, ctx).set(DURABLE_AUDIO_SETTINGS_KEY, {
-      version: 1,
-      tts: { ...session.tts, speech: durableSpeechValues(session.tts.speech) },
-      narrate: Object.fromEntries(Object.entries(session.narrate).filter(([, value]) => value !== undefined)),
-    });
+  /**
+   * One group's settings to save: what was saved before, what a command changed, and what it named
+   * (`/tts off` is the session's own even where that is the default today). The rest follows
+   * settings.json: choosing a voice does not keep that day's narration model too.
+   */
+  const ownSettings = ({ saved, loaded }, current, named) => Object.fromEntries(Object.entries(current)
+    .filter(([key, value]) => value !== undefined && (key in saved || named.includes(key) || !isDeepStrictEqual(value, loaded[key]))));
+
+  const saveSettings = async (session, ctx, named = {}) => {
+    const narrate = ownSettings(session.own.narrate, session.narrate, named.narrate ?? []);
+    const tts = { ...ownSettings(session.own.tts, session.tts, named.tts ?? []), speech: durableSpeechValues(session.tts.speech), routing: session.tts.routing };
+    await storeFor(session, ctx).set(DURABLE_AUDIO_SETTINGS_KEY, { version: 1, tts, narrate });
+    session.own = { tts: { saved: tts, loaded: { ...session.tts } }, narrate: { saved: narrate, loaded: { ...session.narrate } } };
+  };
+
+  /** The names `/tts default` and `/narrate default` take, and the settings each lets go of. */
+  const LET_GO = {
+    tts: { on: ["enabled"], voice: ["voice", "embedding", "speaker", "speakerprofileid", "speaker_profile_id"], style: ["style", "styledegree", "style_degree"], choices: ["choices"], choices_sink: ["choicesSink"], prefix: ["prefix", "prefixWithSessionName"], suffix: ["suffix"], priority: ["priority"], rewrite: ["rewrite"] },
+    narrate: { on: ["enabled"], phases: ["phases"], model: ["model"], speed: ["speed"], style: ["style", "styleDegree"], reasoning: ["reasoningSummaries"], sink: ["sink"], prefix: ["prefix"], suffix: ["suffix"] },
+  };
+
+  /**
+   * `/tts default [NAME…]`, `/narrate default [NAME…]`: the session lets go of its own settings and
+   * follows settings.json again. Focus and solo are not settings: they stay. A name under /tts that
+   * is not listed is one of the voice's own (sink, speed, style, volume, pan …).
+   */
+  const letGo = async (session, group, names, ctx) => {
+    const known = LET_GO[group];
+    const saved = { tts: { ...session.own.tts.saved }, narrate: { ...session.own.narrate.saved } };
+    const speech = { ...plainObject(saved.tts.speech) };
+    if (!names.length) {
+      if (group === "narrate") saved.narrate = {};
+      else saved.tts = { routing: saved.tts.routing };
+    }
+    for (const name of names) {
+      const keys = known[name] ?? (group === "tts" && Object.hasOwn(speech, name) ? [name] : undefined);
+      if (!keys && !(group === "tts" && /^[a-z_]+$/.test(name))) throw new Error(`default: unknown setting '${name}': ${Object.keys(known).join(", ")}`);
+      for (const key of keys ?? []) { delete saved[group][key]; if (group === "tts") delete speech[key]; }
+    }
+    saved.tts.speech = names.length || group === "narrate" ? speech : {};
+    await storeFor(session, ctx).set(DURABLE_AUDIO_SETTINGS_KEY, { version: 1, ...saved });
+    // Load it again from what is left: its defaults, its pool voice.
+    const entry = sessions.get(session.sessionId);
+    if (entry) { sessions.delete(session.sessionId); disposeEntry(entry); }
+    return loadSession(ctx);
   };
 
   /** Claim a once-only speech key. Persisted before speaking: at most once across restarts. */
@@ -895,6 +947,7 @@ export function createDurableAgentAudio({
         return reply(ctx, speechRoutingStatus(state));
       }
       if (simple === "status") return reply(ctx, ttsStatus(session, { check: true, conversationId: ctx.conversationId }));
+      if (/^default(?:\s|$)/.test(simple)) return reply(ctx, ttsStatus(await letGo(session, "tts", simple.split(/\s+/).slice(1), ctx), { conversationId: ctx.conversationId }));
       if (simple === "styles") return reply(ctx, formatStyleHistory(session.styleAuto?.history() ?? []));
       if (/^preview(?:\s|$)/i.test(raw)) {
         // What the session's rewrite profile makes of a line, without speaking it.
@@ -936,12 +989,14 @@ export function createDurableAgentAudio({
       if (simple === "off") {
         session.tts.enabled = false;
         session.priority.cancel("tts");
-        await saveSettings(session, ctx);
+        await saveSettings(session, ctx, { tts: ["enabled"] });
         await session.speech.interrupt({ kind: "tts" });
         return reply(ctx, `tts:off · ${scopeNote(session)}`);
       }
       // /tts p0 … p3: /tts sink=vsink_agent_tts_p0 … p3.
       const shorthand = speechSinkShorthand(simple);
+      // What the command says of /tts itself, so that it is kept though it is the default.
+      const named = !raw || simple === "on" ? ["enabled"] : [];
       if (simple === "harry" || simple === "--harry") useHarryVoice(session);
       else if (shorthand !== undefined) applySpeechValues(session, { sink: shorthand }, "/tts");
       else if (raw && simple !== "on") {
@@ -955,8 +1010,10 @@ export function createDurableAgentAudio({
           if (String(choices_sink).trim() === "") delete session.tts.choicesSink;
           else { speechSink(choices_sink, "choices_sink"); session.tts.choicesSink = String(choices_sink).trim(); }
         }
-        const named = prefix_with_session_name ?? prefixwithsessionname;
-        const useName = named === undefined ? undefined : boolValue(named, "/tts prefix_with_session_name");
+        const nameAsked = prefix_with_session_name ?? prefixwithsessionname;
+        const useName = nameAsked === undefined ? undefined : boolValue(nameAsked, "/tts prefix_with_session_name");
+        for (const [key, value] of Object.entries({ prefix, suffix, choices })) if (value !== undefined) named.push(key);
+        if (useName !== undefined || prefix !== undefined) named.push("prefixWithSessionName");
         if (prefix !== undefined) {
           session.tts.prefix = expandEnvReferences(prefix, session.env, "/tts prefix");
           // A literal introduction replaces the shared one, never doubles it.
@@ -970,7 +1027,7 @@ export function createDurableAgentAudio({
       session.tts.enabled = true;
       session.reported.clear();
       session.lastError = null;
-      await saveSettings(session, ctx);
+      await saveSettings(session, ctx, { tts: named });
       // A live /call's sink wins until hang-up: say so, and how to move the call's speech.
       const call = callOutput(session.sessionId, "call");
       const output = (shorthand !== undefined || /(?:^|\s)(?:sink|device)=/.test(raw)) && call?.sink !== undefined
@@ -986,19 +1043,22 @@ export function createDurableAgentAudio({
     const session = await loadSession(ctx);
     const raw = String(args ?? "").trim();
     const simple = raw.toLowerCase();
+    // What the command says, so that it is kept though it is the default.
+    let named = ["enabled"];
     try {
       if (simple === "status") return reply(ctx, narrateStatus(session, { check: true }));
+      if (/^default(?:\s|$)/.test(simple)) return reply(ctx, narrateStatus(await letGo(session, "narrate", simple.split(/\s+/).slice(1), ctx)));
       if (simple === "off") {
         session.narrate.enabled = false;
         session.batches.clear();
         supersedeNarration(session);
         session.priority.cancel("narrate");
-        await saveSettings(session, ctx);
+        await saveSettings(session, ctx, { narrate: ["enabled"] });
         await session.speech.interrupt({ kind: "narrate" });
         return reply(ctx, narrateStatus(session));
       }
       if (simple === "harry" || simple === "--harry") { useHarryVoice(session); session.narrate.enabled = true; }
-      else if (NARRATE_PHASES.includes(simple)) { session.narrate.phases = simple; session.narrate.enabled = true; }
+      else if (NARRATE_PHASES.includes(simple)) { session.narrate.phases = simple; session.narrate.enabled = true; named.push("phases"); }
       else if (!raw || simple === "on") session.narrate.enabled = true;
       else {
         const parsed = parseEnvStyleArgs(raw);
@@ -1008,7 +1068,7 @@ export function createDurableAgentAudio({
           if (key === "text" || key === "text_enabled") throw new Error(`/narrate: ${key}= is not available in Durable sessions`);
           if (!NARRATE_SPEECH_KEYS.has(key) && !NARRATE_OWN_KEYS.has(key)) throw new Error(`/narrate: unknown setting '${key}'`);
         }
-        const next = { ...session.narrate };
+        const next = {};
         const phases = values.phases ?? values.phase ?? values.mode;
         if (phases !== undefined) next.phases = normalizePhases(phases);
         if (values.speed !== undefined) {
@@ -1033,21 +1093,24 @@ export function createDurableAgentAudio({
         const sinkValue = values.sink ?? values.device;
         if (sinkValue !== undefined) {
           // Empty: settings' again; "tts": where /tts plays.
-          if (String(sinkValue).trim() === "") delete next.sink;
+          if (String(sinkValue).trim() === "") next.sink = undefined;
           else { speechSink(sinkValue, "sink"); next.sink = String(sinkValue).trim(); }
         }
         if (values.prefix !== undefined) next.prefix = expandEnvReferences(values.prefix, session.env, "/narrate prefix");
         if (values.suffix !== undefined) next.suffix = expandEnvReferences(values.suffix, session.env, "/narrate suffix");
+        named = Object.keys(next);
+        if (values.enabled !== undefined || values.on !== undefined) named.push("enabled");
         next.enabled = values.enabled !== undefined ? boolValue(values.enabled, "/narrate enabled")
           : values.on !== undefined ? boolValue(values.on, "/narrate on") : true;
         const speechValues = Object.fromEntries(Object.entries(values).filter(([key]) => NARRATE_SPEECH_KEYS.has(key)).map(([key, value]) => [key === "tts_model" ? "model" : key, value]));
         applySpeechValues(session, speechValues, "/narrate");
-        session.narrate = next;
+        session.narrate = { ...session.narrate, ...next };
+        if (session.narrate.sink === undefined) delete session.narrate.sink;
       }
       if (!session.narrate.enabled) { session.priority.cancel("narrate"); session.batches.clear(); await session.speech.interrupt({ kind: "narrate" }); }
       session.reported.clear();
       session.lastError = null;
-      await saveSettings(session, ctx);
+      await saveSettings(session, ctx, { narrate: named });
       return reply(ctx, narrateStatus(session, { check: session.narrate.enabled }));
     } catch (error) {
       return reply(ctx, `/narrate: ${String(error?.message || error).replace(/^\/narrate:\s*/, "")}`);
@@ -1056,11 +1119,11 @@ export function createDurableAgentAudio({
 
   const commands = {
     tts: {
-      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|styles|priority [p0…p3|default]|rewrite [NAME]|preview TEXT|harry|key=value …]; rewrite=NAME picks the session's rewrite profile (a pipe, model or priority map from settings: tts-friendly, summary, …; default: settings'); /tts preview TEXT shows what a line becomes; style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
+      description: "Speak this session's final assistant messages on the daemon host. /tts [on|off|status|default [NAME…]|styles|priority [p0…p3|default]|rewrite [NAME]|preview TEXT|harry|key=value …]; rewrite=NAME picks the session's rewrite profile (a pipe, model or priority map from settings: tts-friendly, summary, …; default: settings'); /tts preview TEXT shows what a line becomes; /tts default lets go of the session's own settings (or only the named: on, voice, speed, style, sink, choices, prefix, suffix, priority, rewrite); style=auto lets a classifier pick each line's style (/tts styles: what the latest lines got); sink= plays it there (/tts p0 … p3: sink=vsink_agent_tts_p0 … p3); choices=on|off speaks ask_user questions, choices_sink= on a sink of their own (\"tts\": as /tts; empty: settings'); prefix=/suffix= wrap speech; /tts focus|solo [on|off|toggle|status] routes this session's speech to the focus sink, or a sink of its own; /tts overlay sink= pan= tts= | off is a client's output while its voice input runs.",
       run: runTts,
     },
     narrate: {
-      description: "Speak short lines about this session's tool work on the daemon host. /narrate [on|off|status|before|after|both|key=value …] (phases=, speed=, style= (auto: a classifier picks each line's), styledegree=, reasoning_summaries=, prefix=, suffix=, sink= its own Pulse sink: \"tts\" plays where /tts plays, empty returns to settings').",
+      description: "Speak short lines about this session's tool work on the daemon host. /narrate [on|off|status|default [NAME…]|before|after|both|key=value …] (phases=, speed=, style= (auto: a classifier picks each line's), styledegree=, reasoning_summaries=, prefix=, suffix=, sink= its own Pulse sink: \"tts\" plays where /tts plays, empty returns to settings'; /narrate default lets go of the session's own settings, or only the named).",
       run: runNarrate,
     },
   };
