@@ -1761,7 +1761,7 @@ fn print_defaults(board: &ag::switchboard::Switchboard, color: bool) -> Result<u
         board
             .defaults
             .iter()
-            .map(|r| len(r))
+            .map(len)
             .max()
             .unwrap_or(0)
             .min(40)
