@@ -44,6 +44,9 @@ struct Ears {
     opened: usize,
     asked: Vec<String>,
     answer: String,
+    /// What Dispatch's receipts were told, and whether it has the words already.
+    receipts: Vec<Value>,
+    taken: bool,
 }
 type Shared = Arc<Mutex<Ears>>;
 
@@ -77,6 +80,13 @@ async fn reply(stream: &mut tokio::net::TcpStream, ears: &Shared) {
         if path.starts_with("/v1/chat/completions") {
             ears.asked.push(body);
             json!({"choices": [{"message": {"content": ears.answer}}]})
+        } else if path == "/__playground/dispatch" {
+            assert!(head.contains("X-Dispatch: 1"), "{head}");
+            ears.receipts.push(serde_json::from_str(&body).unwrap());
+            match ears.taken {
+                true => json!({"ok": true, "conflict": "sent"}),
+                false => json!({"ok": true}),
+            }
         } else {
             assert!(head.contains(&format!("Bearer {HEARD_TOKEN}")), "{head}");
             if path.starts_with("/v1/marks") {
@@ -217,6 +227,7 @@ impl Fixture {
         let mut settings = json!({"lifetail": format!("http://{heard}"), "lifetail_token_file": root.join("heard-token")});
         if judge {
             settings["judge"] = json!({"url": format!("http://{heard}/v1"), "model": "made-up"});
+            settings["send"] = json!({"dispatch": format!("http://{heard}"), "after": 2});
         }
         std::fs::write(&answers, settings.to_string()).unwrap();
         Self {
@@ -465,7 +476,8 @@ fn it_is_off_until_switched_on_and_then_only_writes_down() {
     );
     assert_eq!(
         post(dash.1, "/api/answers/set", json!({"mode": "send"})).0,
-        422
+        400,
+        "not before two are judged"
     );
     drop(dash);
     let dash = fixture.dash(true);
@@ -555,6 +567,101 @@ fn a_name_wins_and_what_is_not_for_an_agent_goes_nowhere() {
     fixture.says("Harbour, rebase it");
     wait("a call", dash.1, |v| v["aside"]["call"] == 1);
     assert!(fixture.fake.lock().unwrap().submits.is_empty());
+}
+
+#[test]
+fn once_judged_and_switched_on_it_sends_and_a_no_stops_it() {
+    let fixture = Fixture::new(true);
+    let dash = watching(&fixture);
+    let submits = || fixture.fake.lock().unwrap().submits.clone();
+    let steps = || {
+        let ears = fixture.ears.lock().unwrap();
+        let op = |r: &Value| r["op"].as_str().unwrap().to_owned();
+        ears.receipts.iter().map(op).collect::<Vec<_>>()
+    };
+    let sent = |how: &'static str| move |v: &Value| v["picks"][0]["sent"] == how;
+    for (n, words) in ["Harbour, one.", "Suplex site, two."].iter().enumerate() {
+        fixture.says(words);
+        let seen = wait("to judge", dash.1, picks(n + 1));
+        let id = seen["picks"][0]["id"].clone();
+        let body = json!({"pick": id, "verdict": "right"});
+        assert_eq!(post(dash.1, "/api/answers/set", body).0, 200);
+    }
+    assert!(submits().is_empty(), "watching sends nothing");
+    assert_eq!(
+        post(dash.1, "/api/answers/set", json!({"mode": "send"})).0,
+        200
+    );
+    let ready = |v: &Value| v["lifetail"] == "listening" && v["pulse"] == "listening";
+    wait("listening again", dash.1, ready);
+    std::thread::sleep(Duration::from_millis(300));
+
+    // An answer to the last speaker goes to it, claimed first and kept after.
+    fixture.ears.lock().unwrap().answer = "A".into();
+    fixture.speaks(
+        "chord-h",
+        "Harbour · nightly",
+        "Two ways to fix the login. Which one?",
+    );
+    std::thread::sleep(Duration::from_millis(1_500));
+    fixture.stops();
+    std::thread::sleep(Duration::from_millis(1_300));
+    let seq = fixture.says("Yes, go with the second one.");
+    wait("waiting", dash.1, sent("waiting"));
+    assert!(submits().is_empty(), "two seconds to say no");
+    wait("sent", dash.1, sent("sent"));
+    let (to, text) = submits().pop().unwrap();
+    assert_eq!(to, "chord-h");
+    assert!(text.starts_with("Yes, go with the second one.\n\n[Said aloud"));
+    assert_eq!(steps(), ["claim", "commit"]);
+    let first = fixture.ears.lock().unwrap().receipts[0].clone();
+    assert_eq!(first["ids"], json!([format!("c-{seq}-{seq}-ag")]));
+    assert_eq!(first["owner"].as_str().unwrap().len(), 32);
+
+    // "No, …" sends it to the other agent, and tells the first one.
+    fixture.says("No, suplex site.");
+    wait("moved", dash.1, |v| {
+        v["total"] == 4 && v["picks"][0]["sent"] == "sent"
+    });
+    let all = submits();
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[1].0, "chord-s");
+    assert!(all[1].1.starts_with("Yes, go with the second one."));
+    assert_eq!(all[2].0, "chord-h");
+    assert!(all[2].1.contains("meant for suplex-site"));
+
+    // A bare no in time: nothing goes. So does Stop on the page.
+    fixture.says("Harbour, delete the old branch.");
+    wait("waiting", dash.1, |v| {
+        v["total"] == 5 && v["picks"][0]["sent"] == "waiting"
+    });
+    fixture.says("No.");
+    let seen = wait("stopped", dash.1, sent("stopped"));
+    assert_eq!(
+        (&seen["total"], &seen["aside"]["undone"]),
+        (&json!(5), &json!(1))
+    );
+    fixture.says("Harbour, delete the new one.");
+    let seen = wait("waiting", dash.1, |v| {
+        v["total"] == 6 && v["picks"][0]["sent"] == "waiting"
+    });
+    let stop = json!({"pick": seen["picks"][0]["id"], "stop": true});
+    assert_eq!(post(dash.1, "/api/answers/set", stop).0, 200);
+    wait("stopped", dash.1, sent("stopped"));
+
+    // Dispatch has it already: it stays there.
+    fixture.ears.lock().unwrap().taken = true;
+    fixture.says("Harbour, ship it.");
+    wait("taken", dash.1, |v| {
+        v["total"] == 7 && v["picks"][0]["sent"] == "taken"
+    });
+    assert_eq!(submits().len(), 3);
+    let saved = fixture.temp.path().join("state/ag/answers.json");
+    assert!(
+        !std::fs::read_to_string(saved)
+            .unwrap()
+            .contains("second one")
+    );
 }
 
 #[test]
