@@ -29,14 +29,29 @@ export function newerVersion(a, b) {
   return false;
 }
 
+/** The version in `file` when it is `name`'s package.json; else undefined. */
+function versionIn(file, name) {
+  try {
+    const found = JSON.parse(readFileSync(file, "utf8"));
+    return found.name === name && typeof found.version === "string" ? found.version : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The version of Pi's package the running program uses, found from its entry file: the package
- * itself, or the one in a `node_modules` above it. Undefined where it cannot be told, such as a
- * compiled build.
+ * itself, or the one in a `node_modules` above it. A compiled Pi has its package.json beside the
+ * program. Undefined where it cannot be told.
  */
-export function runningPi(host, entry = process.argv[1]) {
+export function runningPi(host, entry = process.argv[1], program = process.execPath) {
   const name = PACKAGES[host];
-  if (name === undefined || typeof entry !== "string" || entry === "") return undefined;
+  if (name === undefined) return undefined;
+  return fromEntry(name, entry) ?? (typeof program === "string" && program !== "" ? versionIn(path.join(path.dirname(program), "package.json"), name) : undefined);
+}
+
+function fromEntry(name, entry) {
+  if (typeof entry !== "string" || entry === "") return undefined;
   let directory;
   try {
     directory = path.dirname(realpathSync(entry));
@@ -45,12 +60,8 @@ export function runningPi(host, entry = process.argv[1]) {
   }
   for (;;) {
     for (const file of [path.join(directory, "node_modules", name, "package.json"), path.join(directory, "package.json")]) {
-      try {
-        const found = JSON.parse(readFileSync(file, "utf8"));
-        if (found.name === name && typeof found.version === "string") return found.version;
-      } catch {
-        // Not here: look further up.
-      }
+      const version = versionIn(file, name);
+      if (version !== undefined) return version;
     }
     const parent = path.dirname(directory);
     if (parent === directory) return undefined;

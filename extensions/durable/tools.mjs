@@ -12,12 +12,15 @@
 //
 // Every tool's schema is in each request's context. AGENT_UTILS_DURABLE_TOOLS edits the
 // default families: `+name` (or a bare name) adds one and `-name` removes one, comma- or
-// space-separated, e.g. `+macos-native,-android`.
+// space-separated, e.g. `+macos-native,-android`. xvfb and android are seldom used, so from the
+// next Pi update they are found with tool_search instead of declared (../lib/on-demand-tools.js);
+// naming one (`+android`) declares it.
 //
 // Configuration comes from the worker's environment and the files each tool
 // already reads (e.g. Pi's auth.json for search_web's Copilot token).
 
 import { adaptTuiToolExtension } from "../lib/durable-tui-tools.js";
+import { defersModuleTools } from "../lib/on-demand-tools.js";
 
 /** Every family this module can adapt, by name; loaded only when selected. */
 export const TOOL_FAMILIES = {
@@ -32,27 +35,37 @@ export function defaultToolFamilies(platform = process.platform) {
   return ["web-search", "xvfb", "android", ...(platform === "darwin" ? ["macos-native"] : [])];
 }
 
-/** The selected families, in TOOL_FAMILIES order, and the unknown names `spec` gave. */
+/** Found with tool_search rather than declared, where the host can. */
+export const ON_DEMAND_FAMILIES = new Set(["xvfb", "android"]);
+
+/** The selected families, in TOOL_FAMILIES order, those `spec` names itself, and the unknown names it gave. */
 export function selectToolFamilies(spec = "", platform = process.platform) {
   const selected = new Set(defaultToolFamilies(platform));
+  const named = new Set();
   const unknown = [];
   for (const token of String(spec).split(/[\s,]+/).filter(Boolean)) {
     const remove = token.startsWith("-");
     const name = token.replace(/^[+-]/, "");
     if (!Object.hasOwn(TOOL_FAMILIES, name)) unknown.push(name);
     else if (remove) selected.delete(name);
-    else selected.add(name);
+    else {
+      selected.add(name);
+      named.add(name);
+    }
   }
-  return { families: Object.keys(TOOL_FAMILIES).filter((name) => selected.has(name)), unknown };
+  return { families: Object.keys(TOOL_FAMILIES).filter((name) => selected.has(name)), named, unknown };
 }
 
-const { families, unknown } = selectToolFamilies(process.env.AGENT_UTILS_DURABLE_TOOLS);
+const { families, named, unknown } = selectToolFamilies(process.env.AGENT_UTILS_DURABLE_TOOLS);
+const deferring = defersModuleTools();
 const tools = [];
 const failures = unknown.map((name) => `${name}: unknown tool family`);
 for (const name of families) {
   try {
     const { default: factory } = await TOOL_FAMILIES[name]();
-    tools.push(...(await adaptTuiToolExtension(factory)));
+    const adapted = await adaptTuiToolExtension(factory);
+    const onDemand = deferring && ON_DEMAND_FAMILIES.has(name) && !named.has(name);
+    tools.push(...(onDemand ? adapted.map((tool) => ({ ...tool, deferred: true })) : adapted));
   } catch (error) {
     // One extension failing to load leaves the others' tools.
     failures.push(`${name}: ${error?.message ?? error}`);

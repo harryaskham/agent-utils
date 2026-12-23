@@ -16,6 +16,8 @@
 import { ToolSchema as Type } from "./lib/tool-schema.js";
 
 import { detectHeadlessDisplay, headlessDisplaySummary } from "./lib/headless-display.js";
+import { nextTools } from "./lib/next-tools.js";
+import { onDemandTools } from "./lib/on-demand-tools.js";
 import {
   planXvfb,
   spawnXvfb,
@@ -41,6 +43,7 @@ export default function xvfbExtension(pi) {
   // At most one session-owned Xvfb at a time; keeping it simple avoids leaking
   // virtual displays across an agent's lifetime.
   const state = { handle: null };
+  const registerTool = onDemandTools(pi);
 
   pi.on("session_shutdown", async () => {
     if (state.handle) {
@@ -49,13 +52,14 @@ export default function xvfbExtension(pi) {
     }
   });
 
-  pi.registerTool({
+  registerTool({
     name: "xvfb_ensure",
     label: "Xvfb Ensure",
     description:
       "Opt-in: spawn an Xvfb virtual display on a headless Linux node and export DISPLAY so display-dependent tools can run. Refuses if a display already exists (unless force) or if Xvfb is missing. Torn down on session shutdown.",
     promptSnippet:
-      "Use on a headless Linux node to start a virtual X display before display-dependent actions (Tendril capture, Android screenshots, app-automation). Opt-in and guarded; never spawns unprompted.",
+      // (app-automation is gone; its name goes with the next tool changes, as any change here is one.)
+      `Use on a headless Linux node to start a virtual X display before display-dependent actions (Tendril capture, Android screenshots${nextTools("durable") || nextTools("tui") ? "" : ", app-automation"}). Opt-in and guarded; never spawns unprompted.`,
     parameters: Type.object({
       force: Type.optional(
         Type.boolean({ description: "Spawn even if a display is already present (native/WSLg). Defaults to false; by default an existing display is never overridden." }),
@@ -115,7 +119,7 @@ export default function xvfbExtension(pi) {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "xvfb_stop",
     label: "Xvfb Stop",
     description: "Stop the session-owned Xvfb virtual display (if any) and unset the exported DISPLAY.",
@@ -136,7 +140,7 @@ export default function xvfbExtension(pi) {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "xvfb_status",
     label: "Xvfb Status",
     description: "Report current display availability and any session-owned Xvfb virtual display.",

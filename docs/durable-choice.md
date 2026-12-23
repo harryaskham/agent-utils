@@ -7,7 +7,11 @@
 
 List it in a pi-daemon profile's `extensions:`. The agent gets:
 
-- `interactive_choice`: ask, and wait for the answer (as `ask_user`).
+- `interactive_choice`: ask, and wait for the answer (as `ask_user`). From the next Pi update
+  (pi-daemon running a Pi newer than 1.10.0), it and pi-daemon's own `ask_user` are one tool,
+  `ask_user`: choices as plain labels or with more to say about each, or none for an answer in
+  words, up to 16. Durable uses the last listed module's tool of a name, so list this module after
+  pi-daemon's.
 - `async_choice`: ask one or more questions and keep working; each answer arrives later as a
   steering message (`[async_choice answer] …`).
 - `async_choice_status` and `async_choice_cancel`.
@@ -28,8 +32,8 @@ twice (pi-daemon bd-f254b2).
 ### Something to show with a question
 
 A question can carry pictures, links and diffs, each of its choices can carry its own, and it can
-say which choice the agent recommends. All of it is optional, for `async_choice` and
-`interactive_choice` alike:
+say which choice the agent recommends. All of it is optional, for `async_choice` and the tool
+that waits alike:
 
 ```json
 { "question": "Which player bar should ship?", "recommended": "compact",
