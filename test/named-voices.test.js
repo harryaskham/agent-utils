@@ -7,6 +7,7 @@ import { applyReadConfigValues, defaultReadConfig } from "../extensions/read-alo
 import { namedVoice } from "../extensions/lib/named-voices.js";
 import { applyAgentTtsConfig } from "../extensions/lib/tts-narration.js";
 import { speechCredentialStatus, ttsSynthesisOptions } from "../extensions/lib/tts-provider-config.js";
+import { synthesizeSpeechDirect } from "../extensions/lib/tts.js";
 import { synthesizeOpenAiSpeech } from "../extensions/lib/tts-openai.js";
 
 const LIST = [
@@ -29,6 +30,8 @@ test("a name holds the provider's own voice, and what is typed beside it wins", 
   const studio = apply(harper, { voice: "studio", speed: "1.2" });
   assert.deepEqual([studio.voice, studio.style, studio.styleDegree, studio.speed], ["en-GB-Emily:MAI-Voice-2.1", "narrator", 0.92, 1.2]);
   assert.equal(apply(studio, { voice: "harper" }).style, null, "no style left behind");
+  const spelled = apply(start(), { voice: "studio", style_degree: "1.2", speaker: "mine" });
+  assert.deepEqual([spelled.styleDegree, spelled.embedding], [1.2, "mine"], "however it is spelled");
 });
 
 test("a voice takes its own speed, language and pitch with it when it goes", () => {
@@ -36,7 +39,7 @@ test("a voice takes its own speed, language and pitch with it when it goes", () 
   const first = { ...start(), lang: "en-US", style: "hopeful", styleDegree: 1.5 };
   const studio = apply(first, { voice: "studio" });
   assert.deepEqual(delivery(studio), [1.01, "en-GB", -1, "narrator", 0.92]);
-  assert.deepEqual(delivery(apply(studio, { voice: "harper" })), [1.4, "en-US", undefined, null, 1.5]);
+  assert.deepEqual(delivery(apply(studio, { voice: "harper" })), [1.4, "en-US", undefined, null, null]);
   assert.deepEqual(delivery(apply(studio, { voice: "en-US-Iris:MAI-Voice-2" })), delivery(first), "a voice not listed");
   const keyed = apply(studio, { voice: "keyed" });
   assert.deepEqual([keyed.speed, keyed.lang, keyed.pitch], [1.4, undefined, undefined], "on a second service");
@@ -61,6 +64,21 @@ test("a private server is never sent the usual key, and nothing of it stays behi
   assert.ok(sent[2].url.startsWith("http://usual.invalid/"));
   assert.equal("speed" in JSON.parse(sent[0].body), false, "Pocket refuses the field");
   assert.throws(() => applyReadConfigValues(start(), { voice: "keyed" }, {}, { voices }), /OTHER_KEY/);
+});
+
+test("in any order, a private server gets the line, its voice and the speed, and nothing of another voice", async () => {
+  const session = { ...start(), lang: "en-US", pitch: 5, volume: 80, style: "hopeful", styleDegree: 1.5, role: "Girl", embedding: "session-embedding" };
+  const names = LIST.map((voice) => voice.name);
+  for (const first of names) for (const second of names) for (const third of ["reverb", "keyed"]) {
+    const config = [first, second, third].reduce((c, voice) => apply(c, { voice }), session);
+    let body;
+    const fetchImpl = async (_, init) => { body = JSON.parse(init.body); return new Response(new Uint8Array([1, 0])); };
+    await synthesizeSpeechDirect("Hello.", { ...ttsSynthesisOptions(config), env, fetchImpl });
+    const { model, ...rest } = body, speed = third === "reverb" ? {} : { speed: 1.4 };
+    assert.deepEqual(rest, { input: "Hello.", voice: "asmr", response_format: "pcm", ...speed }, `${first}, ${second}, ${third}`);
+    const { beforeVoice, ...left } = apply(config, { voice: "en-US-Iris" });
+    assert.deepEqual([beforeVoice, left.speed, left.style, left.embedding], [undefined, 1.4, "hopeful", "session-embedding"]);
+  }
 });
 
 test("any other word goes to the provider as before, without asking tts", () => {
