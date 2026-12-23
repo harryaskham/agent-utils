@@ -72,6 +72,9 @@ pub struct Fake {
     /// `session.mark` and `rename`): the method and its params, without the
     /// request id.
     pub calls: Vec<(String, Value)>,
+    /// `conversation.history` by session id: its last turn.
+    pub history: Vec<(String, Value)>,
+    pub history_reads: Vec<String>,
     /// How each submission that said so is admitted while its session is
     /// busy: `(session, whenBusy)`.
     pub busy: Vec<(String, String)>,
@@ -950,6 +953,18 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 }
                 Some(Value::Null)
             }
+            "conversation.history" => {
+                let mut s = state.lock().unwrap();
+                let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
+                s.history_reads.push(session.clone());
+                Some(
+                    s.history
+                        .iter()
+                        .find(|(id, _)| *id == session)
+                        .map(|(_, turn)| turn.clone())
+                        .unwrap_or_else(|| json!({"entries": [], "running": false})),
+                )
+            }
             // The turn ends; an idle session answers the same.
             "conversation.abort" => {
                 let mut s = state.lock().unwrap();
@@ -1049,6 +1064,9 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 match row {
                     None => None,
                     Some(row) => {
+                        if let Some(read) = params["isRead"].as_bool() {
+                            row["isRead"] = json!(read);
+                        }
                         if let Some(archived) = params["isArchived"].as_bool() {
                             row["isArchived"] = json!(archived);
                         }
@@ -1112,9 +1130,17 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
             // A slash command of a module runs without a model turn; anything
             // else is taken as a prompt.
             "conversation.submit" => {
-                let mut fake = state.lock().unwrap();
                 let session = params["sessionId"].as_str().unwrap_or_default().to_owned();
                 let content = params["content"].as_str().unwrap_or_default().to_owned();
+                let works = |row: &Value| row["id"] == session.as_str() && row["liveWork"] == true;
+                if params["whenBusy"] == "reject"
+                    && state.lock().unwrap().chord_sessions.iter().any(works)
+                {
+                    let refused = json!({"id": id, "error": {"code": "busy", "message": "the conversation is busy"}});
+                    let _ = ws.send(Message::Text(refused.to_string().into())).await;
+                    continue;
+                }
+                let mut fake = state.lock().unwrap();
                 fake.submits.push((session.clone(), content.clone()));
                 if let Some(mode) = params["whenBusy"].as_str() {
                     fake.busy.push((session.clone(), mode.to_owned()));

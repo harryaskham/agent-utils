@@ -50,6 +50,8 @@ For other clients the routes are additive: `GET /api/mail` (`?fresh=1`), `GET /a
 
 The dash's **Sessions** tab and `ag sessions` list what every pi-daemon session of the fleet runs on, and change it for one session or for many at once: the model and thinking level, the context limit (and compact now), visual thoughts and their style, and whether the session is a Cacophony agent. The same selection takes a message for its agents (steered into a working turn, or queued after it), and Stop, Kill jobs, Archive and Rename. Nothing is sent until **Apply**; what interrupts is pressed twice; what a session refused is listed by session and the change is kept.
 
+The tab opens on the agents that **stopped short**: a failed run with its reason, one stopped part-way, and one whose last reply asks you something in words only, each with its last words. **Continue** is one press, for one agent or for all that only need it; ag never sends it by itself. **Leave** takes an agent off the list until it next works. On the command line: `ag sessions stopped`, `continue` and `leave` ([how each is known](../ag/README.md#agents-that-stopped-short)).
+
 ![Sessions](assets/ag/sessions/sessions-edit-dark-1440x900.png)
 
 - **Every change is the session's own**: `conversation.configure` for the model and level, and its `/context`, `/thoughts` and `/caco-agent-register` commands, sent only where the session lists them, so nothing reaches an agent as a prompt by mistake. A message that starts with `!` or with one of pi-daemon's built-in commands is refused.

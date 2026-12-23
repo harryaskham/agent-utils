@@ -12,6 +12,7 @@ use crate::{
     chord::{Chord, Details, MAX_BATCH},
     config::Host,
     paratenic::{self, Endpoint},
+    stopped::{self, Ending, Stopped},
     switchboard::{Receipt, SendReceipt, agent_key},
 };
 use schemars::JsonSchema;
@@ -33,7 +34,14 @@ pub const MAX_TITLE: usize = 200;
 /// The longest message sent to sessions.
 pub const MAX_MESSAGE: usize = 8_000;
 /// What an action is: see [`ActInput`].
-pub const ACTIONS: [&str; 5] = ["message", "stop", "jobs", "archive", "rename"];
+pub const ACTIONS: [&str; 7] = [
+    "message", "continue", "leave", "stop", "jobs", "archive", "rename",
+];
+/// Turns read of one node on each watched read, to say how an agent stopped:
+/// a whole turn can be most of a megabyte.
+const ENDINGS_EVERY_READ: usize = 6;
+/// Turns asked for at once.
+const ENDINGS_AT_ONCE: usize = 3;
 const NODE_TIMEOUT: Duration = Duration::from_secs(60);
 /// A node that failed is not tried again before this, and then briefly.
 const RETRY_MS: u64 = 60_000;
@@ -138,6 +146,10 @@ pub struct Session {
     /// Working or active within the configured Recent window.
     #[serde(default)]
     pub recent: bool,
+    /// It stopped short: why, and its last words. None: it works, it
+    /// finished, or its last turn has not been read (`endings_pending`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Stopped>,
     /// `provider/model`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -182,6 +194,9 @@ pub struct Sessions {
     /// Every model some node lists.
     pub models: Vec<Model>,
     pub working: usize,
+    /// Agents that stopped lately whose last turn has not been read yet.
+    #[serde(default)]
+    pub endings_pending: usize,
     /// The optional Recent filter, never a limit on discovery.
     pub window_minutes: u64,
     pub observed_ms: u64,
@@ -461,6 +476,10 @@ pub enum Step {
     Jobs,
     Archive,
     Rename(String),
+    /// "continue", to an agent that is not working.
+    Continue,
+    /// Leave it as it stopped: pi-daemon's read mark, until it next works.
+    Leave,
     /// A message for the agent; `steer`: a working agent reads it at its
     /// next step, else after its turn.
     Message {
@@ -492,6 +511,8 @@ impl Step {
             Step::Jobs => "/jobs kill all".into(),
             Step::Archive => "archive".into(),
             Step::Rename(title) => format!("rename {title}"),
+            Step::Continue => "continue".into(),
+            Step::Leave => "leave".into(),
             Step::Message { .. } => "message".into(),
         }
     }
@@ -599,7 +620,9 @@ pub fn steps(input: &SetInput) -> Result<Vec<Step>> {
 pub struct ActInput {
     /// Sessions to address: `HOST/SESSION` keys (as [`Sessions`] lists them).
     pub sessions: Vec<String>,
-    /// `message` (send `text` to their agents), `stop` (end the turn in
+    /// `message` (send `text` to their agents), `continue` (tell one that
+    /// stopped to go on; refused by one that works), `leave` (it may stay
+    /// stopped: not shown first until it next works), `stop` (end the turn in
     /// progress), `jobs` (stop their background jobs), `archive`, or `rename`
     /// (one session, to `title`).
     pub action: String,
@@ -632,6 +655,8 @@ pub fn actions(input: &ActInput) -> Result<Vec<Step>> {
     only("when_busy", input.when_busy.is_some(), "message")?;
     only("title", input.title.is_some(), "rename")?;
     Ok(vec![match action {
+        "continue" => Step::Continue,
+        "leave" => Step::Leave,
         "stop" => Step::Stop,
         "jobs" => Step::Jobs,
         "archive" => Step::Archive,
@@ -887,6 +912,26 @@ async fn set_node(endpoint: &Endpoint, targets: &[Target], steps: &[Step]) -> Ve
                     )
                     .await
                     .map(|_| vec![]),
+                // Whoever got there first has it working: nothing is added.
+                Step::Continue => chord
+                    .call(
+                        "conversation.submit",
+                        json!({
+                            "sessionId": target.id,
+                            "requestId": request_id(),
+                            "content": "continue",
+                            "whenBusy": "reject",
+                        }),
+                    )
+                    .await
+                    .map(|_| vec![]),
+                Step::Leave => chord
+                    .call(
+                        "session.mark",
+                        json!({ "sessionId": target.id, "isRead": true }),
+                    )
+                    .await
+                    .map(|_| vec![]),
                 Step::Rename(title) => chord
                     .call(
                         "session.rename",
@@ -981,6 +1026,7 @@ struct NodeRead {
     error: Option<String>,
     sessions: Vec<Session>,
     models: Vec<Model>,
+    endings_pending: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -989,6 +1035,7 @@ enum Measurements<'a> {
     Full,    // one-shot CLI / MCP snapshot
     Watched, // amortize transcript reads over dashboard updates
     Skip,    // actions resolve against the plain catalogue only
+    Endings, // the plain catalogue, and how every agent stopped
 }
 
 struct Usage {
@@ -1010,6 +1057,8 @@ struct Link {
     usage: HashMap<String, Usage>,
     // Failed reads also yield their spot to the next unmeasured session.
     failed_usage: HashMap<String, u64>,
+    /// How each session's last turn ended, for the activity it was read at.
+    endings: HashMap<String, (u64, Option<Ending>)>,
     catalogue: HashMap<String, Catalogue>,
     last: NodeRead,
 }
@@ -1055,7 +1104,8 @@ async fn read_link(
     let working = |row: &Value| row.get("liveWork").and_then(Value::as_bool) == Some(true);
     const PAGE: usize = 16;
     let mut pages = HashMap::new();
-    let mut rows = if mode == Measurements::Skip {
+    let plain = matches!(mode, Measurements::Skip | Measurements::Endings);
+    let mut rows = if plain {
         chord.sessions(false).await?
     } else {
         chord.catalogue(false, PAGE * 12, Some(&mut pages)).await?
@@ -1066,7 +1116,7 @@ async fn read_link(
     // Enrich priority and rotating rows, matching by id in case a
     // row moved while we were reading. Never manufacture a cursor.
     let mut enriched = HashMap::new();
-    if mode != Measurements::Skip {
+    if !plain {
         let mut chosen = match mode {
             Measurements::Selected(keys) => rows
                 .iter()
@@ -1256,14 +1306,107 @@ async fn read_link(
         }
     }
     models.sort_by(|a, b| a.id.cmp(&b.id));
+    endings(link, &rows, &mut sessions, now_ms, mode).await;
     Ok((sessions, models))
+}
+
+/// How the agents that are not working stopped (see [`crate::stopped`]).
+/// Where pi-daemon keeps no ending of its own, the last turn is read once for
+/// each time an agent stops: failed runs of any age first, then the others
+/// that stopped lately, a few on each watched read.
+async fn endings(
+    link: &mut Link,
+    rows: &[Value],
+    sessions: &mut [Session],
+    now_ms: u64,
+    mode: Measurements<'_>,
+) {
+    let rows: HashMap<&str, &Value> = rows
+        .iter()
+        .filter_map(|row| Some((row["id"].as_str()?, row)))
+        .collect();
+    link.endings.retain(|id, _| rows.contains_key(id.as_str()));
+    let mut due: Vec<&Session> = sessions
+        .iter()
+        .filter(|s| {
+            let row = rows[s.id.as_str()];
+            !s.working
+                && row.get("ended").is_none()
+                && (row["failed"] == true
+                    || now_ms.saturating_sub(s.active_at_ms) < stopped::RECENT_MS)
+                && link
+                    .endings
+                    .get(&s.id)
+                    .is_none_or(|(active, _)| *active != s.active_at_ms)
+        })
+        .collect();
+    due.sort_by_key(|s| {
+        (
+            rows[s.id.as_str()]["failed"] != true,
+            std::cmp::Reverse(s.active_at_ms),
+        )
+    });
+    let budget = match mode {
+        Measurements::Endings => usize::MAX,
+        Measurements::Watched => ENDINGS_EVERY_READ,
+        _ => 0,
+    };
+    let all = due.len();
+    due.truncate(budget);
+    let mut read = 0;
+    for chunk in due.chunks(ENDINGS_AT_ONCE) {
+        let Some(chord) = link.chord.as_mut() else {
+            break;
+        };
+        let requests = chunk
+            .iter()
+            .map(|s| {
+                (
+                    "conversation.history",
+                    json!({"sessionId": s.id, "turns": 1}),
+                )
+            })
+            .collect();
+        let replies = chord.batch(requests).await;
+        if replies.is_err() {
+            link.chord = None;
+        }
+        // One that cannot be read is not asked again until it next works.
+        let mut replies = replies.unwrap_or_default().into_iter();
+        for s in chunk {
+            let ending = replies
+                .next()
+                .and_then(Result::ok)
+                .and_then(|history| stopped::ending(&history));
+            link.endings.insert(s.id.clone(), (s.active_at_ms, ending));
+            read += 1;
+        }
+    }
+    link.last.endings_pending = all - read;
+    for s in sessions.iter_mut().filter(|s| !s.working) {
+        let row = rows[s.id.as_str()];
+        let kept = stopped::ended(row);
+        let ending = kept.as_ref().or_else(|| {
+            link.endings
+                .get(&s.id)
+                .filter(|(active, _)| *active == s.active_at_ms)
+                .and_then(|(_, ending)| ending.as_ref())
+        });
+        s.stopped = stopped::stopped(row, ending).filter(|stop| {
+            stop.kind == "failed" || now_ms.saturating_sub(s.active_at_ms) < stopped::RECENT_MS
+        });
+    }
 }
 
 /// session.usage rebuilds context from the transcript. A long catalogue can
 /// take minutes to measure even though its models and settings read quickly.
 /// Never discard those settings when an optional measurement fails.
 async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements<'_>) {
-    if matches!(mode, Measurements::Skip | Measurements::Selected(_)) {
+    if matches!(
+        mode,
+        Measurements::Skip | Measurements::Endings | Measurements::Selected(_)
+    ) || link.chord.is_none()
+    {
         return;
     }
     let sessions_large = sessions.len() > 32;
@@ -1390,6 +1533,20 @@ impl Fleet {
         self.read(Measurements::Skip).await
     }
 
+    /// Only the agents that stopped short, every one of them read.
+    pub async fn stopped(&self) -> Sessions {
+        let mut board = (*self.read(Measurements::Endings).await).clone();
+        board.sessions.retain(|s| s.stopped.is_some());
+        for node in &mut board.nodes {
+            node.sessions = board
+                .sessions
+                .iter()
+                .filter(|s| s.host == node.host)
+                .count();
+        }
+        board
+    }
+
     async fn read(&self, mode: Measurements<'_>) -> Arc<Sessions> {
         self.read_focused(mode, None).await
     }
@@ -1408,6 +1565,7 @@ impl Fleet {
                 urgent_usage: HashSet::new(),
                 usage: HashMap::new(),
                 failed_usage: HashMap::new(),
+                endings: HashMap::new(),
                 catalogue: HashMap::new(),
                 last: NodeRead {
                     host: host.name.clone(),
@@ -1460,6 +1618,7 @@ impl Fleet {
                         link.retry_ms = now_ms + RETRY_MS;
                         link.usage.clear();
                         link.last.sessions.clear();
+                        link.last.endings_pending = 0;
                         let message = error.to_string();
                         match paratenic::offline_reason(&message) {
                             Some(reason) => {
@@ -1502,10 +1661,12 @@ impl Fleet {
                 models: node.models.iter().map(|m| m.id.clone()).collect(),
             })
             .collect();
+        let endings_pending = reads.iter().map(|node| node.endings_pending).sum();
         let sessions: Vec<Session> = reads.into_iter().flat_map(|node| node.sessions).collect();
         let board = Arc::new(Sessions {
             nodes,
             working: sessions.iter().filter(|s| s.working).count(),
+            endings_pending,
             sessions,
             models,
             window_minutes: self.window_minutes,
@@ -1655,6 +1816,10 @@ pub struct SessionsInput {
     /// Explicit exhaustive settings and transcript read; expensive on large nodes.
     #[serde(default)]
     pub full: bool,
+    /// Only the agents that stopped short, with why and their last words
+    /// (settings are not read).
+    #[serde(default)]
+    pub stopped: bool,
 }
 
 /// A change for sessions named as the operator would: see [`resolve`].
@@ -1696,7 +1861,7 @@ pub struct SessionsActInput {
     /// Every listed session of the selected nodes, instead of `sessions`
     /// (not for archive or rename).
     pub all: bool,
-    /// `message`, `stop`, `jobs`, `archive` or `rename`.
+    /// `message`, `continue`, `leave`, `stop`, `jobs`, `archive` or `rename`.
     pub action: String,
     /// `message`: what to send to the agents.
     pub text: Option<String>,
