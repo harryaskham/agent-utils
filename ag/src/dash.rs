@@ -1963,6 +1963,8 @@ struct AnswersSet {
     /// Do not send the pick's message, which is still waiting.
     #[serde(default)]
     stop: bool,
+    /// Switch answering by colour on or off.
+    keys: Option<bool>,
 }
 async fn answers_set(
     State(dash): State<Shared>,
@@ -1974,11 +1976,41 @@ async fn answers_set(
         Err(response) => return *response,
     };
     let done = match (set.mode, &set.pick) {
+        (None, None) if set.keys.is_some() => answers.set_keys(set.keys == Some(true)),
         (Some(mode), None) => answers.set_mode(mode),
         (None, Some(id)) if set.stop => answers.stop_sending(id),
         (None, Some(id)) => answers.judge(id, set.verdict.as_deref()),
         _ => Err(Error::Invalid("set a mode or judge a pick".into())),
     };
+    answers_done(done.map(|()| serde_json::json!({"ok": true})))
+}
+/// An agent's voice, about to read a question: which colours may it name?
+async fn answers_ask(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(ask): Json<crate::answers::Ask>,
+) -> Response {
+    if let Err(response) = answers_of(&dash, &headers, true) {
+        return *response;
+    }
+    let answers = dash.answers.as_ref().expect("checked").answers.clone();
+    let asked = answers.ask_keys(ask).await;
+    answers_done(asked.map(|given| match given {
+        Some(given) => serde_json::json!(given),
+        None => serde_json::json!({"colours": null}),
+    }))
+}
+/// It begins to speak, or won't be heard.
+async fn answers_telling(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(telling): Json<crate::answers::Telling>,
+) -> Response {
+    let answers = match answers_of(&dash, &headers, true) {
+        Ok(answers) => answers,
+        Err(response) => return *response,
+    };
+    let done = answers.tell_keys(telling);
     answers_done(done.map(|()| serde_json::json!({"ok": true})))
 }
 #[derive(Deserialize)]
@@ -2857,8 +2889,8 @@ pub async fn run(
     let answers = options.answers.clone().map(|heard| AnswersState {
         answers: Answers::new(
             heard,
+            config.clone(),
             tts.clone(),
-            config.switchboard.pactl.clone(),
             switchboard::Defaults::load(&config).server,
             targets
                 .iter()
@@ -2913,6 +2945,8 @@ pub async fn run(
         .route("/api/answers/events", get(answers_events))
         .route("/api/answers/set", post(answers_set))
         .route("/api/answers/words", post(answers_words))
+        .route("/api/answers/ask", post(answers_ask))
+        .route("/api/answers/telling", post(answers_telling))
         .route("/api/tts", get(tts_snapshot))
         .route("/api/tts/events", get(tts_events))
         .route("/switchboard.js", get(switchboard_script))

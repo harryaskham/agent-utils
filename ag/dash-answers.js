@@ -6,7 +6,10 @@
 const $=id=>document.getElementById(id);
 const node=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
 const strip=$('ans'),list=$('ans-list'),state=$('ans-state'),toggle=$('ans-toggle');
+const keys=$('ans-keys'),keysState=$('ans-keys-state');
 const FEW=30;
+const KEYS={'':'The keys light when an agent reads you a question.',asking:'A question is waiting on the keyboard.',
+  answered:'You answered the last one on the keyboard.',left:'The last one wasn’t answered here.'};
 const WHY={named:'you said its name',moved:'you moved it there',last:'it spoke last',judged:'you were answering it',
   shared_name:'several agents have that name',several:'two had just spoken',not_meant:'not said to an agent',
   telepath:'Telepath took it',marked:'part of something else',hook:'a Lifetail hook took it'};
@@ -62,6 +65,13 @@ function row(pick){
 function render(){
   strip.hidden=!offered||!view;
   if(strip.hidden||!visible)return;
+  keys.hidden=!view.keys;
+  if(view.keys){
+    const {on,state:how}=view.keys,trouble=on&&!(how in KEYS);
+    for(const b of keys.querySelectorAll('[data-keys]'))b.setAttribute('aria-pressed',String((b.dataset.keys==='on')===on));
+    keysState.classList.toggle('bad',trouble);
+    keysState.textContent=!on?'Off. Questions are read as usual.':trouble?`Read as usual: ${how}`:KEYS[how];
+  }
   const on=view.mode!=='off';
   for(const b of strip.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',String(b.dataset.mode===view.mode));
   // Offered where the dash may send, once enough picks are judged.
@@ -90,6 +100,7 @@ function connect(){
 }
 function close(){source?.close();source=null}
 for(const b of strip.querySelectorAll('[data-mode]'))b.onclick=()=>post('/api/answers/set',{mode:b.dataset.mode}).catch(failed);
+for(const b of keys.querySelectorAll('[data-keys]'))b.onclick=()=>post('/api/answers/set',{keys:b.dataset.keys==='on'}).catch(failed);
 toggle.onclick=()=>{open=!open;render()};
 document.addEventListener('visibilitychange',()=>{if(document.hidden)close();else connect()});
 window.addEventListener('pagehide',close);

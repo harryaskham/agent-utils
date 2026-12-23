@@ -199,7 +199,7 @@ in
           };
         }
       '';
-      description = "Offer the answers experiment on the TTS tab (ag dash --answers): which agent each spoken reply was meant for, written down and not sent. It listens to nothing until someone switches it on there. Token files are paths, read at runtime; never put a token here.";
+      description = "Offer the answers experiment on the TTS tab (ag dash --answers): which agent each spoken reply was meant for, written down and not sent. It listens to nothing until someone switches it on there. `keys` (`{ board = [ … ]; }`, Keygrid's pipe) offers a second switch, also off: answer a spoken question by colour on a lit keyboard. Token files are paths, read at runtime; never put a token here.";
     };
     tts = lib.mkOption {
       type = lib.types.bool;
