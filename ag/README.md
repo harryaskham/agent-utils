@@ -640,7 +640,8 @@ When an agent's question is about to be read aloud, its voice asks the dash firs
 
 - The keyboard is a Keychron C100 driven by [Keygrid](https://github.com/harryaskham/tools/tree/main/keygrid), through its pipe. Only the top 60 keys are heard, and they must not type as well: silence them once with `keygrid keymap`, or the voice reads as usual and the row says why.
 - The board is taken when a question is about to be read, and given back, with its own lighting, as soon as it is answered here or elsewhere, withdrawn or not heard, and after two minutes at most. The question then still waits in Choices.
-- If another program has the board, or it doesn't answer within 1.2 seconds, or there are more than six choices, nothing lights and the question is read as usual.
+- If another program has the board, or it doesn't answer within two seconds, or there are more than six choices, nothing lights and the question is read as usual.
+- A keyboard on another machine is reached over `ssh`, which can take a second just to connect. Keep one link open for it, with `ControlMaster=auto`, `ControlPersist=yes` and a `ControlPath` of its own: the keys then light in about half a second. After that link has dropped, the first question may be read as usual.
 - Unused keys are dark where the board can do that (`dark_keys` in `keygrid probe`), and white otherwise, for at most four choices.
 - One question at a time: a second one that comes meanwhile is read as usual.
 
