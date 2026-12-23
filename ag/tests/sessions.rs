@@ -1439,6 +1439,30 @@ fn the_dash_serves_the_sessions_live_and_changes_them_only_for_its_own_page() {
         }
         assert!(seen.contains("event: sessions"), "{seen}");
     }
+    // The keyboard's keys follow a short form: who works or stopped, no more.
+    {
+        let mut stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        write!(
+            stream,
+            "GET /api/sessions/events?for=keys HTTP/1.1\r\nHost: {address}\r\nAccept: text/event-stream\r\n\r\n"
+        )
+        .unwrap();
+        let mut seen = String::new();
+        let mut buffer = [0u8; 4096];
+        while !seen.contains("\"brief\":true") {
+            let read = stream.read(&mut buffer).unwrap();
+            assert!(read > 0, "the stream ended: {seen}");
+            seen.push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+        assert!(seen.contains("event: sessions"), "{seen}");
+        assert!(
+            !seen.contains("window_minutes") && !seen.contains("\"model\""),
+            "{seen}"
+        );
+    }
 
     // Another origin may neither watch nor change anything.
     let (status, _) = http(

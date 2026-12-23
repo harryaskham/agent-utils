@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::Path,
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -72,13 +72,14 @@ fn serve(mut stream: TcpStream, asked: &Mutex<Vec<(String, Value)>>) {
     reader.read_exact(&mut body).unwrap();
     let agent = |slot: usize, name: &str| json!({"key": format!("a/{name}"), "title": name, "slot": slot, "voice": "en-GB-SoniaNeural"});
     let event = match path.as_str() {
-        "/api/switchboard/events" => (
+        "/api/switchboard/events?for=keys" => (
             "board",
             json!({"agents": [agent(1, "planner"), agent(2, "tester"), agent(3, "notes")]}),
         ),
-        "/api/sessions/events" => (
+        // Every session of a large fleet comes in one event, past a megabyte.
+        "/api/sessions/events?for=keys" => (
             "sessions",
-            json!({"sessions": [{"key": "a/planner", "working": true}, {"key": "a/notes"},
+            json!({"models": "m".repeat(3 << 20), "sessions": [{"key": "a/planner", "working": true}, {"key": "a/notes"},
             {"key": "a/tester", "stopped": {"kind": "failed", "why": "It couldn't renew its sign-in", "said": "Next is the export.", "since_ms": 1, "next": "continue", "seen": false}}]}),
         ),
         "/api/events" => ("choices", json!({"choices": []})),
@@ -174,6 +175,7 @@ fn start(root: &Path, dash: &Dash) -> Keys {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(fs::File::create(root.join("log")).unwrap())
+            .process_group(0)
             .spawn()
             .unwrap(),
     )
@@ -301,9 +303,10 @@ fn the_agents_are_on_their_keys_and_a_press_a_second_and_a_hold_reach_them() {
         (frame(root)?[2] == [0, 0, 0]).then_some(())
     });
 
-    // Stopped, it closes the microphone it opened and gives the board back.
+    // Stopped with Ctrl-C, which a terminal sends to all it started, it closes
+    // the microphone it opened and gives the board back.
     Command::new("kill")
-        .arg(keys.0.id().to_string())
+        .args(["-INT", "--", &format!("-{}", keys.0.id())])
         .status()
         .unwrap();
     assert!(keys.0.wait().unwrap().success(), "{}", read(root, "log"));

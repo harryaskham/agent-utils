@@ -13,7 +13,8 @@ use tokio::{
 use url::Url;
 
 const MAX_HEAD: usize = 64 * 1024;
-const MAX_EVENT: usize = 1024 * 1024;
+/// One line of an event stream: the dash sends every session of the fleet in one.
+const MAX_EVENT: usize = 32 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct Reply {
@@ -306,6 +307,13 @@ impl Events {
             .map_err(|_| Error::Transport("event stream went quiet".into()))??;
             if read == 0 {
                 return Ok(None);
+            }
+            // Cut short, it would only fail to parse, and nobody would know why.
+            if read == MAX_EVENT && !line.ends_with(b"\n") {
+                return Err(Error::Transport(format!(
+                    "an event of more than {} MB",
+                    MAX_EVENT >> 20
+                )));
             }
             let line = String::from_utf8_lossy(&line);
             let line = line.trim_end_matches(['\r', '\n']);

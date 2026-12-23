@@ -133,13 +133,13 @@ pub struct Seat {
 
 /// The dash's switchboard, sessions and open questions, as far as a key needs
 /// them. Every field has a default: the dash may be older or newer than this.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct BoardView {
     agents: Vec<AgentView>,
     aliases: Vec<AliasView>,
 }
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct AgentView {
     key: String,
@@ -150,7 +150,7 @@ struct AgentView {
     call: Option<CallView>,
     voice: Option<String>,
 }
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct CallView {
     mode: String,
@@ -158,18 +158,20 @@ struct CallView {
     live: bool,
     muted: bool,
 }
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct AliasView {
     name: String,
     source: Option<String>,
 }
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct SessionsView {
     sessions: Vec<SessionView>,
+    /// Those that neither work nor stopped short are left out.
+    brief: bool,
 }
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct SessionView {
     key: String,
@@ -180,6 +182,25 @@ struct SessionView {
 #[serde(default)]
 struct ChoicesView {
     choices: Vec<Value>,
+}
+
+/// The dash's `board` or `sessions` event with only what a key needs, for
+/// `?for=keys`: the whole of either is a megabyte every few seconds.
+pub fn brief(event: &str, json: &str) -> Option<String> {
+    match event {
+        "board" => {
+            let mut board: BoardView = serde_json::from_str(json).ok()?;
+            board.agents.retain(|a| (1..=SEATS).contains(&a.slot));
+            serde_json::to_string(&board).ok()
+        }
+        "sessions" => {
+            let mut read: SessionsView = serde_json::from_str(json).ok()?;
+            read.sessions.retain(|s| s.working || s.stopped.is_some());
+            read.brief = true;
+            serde_json::to_string(&read).ok()
+        }
+        _ => None,
+    }
 }
 
 /// A question and its answers in a breath: `Which name? Short, or Long.`
@@ -229,6 +250,8 @@ fn ended(text: &str) -> String {
 struct Fleet {
     board: BoardView,
     sessions: HashMap<String, SessionView>,
+    /// `sessions` leaves out those with nothing to show.
+    brief: bool,
     questions: HashMap<String, String>,
     /// Its streams that are down, and since when.
     lost: HashMap<&'static str, Instant>,
@@ -238,6 +261,7 @@ impl Fleet {
         match news {
             News::Board(board) => self.board = board,
             News::Sessions(read) => {
+                self.brief = read.brief;
                 self.sessions = read
                     .sessions
                     .into_iter()
@@ -292,7 +316,7 @@ impl Fleet {
                     "asked" => Look::Waiting,
                     _ => Look::Stopped,
                 }
-            } else if session.map_or(agent.working, |s| s.working) {
+            } else if session.map_or(agent.working && !self.brief, |s| s.working) {
                 Look::Working
             } else {
                 Look::Idle
@@ -791,8 +815,8 @@ pub async fn run(config: KeysConfig) -> Result<()> {
     };
     let (news_to, mut news) = mpsc::channel(16);
     for path in [
-        "/api/switchboard/events",
-        "/api/sessions/events",
+        "/api/switchboard/events?for=keys",
+        "/api/sessions/events?for=keys",
         "/api/events",
     ] {
         tokio::spawn(dash.clone().follow(path, news_to.clone()));
@@ -1086,5 +1110,29 @@ mod tests {
         assert_eq!(fleet.source("bt").as_deref(), Some("h/source.bluetooth"));
         assert_eq!(fleet.source("desk"), None);
         assert_eq!(fleet.source(""), None);
+    }
+
+    #[test]
+    fn a_key_follows_a_short_form_of_the_dash() {
+        let agent = |slot: usize, working: bool| json!({"key": format!("a/{slot}"), "title": "t", "slot": slot, "working": working, "cwd": "/long/path"});
+        let board = json!({"agents": (1..=80).map(|n| agent(n, n < 3)).collect::<Vec<_>>(), "observed_ms": 5});
+        let short = brief("board", &board.to_string()).unwrap();
+        assert!(!short.contains("cwd") && !short.contains("observed_ms"));
+        let sessions = json!({"models": ["m"], "sessions": [{"key": "a/1", "working": true, "context": 7},
+            {"key": "a/2"}, {"key": "a/3", "stopped": {"kind": "cut", "why": "Stopped part-way", "said": "", "since_ms": 1, "next": "continue", "seen": false}}]});
+        let read = brief("sessions", &sessions.to_string()).unwrap();
+        assert!(!read.contains("context") && !read.contains("a/2"));
+        assert_eq!(brief("mail", "{}"), None);
+        let mut fleet = Fleet::default();
+        fleet.take(News::Board(serde_json::from_str(&short).unwrap()));
+        assert_eq!(fleet.board.agents.len(), SEATS);
+        fleet.take(News::Sessions(serde_json::from_str(&read).unwrap()));
+        let seats = fleet.seats();
+        let look = |i: usize| seats[i].as_ref().unwrap().look;
+        // Left out of the short form, it does not work, whatever the board last said.
+        assert_eq!(
+            [look(0), look(1), look(2)],
+            [Look::Working, Look::Idle, Look::Stopped]
+        );
     }
 }

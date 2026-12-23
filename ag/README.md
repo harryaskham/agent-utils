@@ -357,7 +357,7 @@ Then one row a session: title (a dot while it works), model, thinking level, wha
 - **Stop**, **Kill jobs** and **Archive** are pressed twice. The pencil beside a single session's title renames it.
 - What was refused is listed under the buttons, by session, and the change is kept so it can be corrected and applied again.
 
-The dash reads the fleet for this view only while a browser shows it (every 10 s over kept `/chord` connections) and pushes the list over SSE when what it says changes. `GET /api/sessions` returns it (`?fresh=1` reads now) and `GET /api/sessions/events` streams it (`sessions` events). `POST /api/sessions/set` (`{sessions, model?, thinking?, context?, compact?, thoughts?, thoughts_style?, cacophony?}`), `POST /api/sessions/act` (`{sessions, action: message|stop|jobs|archive|rename, text?, when_busy?, title?}`) and `POST /api/loops/send` (`{agent, number, action: stop|resume}`) change things; each answers with receipts (and the list read after it), needs the dash's custom header and a same-origin `Origin`, and is logged to the service journal without what a message said. `--no-sessions` (`sessions.enabled`) serves none of it.
+The dash reads the fleet for this view only while a browser shows it (every 10 s over kept `/chord` connections) and pushes the list over SSE when what it says changes. `GET /api/sessions` returns it (`?fresh=1` reads now) and `GET /api/sessions/events` streams it (`sessions` events; `?for=keys`, there and on `/api/switchboard/events`, is the short form `ag keys` follows, sent only when a key would change). `POST /api/sessions/set` (`{sessions, model?, thinking?, context?, compact?, thoughts?, thoughts_style?, cacophony?}`), `POST /api/sessions/act` (`{sessions, action: message|stop|jobs|archive|rename, text?, when_busy?, title?}`) and `POST /api/loops/send` (`{agent, number, action: stop|resume}`) change things; each answers with receipts (and the list read after it), needs the dash's custom header and a same-origin `Origin`, and is logged to the service journal without what a message said. `--no-sessions` (`sessions.enabled`) serves none of it.
 
 ```yaml
 sessions:
@@ -393,7 +393,7 @@ What is read, and from where:
 
 Each route says how it is known (`basis`): `reported` (the session's own `/tts status`), `set` (its saved settings), `call` (its live call's output carries its speech) or **`assumed`**. A session that never ran `/tts` or `/narrate` has nothing saved and follows its own node's settings, which this machine cannot read: it is assumed to do what the fleet's defaults say (on, to the default sinks; sessions of the `cacophony` profile off) and marked `?` (dashed in the dash) until it is asked. `ag switchboard probe` (the dash's **Probe**) sends those sessions `/tts status` and `/narrate status`; each shows as a notice in that session's clients.
 
-The **roster** gives every agent a slot (`#1`, `#2`, …): the live agents when it was pinned (on a call, then working, then most recently active), then whoever joined since, in arrival order. All present agents keep their slots alongside up to 512 departed entries, until `ag switchboard repin` (the dash's **Repin**) pins it again to the agents live then. It is kept in `~/.local/state/ag/switchboard-roster.json` (`$AG_STATE_DIR`), shared by the CLI and the dash, so a slot number means the same agent everywhere (a key grid can address them).
+The **roster** gives every agent a slot (`#1`, `#2`, …): the live agents when it was pinned (on a call, then working, then most recently active), then whoever joined since, in arrival order. All present agents keep their slots alongside up to 512 departed entries (one whose node does not answer has not departed), until `ag switchboard repin` (the dash's **Repin**) pins it again to the agents live then. It is kept in `~/.local/state/ag/switchboard-roster.json` (`$AG_STATE_DIR`), shared by the CLI and the dash, so a slot number means the same agent everywhere (a key grid can address them).
 
 Changes are the sessions' own commands, submitted over `/chord` as any client does (`conversation.submit`; a module command runs without a model turn): only `/tts`, `/narrate`, `/call`, `/stt` and `/ptt`, with one line of arguments.
 
@@ -515,6 +515,7 @@ keys:
 
 Keygrid refuses the board while its upper keys still type: `keygrid --device c100 keymap apply
 --profile deck60-type40 --backup FILE` makes them silent, and keeps the keys as they were in FILE.
+As a systemd unit it needs `KillMode=mixed`, so that `ag` is told to stop and gives the board back itself.
 
 ## Live dashboard (`ag dash`)
 
