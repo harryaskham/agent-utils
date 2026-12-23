@@ -59,6 +59,7 @@ ag switchboard set -a 3 --voice en-GB-SoniaNeural --speed 1.2 --narrate-phases b
 ag switchboard defaults              # each speech default, and how many agents follow it
 ag switchboard probe                 # ask the sessions whose routes are assumed
 ag switchboard repin                 # renumber the slots: the agents live now
+ag keys                              # the agents on a lit keyboard, a key each
 ag dash                              # live web view: choices, health, mail, sessions, loops, TTS, switchboard, images, audio, canvases
 ```
 
@@ -474,6 +475,46 @@ switchboard:
     cacophony: { tts: false, narrate: false }  # the same per pi-daemon profile
   share_defaults: true       # commit and push a changed default, where Pi's settings are in a git checkout
 ```
+
+## Agents on the keyboard (`ag keys`)
+
+Each agent has a key of its own on a keyboard with a light under every key, a Keychron C100 opened by
+[Keygrid](https://github.com/harryaskham/tools/tree/main/keygrid). The keys follow the Switchboard's slots, from the
+top left: `#1` to `#60` are the upper six rows, and the rows below them stay free to type on.
+
+```sh
+ag keys --dash http://helsinki.miku-owl.ts.net:7795   # until Ctrl-C; the board's own lighting comes back
+ag keys --list                                        # who sits where and what each key shows, without the board
+```
+
+| Colour | The agent |
+|---|---|
+| Blue | works |
+| Amber | waits for you: a question, or one it asked in words |
+| Red | stopped short: its run failed or was cut off |
+| Magenta | hears the microphone |
+| Green | is being read out |
+| Dark | has nothing to say. On a board that can't darken one key alone, these are white |
+
+| Key | Does |
+|---|---|
+| Press | Says its name and its last words, in its own voice: the question it waits on, or why it stopped. Press again later to hush it. |
+| Press twice | Tells it to go on. One that works, that waits for an answer or whose model is gone says so instead. |
+| Hold | Talks to it (`/ptt`): the key turns magenta once the microphone is open, and letting go sends what you said. Any other agent's voice input on that microphone ends first. One on a hands-free call hears you anyway, so holding its key does nothing. |
+
+It reads and changes the fleet through the dash alone, so the slots are the ones seen there. One program holds the
+board at a time: while another has it, `ag keys` waits. In the config:
+
+```yaml
+keys:
+  dash: http://helsinki.miku-owl.ts.net:7795
+  mic: bt                                  # a voice alias; empty: each session's own microphone
+  board: [keygrid, --device, c100, io]     # or over SSH: [ssh, board-host, keygrid, --device, c100, io]
+  speak: [tts, --name, ag keys]            # given --voice VOICE -- TEXT; empty: nothing is said
+```
+
+Keygrid refuses the board while its upper keys still type: `keygrid --device c100 keymap apply
+--profile deck60-type40 --backup FILE` makes them silent, and keeps the keys as they were in FILE.
 
 ## Live dashboard (`ag dash`)
 

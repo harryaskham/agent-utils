@@ -147,6 +147,20 @@ pub fn ending(history: &Value) -> Option<Ending> {
     })
 }
 
+/// The end of what an agent last said in a turn of `conversation.history`, as
+/// it would be read out: no code, no table, whole sentences.
+pub fn heard(history: &Value) -> Option<String> {
+    let entries = history["entries"].as_array()?;
+    let all: Vec<&Value> = entries.iter().flat_map(messages).collect();
+    let said = all
+        .iter()
+        .rev()
+        .filter(|m| m["role"] == "assistant")
+        .map(|m| last_words(&text_of(m)))
+        .find(|t| !t.is_empty())?;
+    Some(clip(&crate::terminal_text(&said)))
+}
+
 /// What the catalogue row says of the ending by itself, where pi-daemon keeps
 /// it (`ended`): nothing else has to be read.
 pub fn ended(row: &Value) -> Option<Ending> {
