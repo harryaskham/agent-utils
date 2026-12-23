@@ -46,7 +46,11 @@ function seed(root, { directory = "jobs", bytes = 100, createdAt = Date.now(), o
 }
 function spoolBytes(root) {
   return ["jobs", "active"].flatMap((dir) => readdirSync(join(root, dir)).map((name) => join(root, dir, name)))
-    .reduce((sum, path) => { const stat = lstatSync(path); return sum + (stat.isFile() ? stat.size : 0); }, 0);
+    .reduce((sum, path) => {
+      // The queue may have removed it since it was listed.
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      return sum + (stat?.isFile() ? stat.size : 0);
+    }, 0);
 }
 
 test("queue hard ceiling is one GiB and oversize clips never reach disk", async (t) => {
