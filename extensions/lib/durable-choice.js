@@ -42,6 +42,8 @@ export const ASYNC_TASK = "agent-utils.async-choice";
 /** The longest answer in words (pi-daemon's own limit). */
 export const MAX_ANSWER_CHARS = 16_000;
 export const MAX_CHOICES = 9;
+/** As many as pi-daemon's own ask_user takes. */
+export const MAX_ASK_CHOICES = 16;
 export const MAX_ASYNC_PENDING = 64;
 export const MAX_ASYNC_PER_CALL = 8;
 const MAX_TEXT = 4_000;
@@ -67,9 +69,9 @@ const clipLines = (value, max) => String(value ?? "")
   .trimEnd();
 
 /** A tool's choices with ids, and each one's label as shown (its headline, else its label). */
-export function normalizeChoices(choices) {
+export function normalizeChoices(choices, max = MAX_CHOICES) {
   if (!Array.isArray(choices) || choices.length < 2) throw new Error("give at least two choices");
-  if (choices.length > MAX_CHOICES) throw new Error(`at most ${MAX_CHOICES} choices`);
+  if (choices.length > max) throw new Error(`at most ${max} choices`);
   const seen = new Set();
   return choices.map((choice, index) => {
     const label = clip(choice?.label, MAX_LABEL);
@@ -176,9 +178,11 @@ async function recordQuestion(tx, taskId, { question, choices, context, blocking
   const doc = await tx.doc(INPUT_DOC, taskId);
   if (doc.question === "") {
     doc.question = clip(question, MAX_TEXT);
-    doc.choices = choices.map((choice) => choice.shown);
-    // The choices are suggestions: /answer may answer in words.
-    doc.freeText = true;
+    if (choices.length > 0) {
+      doc.choices = choices.map((choice) => choice.shown);
+      // The choices are suggestions: /answer may answer in words.
+      doc.freeText = true;
+    }
     const folded = questionContext(context, choices);
     if (folded) doc.context = folded;
     Object.assign(doc, questionSummaries(context, choices), card);
@@ -514,7 +518,10 @@ export function createChoiceCommands() {
   };
 }
 
-/** The tools: interactive_choice, async_choice, async_choice_status, async_choice_cancel. */
+/**
+ * The tools: async_choice, async_choice_status, async_choice_cancel, and the one that waits:
+ * interactive_choice, or from the next Pi update (`next`) ask_user in its place and pi-daemon's.
+ */
 export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = () => Date.now(), next = nextTools(), media } = {}) {
   const CHOICE_SCHEMA = choiceSchema(next);
   // A question is asked whatever becomes of what it shows.
@@ -542,29 +549,79 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
       } catch (error) {
         return { ...text(`interactive_choice: ${error.message}`), isError: true };
       }
-      const card = await cardOf(args, choices, api, context);
-      const said = (result) => [resultText(result), notShown(card.left)].filter(Boolean).join("\n");
-      const recorded = await api.commit((tx) => recordQuestion(tx, api.taskId, { question: args.question, choices, context: args.context, card: card.fields }), context);
-      if (recorded.status !== "pending") {
-        const result = choiceResult(choices, recorded);
-        return text(said(result), result);
-      }
-      // Cacophony's choices surface mirrors it (from the worker: no client needed); first answer wins.
-      const mirror = await mirrorChoice(api, choices, args.question, context).catch(() => undefined);
-      let settled;
-      try {
-        settled = await waitForAnswer(api, (change) => api.commit(change, context), api.taskId, context, { timeoutMs: Number(args.timeoutMs) || 0, signal: context?.abortSignal });
-      } finally {
-        if (mirror && settled === undefined) mirror.stop({ discard: true });
-      }
-      const result = choiceResult(choices, settled);
-      if (mirror) {
-        await Promise.race([Promise.resolve(mirror.settleLocal(result.status === "timeout" ? { status: "cancelled" } : result)).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 15_000))]);
-        mirror.stop();
-      }
-      return text(said(result), result);
+      const { result, left } = await askAndWait(args, choices, api, context);
+      return text([resultText(result), left].filter(Boolean).join("\n"), result);
     },
   };
+
+  // The one blocking question tool, from the next Pi update: pi-daemon's ask_user (choices as
+  // plain labels, or none for an answer in words) with what interactive_choice adds. It has
+  // ask_user's name, which agents reach for most, and takes its place: Durable uses the last
+  // extension's tool of a name, and a profile lists this module after pi-daemon's.
+  const ask = {
+    name: "ask_user",
+    description:
+      "Ask the user a question and wait for the answer. Give choices to ask the user to pick one (they may also answer in their own words), or omit them for a free-text answer. A cancelled or timed-out question is no answer: never infer one.",
+    parameters: {
+      type: "object",
+      properties: {
+        question: { type: "string", minLength: 1, maxLength: MAX_TEXT, description: "The question to ask the user." },
+        choices: {
+          type: "array",
+          items: { anyOf: [{ type: "string", minLength: 1, maxLength: MAX_LABEL }, CHOICE_SCHEMA] },
+          minItems: 2,
+          maxItems: MAX_ASK_CHOICES,
+          description: "Options to pick from: labels, or objects to say more about each. Omit to ask for free text.",
+        },
+        context: { type: "string", description: "Optional longer background shown under the question." },
+        timeoutMs: { type: "integer", minimum: 0, description: "Advisory timeout in milliseconds; 0 or omitted waits." },
+        ...cardParameters(true),
+      },
+      required: ["question"],
+    },
+    // As pi-daemon's: a call rerun after a restart finds its question and keeps waiting.
+    replay: "safe",
+    executionMode: "sequential",
+    async execute(args, api, context) {
+      let choices = [];
+      const given = Array.isArray(args.choices) ? args.choices.map((choice) => (typeof choice === "string" ? { label: choice } : choice)) : [];
+      try {
+        if (!clip(args.question, MAX_TEXT)) throw new Error("a question needs text");
+        if (given.length > 0) choices = normalizeChoices(given, MAX_ASK_CHOICES);
+      } catch (error) {
+        return { ...text(`ask_user: ${error.message}`), isError: true };
+      }
+      const { result, left } = await askAndWait({ ...args, choices: given }, choices, api, context);
+      const answer =
+        result.status === "selected" ? `${result.label}${result.value !== undefined ? ` (${JSON.stringify(result.value)})` : ""}`
+        : result.status === "freeform" ? result.text
+        : result.status === "timeout" ? "No answer: the question timed out."
+        : "The user cancelled the question.";
+      return { ...text([answer, left].filter(Boolean).join("\n"), result), ...(result.status === "cancelled" ? { isError: true } : {}) };
+    },
+  };
+
+  // Record a blocking question on its own call and wait: `{ result, left }`, `left` what could not be shown.
+  async function askAndWait(args, choices, api, context) {
+    const card = await cardOf(args, choices, api, context);
+    const left = notShown(card.left);
+    const recorded = await api.commit((tx) => recordQuestion(tx, api.taskId, { question: args.question, choices, context: args.context, card: card.fields }), context);
+    if (recorded.status !== "pending") return { result: choiceResult(choices, recorded), left };
+    // Cacophony's choices surface mirrors it (from the worker: no client needed); first answer wins.
+    const mirror = choices.length === 0 ? undefined : await mirrorChoice(api, choices, args.question, context).catch(() => undefined);
+    let settled;
+    try {
+      settled = await waitForAnswer(api, (change) => api.commit(change, context), api.taskId, context, { timeoutMs: Number(args.timeoutMs) || 0, signal: context?.abortSignal });
+    } finally {
+      if (mirror && settled === undefined) mirror.stop({ discard: true });
+    }
+    const result = choiceResult(choices, settled);
+    if (mirror) {
+      await Promise.race([Promise.resolve(mirror.settleLocal(result.status === "timeout" ? { status: "cancelled" } : result)).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 15_000))]);
+      mirror.stop();
+    }
+    return { result, left };
+  }
 
   const askOne = async (tx, conversationId, { item, choices, card }) => {
     const question = clip(item.question, MAX_TEXT);
@@ -677,5 +734,5 @@ export function createChoiceTools({ asyncTask = createAsyncChoiceTask(), now = (
     },
   };
 
-  return [interactive, post, status, cancel];
+  return [next ? ask : interactive, post, status, cancel];
 }

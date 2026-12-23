@@ -1,11 +1,24 @@
 // A question with something to show (bd-e223d6), as /choices asks it in pi-client: the question,
-// its pictures, links and diffs, its choices with the recommended one marked, and under them what
-// the highlighted choice shows. Up and Down move, Enter answers, Escape goes back.
+// its choices with the recommended one marked, and under them its pictures, links and diffs and
+// then the highlighted choice's. Up and Down move, Enter answers, Escape goes back.
+//
+// Pictures and diffs get smaller until the card fits the terminal. They come last, so where it
+// still does not fit (a low split pane, whose height a card is not told) only they are cut.
 //
 // Plain JavaScript with no import: `kit` is pi-client's own pi-tui, and pictures come from the
 // session's host (ctx.sessionMedia). What cannot be drawn is named instead.
 export const MAX_IMAGE_ROWS = 14;
 export const MAX_DIFF_ROWS = 16;
+/** What a picture and a diff may take, the first that fits; no rows for a picture is its name alone. */
+const SIZES = [
+  { image: MAX_IMAGE_ROWS, diff: MAX_DIFF_ROWS },
+  { image: 10, diff: 12 },
+  { image: 7, diff: 8 },
+  { image: 4, diff: 5 },
+  { image: 0, diff: 3 },
+];
+/** The terminal's rows that are not the card's: the session's title, status lines and footer. */
+const AROUND = 7;
 
 const list = (value) => (Array.isArray(value) ? value.filter((item) => item !== null && typeof item === "object") : []);
 /** An agent's text, never a terminal's instruction. */
@@ -66,54 +79,67 @@ export class ChoiceCard {
     return plain(text).split("\n").flatMap((line) => (line === "" ? [""] : this.kit.wrapTextWithAnsi(line, inner).map((part) => indent + style(part))));
   }
 
-  image(item, width) {
+  image(item, width, rows) {
     const { theme, kit } = this;
     const name = plain(item.title || "picture");
     const label = theme.fg("dim", name);
     const picture = this.pictures.get(item.uri);
     if (picture?.state === "loading") return [label, theme.fg("dim", "loading…")];
     if (picture?.state !== "ready") return [theme.fg("warning", `${name} is unavailable`)];
+    if (rows === 0) return [theme.fg("dim", `[picture: ${name}] (no room to draw it)`)];
     if (!kit.getCapabilities().images) return [theme.fg("dim", `[picture: ${name}] (this terminal draws none)`)];
-    let drawn = picture.drawn.get(width);
+    const size = `${width}x${rows}`;
+    let drawn = picture.drawn.get(size);
     if (drawn === undefined) {
-      drawn = new kit.Image(picture.item.data, picture.item.mimeType, { fallbackColor: (text) => theme.fg("dim", text) }, { maxWidthCells: Math.min(width, 72), maxHeightCells: MAX_IMAGE_ROWS, filename: name });
-      picture.drawn.set(width, drawn);
+      drawn = new kit.Image(picture.item.data, picture.item.mimeType, { fallbackColor: (text) => theme.fg("dim", text) }, { maxWidthCells: Math.min(width, 72), maxHeightCells: rows, filename: name });
+      picture.drawn.set(size, drawn);
     }
     return [label, ...drawn.render(width)];
   }
 
-  diff(item, width) {
+  diff(item, width, rows) {
     const { theme, kit } = this;
     const lines = plain(item.text).replace(/\n$/, "").split("\n");
     const color = (line) => (/^(\+\+\+|---|@@|diff |index )/.test(line) ? "muted" : line.startsWith("+") ? "toolDiffAdded" : line.startsWith("-") ? "toolDiffRemoved" : "toolDiffContext");
-    const more = lines.length - MAX_DIFF_ROWS;
+    const more = lines.length - rows;
     return [
       theme.fg("dim", plain(item.title || "diff")),
-      ...lines.slice(0, MAX_DIFF_ROWS).map((line) => theme.fg(color(line), kit.truncateToWidth(line, width, "…"))),
+      ...lines.slice(0, rows).map((line) => theme.fg(color(line), kit.truncateToWidth(line, width, "…"))),
       ...(more > 0 ? [theme.fg("dim", `… ${more} more line${more === 1 ? "" : "s"}`)] : []),
     ];
   }
 
-  attachments(items, width) {
+  attachments(items, width, size) {
     return list(items).flatMap((item) => {
-      if (item.type === "image") return [...this.image(item, width), ""];
-      if (item.type === "diff") return [...this.diff(item, width), ""];
+      if (item.type === "image") return ["", ...this.image(item, width, size.image)];
+      if (item.type === "diff") return ["", ...this.diff(item, width, size.diff)];
       if (item.type === "link") {
         const title = plain(item.title);
-        return [...this.wrap(title ? `${title}: ${item.url}` : item.url, width, (part) => this.theme.fg("mdLink", part)), ""];
+        return ["", ...this.wrap(title ? `${title}: ${item.url}` : item.url, width, (part) => this.theme.fg("mdLink", part))];
       }
       return [];
     });
   }
 
   render(width) {
+    const rows = Number(this.tui?.terminal?.rows);
+    const room = rows > 0 ? rows - AROUND : Infinity;
+    let lines = [];
+    for (const size of SIZES) {
+      lines = this.draw(width, size);
+      if (lines.length <= room) break;
+    }
+    return lines;
+  }
+
+  draw(width, size) {
     const { theme, question } = this;
     const inner = Math.max(12, width - 2);
     const apart = question.summaries !== null && typeof question.summaries === "object";
     const context = apart ? question.callerContext : question.context;
     const lines = [theme.fg("border", "─".repeat(inner)), ...this.wrap(question.question, inner, (part) => theme.bold(part))];
     if (context) lines.push("", ...this.wrap(context, inner, (part) => theme.fg("muted", part)));
-    lines.push("", ...this.attachments(question.attachments, inner));
+    lines.push("");
     for (const [index, option] of this.options.entries()) {
       const here = index === this.index;
       const mark = option === question.recommended ? theme.fg("success", " · recommended") : "";
@@ -122,10 +148,8 @@ export class ChoiceCard {
       const summary = apart && Object.hasOwn(question.summaries, option) ? question.summaries[option] : undefined;
       if (summary) lines.push(...this.wrap(summary, inner, (part) => theme.fg("dim", part), "    "));
     }
-    const shown = this.attachments(question.choiceAttachments?.[this.options[this.index]], inner);
-    if (shown.length > 0) lines.push("", ...shown);
-    else lines.push("");
-    lines.push(theme.fg("dim", "↑/↓ choose · enter answer · esc back"));
+    lines.push("", theme.fg("dim", "↑/↓ choose · enter answer · esc back"));
+    lines.push(...this.attachments(question.attachments, inner, size), ...this.attachments(question.choiceAttachments?.[this.options[this.index]], inner, size));
     return lines.map((line) => (line === "" ? "" : ` ${line}`));
   }
 }

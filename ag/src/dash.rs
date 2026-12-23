@@ -1268,6 +1268,39 @@ async fn sessions_events(State(dash): State<Shared>, headers: HeaderMap) -> Resp
     live_events(dash, &headers, fleet_live, "sessions")
 }
 
+/// The sessions `?rule=` picks of those on show, and how many it can't tell
+/// (`untold`: their model, or what they hold, is not read). `&read=1` asks
+/// those first, some of each node at a time.
+async fn sessions_match(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(response) = dash.authorized(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.fleet else {
+        return no_sessions();
+    };
+    let rule = match crate::rule::Rule::parse(query.get("rule").map_or("", String::as_str)) {
+        Ok(rule) => rule,
+        Err(error) => return switchboard_refused(&error),
+    };
+    if query.contains_key("read") {
+        // It starts workers: only for the dash's own page.
+        if let Err(response) = dash.mutation(&headers) {
+            return *response;
+        }
+        state
+            .fleet
+            .matching(&rule, crate::sessions::RULE_READS)
+            .await;
+        read_sessions(&dash, state).await;
+    }
+    let (keys, untold) = state.fleet.picked(&rule);
+    no_store(Json(serde_json::json!({ "keys": keys, "untold": untold })).into_response())
+}
+
 /// Change sessions' settings, and answer with the sessions read after it.
 async fn sessions_set(
     State(dash): State<Shared>,
@@ -1305,6 +1338,7 @@ async fn sessions_set(
             "receipts": receipt.receipts,
             "sent": receipt.sent,
             "failed": receipt.failed,
+            "undo": receipt.undo,
             "sessions": &*read,
         }))
         .into_response(),
@@ -1350,6 +1384,7 @@ async fn sessions_act(
             "receipts": receipt.receipts,
             "sent": receipt.sent,
             "failed": receipt.failed,
+            "undo": receipt.undo,
             "sessions": &*read,
         }))
         .into_response(),
@@ -2833,6 +2868,7 @@ pub async fn run(
         .route("/sessions.js", get(sessions_script))
         .route("/api/sessions", get(sessions_get))
         .route("/api/sessions/events", get(sessions_events))
+        .route("/api/sessions/match", get(sessions_match))
         .route("/api/sessions/set", post(sessions_set))
         .route("/api/sessions/act", post(sessions_act))
         .route("/mail.js", get(mail_script))

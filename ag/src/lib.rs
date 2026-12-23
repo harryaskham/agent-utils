@@ -16,6 +16,7 @@ pub mod loops;
 pub mod mail;
 pub mod model;
 pub mod paratenic;
+pub mod rule;
 pub mod service;
 pub mod sessions;
 pub mod speech;
@@ -25,6 +26,7 @@ pub mod switchboard;
 pub mod thumbs;
 pub mod transport;
 pub mod ui;
+pub mod undo;
 pub use error::{Error, Result};
 
 pub fn terminal_text(value: &str) -> String {

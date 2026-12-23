@@ -636,11 +636,11 @@ fn once_judged_and_switched_on_it_sends_and_a_no_stops_it() {
         v["total"] == 5 && v["picks"][0]["sent"] == "waiting"
     });
     fixture.says("No.");
-    let seen = wait("stopped", dash.1, sent("stopped"));
-    assert_eq!(
-        (&seen["total"], &seen["aside"]["undone"]),
-        (&json!(5), &json!(1))
-    );
+    // The pick and the count are written one after the other: wait for both.
+    let seen = wait("stopped", dash.1, |v| {
+        v["picks"][0]["sent"] == "stopped" && v["aside"]["undone"] == 1
+    });
+    assert_eq!(seen["total"], 5, "the no is no pick of its own");
     fixture.says("Harbour, delete the new one.");
     let seen = wait("waiting", dash.1, |v| {
         v["total"] == 6 && v["picks"][0]["sent"] == "waiting"

@@ -12,7 +12,7 @@ import { bindSpeechOutputRouting, withSpeechOutputRouting } from "./lib/speech-o
 import { normalizeTtsProvider, usesDaemonPlayback, playDaemonSpeech } from "./lib/tts.js";
 import { withSpeechControl } from "./lib/speech-control.js";
 import { parseEnvStyleArgs } from "./lib/env-args.js";
-import { namedConnection, namedVoice, withNamedVoice } from "./lib/named-voices.js";
+import { leaveNamedVoice, namedConnection, namedVoice, ownDelivery, withNamedVoice } from "./lib/named-voices.js";
 import { azureAuthSettings, normalizeAzureAuth } from "./lib/azure-speech-auth.js";
 import { selectTtsProvider, rejectSurfaceAuthKeys, bindAudioProviders } from "./lib/audio-providers.js";
 import {
@@ -136,9 +136,10 @@ function booleanValue(value, name) {
 }
 
 export function applyReadConfigValues(current, values = {}, env = process.env, { voices } = {}) {
-  const next = { ...current };
+  const typed = values;
+  const next = own(values, "voice") ? leaveNamedVoice(current) : { ...current };
   const named = own(values, "voice") ? namedVoice(values.voice, { env, list: voices }) : undefined;
-  if (named) values = withNamedVoice(values, named);
+  if (named) { next.beforeVoice = ownDelivery(next); values = withNamedVoice(values, named, next); }
   const known = new Set([
     "provider", "command", "voice", "lang", "speed", "style", "styledegree", "style_degree",
     "embedding", "speaker", "speakerprofileid", "speaker_profile_id",
@@ -219,6 +220,7 @@ export function applyReadConfigValues(current, values = {}, env = process.env, {
   if (onDelayKey) next.onDelay = booleanValue(values[onDelayKey], "on_delay");
   const onSendKey = own(values, "on_send") ? "on_send" : (own(values, "onsend") ? "onsend" : null);
   if (onSendKey) next.onSend = booleanValue(values[onSendKey], "on_send");
+  if (next.beforeVoice) next.beforeVoice = { ...next.beforeVoice, ...ownDelivery(next, typed) };
   return next;
 }
 

@@ -115,7 +115,7 @@ test("a question is asked whatever is wrong with what it shows, and says so", as
 
 test("a blocking question carries the same", async () => {
   await session(async ({ tools, store, api }) => {
-    const waiting = tools({ next: true }).interactive_choice.execute(
+    const waiting = tools({ next: true }).ask_user.execute(
       { question: "Go?", recommended: "1", choices: [{ label: "yes" }, { label: "no" }], attachments: ["fix.diff"] },
       {
         ...api,
@@ -123,7 +123,7 @@ test("a blocking question carries the same", async () => {
       },
       {},
     );
-    assert.equal((await waiting).output[0].text, "selected 1: yes");
+    assert.equal((await waiting).output[0].text, "yes");
     assert.equal(store.question(5).recommended, "yes");
     assert.equal(store.question(5).attachments[0].type, "diff");
   }, { sessionId: "" });
@@ -136,8 +136,10 @@ test("the parameters are offered with the next Pi update; today's tools are unch
     for (const name of ["interactive_choice", "async_choice"]) {
       assert.equal(JSON.stringify(now[name].parameters).includes("attachments"), false);
       assert.equal(JSON.stringify(now[name].parameters).includes("recommended"), false);
+    }
+    for (const name of ["ask_user", "async_choice"]) {
       assert.ok(next[name].parameters.properties.recommended && next[name].parameters.properties.attachments);
-      assert.ok(next[name].parameters.properties.choices.items.properties.attachments);
+      assert.ok((next[name].parameters.properties.choices.items.anyOf?.[1] ?? next[name].parameters.properties.choices.items).properties.attachments);
     }
     assert.ok(next.async_choice.parameters.properties.questions.items.properties.attachments);
   });
@@ -218,6 +220,25 @@ test("a card names what it cannot draw, cuts a long diff, and passes on no termi
   const none = new ChoiceCard({ kit: { ...kit, getCapabilities: () => ({ images: null }) }, theme, question, options: question.choices, media: async (uri) => ({ data: uri, mimeType: "image/png" }), done() {} });
   await settle();
   assert.match(none.render(80).join("\n"), /\[picture: Compact shot\] \(this terminal draws none\)/);
+});
+
+test("a card fits the terminal: smaller pictures and diffs, never the choices or the keys", async () => {
+  const diff = Array.from({ length: 30 }, (_, index) => `+line ${index}`).join("\n");
+  const picture = (uri) => ({ type: "image", uri, mimeType: "image/png", title: uri });
+  const tall = { ...question, attachments: [picture("now")], choiceAttachments: { Compact: [picture("after"), { type: "diff", text: diff, title: "fix.diff" }] } };
+  // A picture as tall as it may be.
+  const sized = { ...kit, Image: class { constructor(data, _type, _theme, options) { this.rows = options.maxHeightCells; this.data = data; } render() { return Array.from({ length: this.rows }, (_, index) => `<${this.data} ${index + 1}/${this.rows}>`); } } };
+  const lines = async (rows) => {
+    const card = new ChoiceCard({ kit: sized, tui: { terminal: { rows }, requestRender() {} }, theme, question: tall, options: question.choices, media: async (uri) => ({ data: uri, mimeType: "image/png" }), done() {} });
+    await settle();
+    return card.render(80);
+  };
+  assert.ok((await lines(90)).includes(" <after 14/14>"), "full size where there is room");
+  for (const rows of [60, 50, 40, 32]) assert.ok((await lines(rows)).length <= rows - 7, `${rows} rows`);
+  assert.ok((await lines(50)).some((line) => line.startsWith(" <after")), "still pictures in 50 rows");
+  assert.ok((await lines(32)).some((line) => line.includes("no room to draw it")), "names where there is no room");
+  const low = (await lines(12)).slice(0, 12).join("\n");
+  for (const text of ["Which header?", "▸ Compact", "Tall · recommended", "enter answer"]) assert.ok(low.includes(text), `${text} in twelve rows`);
 });
 
 test("only a question with something to show has a card", () => {

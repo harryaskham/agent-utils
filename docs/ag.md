@@ -54,6 +54,7 @@ The dash opens here since ag 0.19, on the agents that **stopped short**: a faile
 
 ![Sessions](assets/ag/sessions/sessions-dark-1440x900.png)
 
+- **The filter takes rules**: `model:neon idle:>14d name:*(imported)` lists who they are and selects them all in one press. `ag sessions set --rule '…'` shows them, and changes them once `--expect` says how many. A changed model or thinking level, a new name and an archived session have an **Undo** ([terms](../ag/README.md#picking-sessions-by-rule)).
 - **Every change is the session's own**: `conversation.configure` for the model and level, and its `/context`, `/thoughts` and `/caco-agent-register` commands, sent only where the session lists them, so nothing reaches an agent as a prompt by mistake. A message that starts with `!` or with one of pi-daemon's built-in commands is refused.
 - **Loops** has a Stop on each row and Resume on a paused goal (`ag loops stop|resume`).
 - **`/caco-agent-deregister`** is new in agent-utils: the operator's command (no tool) to remove a session's Cacophony visiting registration. The session then stays unregistered, whatever auto-registration says, until `/caco-agent-register`. [Details](cacophony-runtime.md#deregistering).
@@ -64,6 +65,7 @@ The dash opens here since ag 0.19, on the agents that **stopped short**: a faile
 | | |
 | --- | --- |
 | Sessions | [list](assets/ag/sessions/sessions-dark-1440x900.png), [light](assets/ag/sessions/sessions-light-1440x900.png), [phone](assets/ag/sessions/sessions-phone-390x844.png), [phone, panel](assets/ag/sessions/sessions-phone-edit-390x844.png) |
+| A rule | [every idle Fable agent, selected](assets/ag/sessions/sessions-rule-dark-1440x900.png) |
 | A change | [several agents](assets/ag/sessions/sessions-edit-dark-1440x900.png), [refused in part](assets/ag/sessions/sessions-refused-dark-1440x900.png), [a message](assets/ag/sessions/sessions-message-dark-1440x900.png) |
 | Loops | [Stop and Resume](assets/ag/sessions/loops-controls-dark-1440x900.png) |
 | Speech | [phone](assets/ag/switchboard/switchboard-speech-390x844.png) |
