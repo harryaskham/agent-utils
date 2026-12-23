@@ -136,6 +136,8 @@ function durableResult(result) {
     ...both(content),
     ...(result.details === undefined ? {} : { details: result.details }),
     ...(result.isError === true ? { isError: true } : {}),
+    // Pi's `terminate`: the run ends with this round when every call of it asks so.
+    ...(result.terminate === true ? { control: { terminate: true } } : {}),
   };
 }
 
