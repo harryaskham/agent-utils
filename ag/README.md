@@ -267,7 +267,7 @@ ag sessions leave -a tidy           # fine as it is: not listed until it next wo
 | `cut` | Its last run was stopped, in the last three days. Workers of a Cacophony flow are left out: their runner stops them. |
 | `asked` | Its last reply ends on a question to the operator, in the last three days. One asked with a question card is in **Choices** instead, and one in reply to another agent is for that agent. |
 
-`next` says what it needs: `continue`, `model` (its own isn't available: choose another) or `reply`. An agent that finished, or that will go on when something happens, is not listed.
+`next` says what it needs: `continue`, `model` (its own isn't available: choose another) or `reply`. An agent that finished, that ended its turn with `end_quietly`, or that will go on when something happens, is not listed.
 
 ag never sends "continue" by itself. A press sends it with `whenBusy: reject`, so an agent that is already working gets nothing more. **Leave** is pi-daemon's read mark (`session.mark`), which the agent's next run clears.
 

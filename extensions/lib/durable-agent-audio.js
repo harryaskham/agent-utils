@@ -55,6 +55,7 @@ import { ttsFeedEnabled } from "./privacy.js";
 import { artifactIdentity } from "./artifact-state.js";
 import { callOutput, callOutputFrom, callSpeechOverrides, describeCallOutput, isCallConversation, noteSpeechActivity, setCallOutput } from "./call-audio.js";
 import { sessionLabel, speechStreamName } from "./stream-names.js";
+import { END_QUIETLY_TOOL, endsQuietly } from "./quiet-turn.js";
 import { spokenSessionName } from "./tts-prefix.js";
 
 export const DURABLE_AUDIO_SETTINGS_KEY = "settings";
@@ -778,6 +779,8 @@ export function createDurableAgentAudio({
     const message = eventAssistantMessage(event);
     if (!message) return;
     const calls = assistantToolCalls(message);
+    // Nothing to report: neither this reply nor a line still being made for the turn is spoken.
+    if (endsQuietly(calls)) return supersedeNarration(session);
     const text = assistantPlainText(message);
     const key = messageKey(event, message, text);
     const narratedCalls = calls.filter((call) => call.name !== ASK_USER_TOOL);
@@ -830,7 +833,7 @@ export function createDurableAgentAudio({
     }
     // A script can emit many nested starts at once. Its batch already
     // owns narration; children aren't missing top-level assistant turns.
-    if (event.parentToolCallId) return;
+    if (event.parentToolCallId || name === END_QUIETLY_TOOL) return;
     // A tool whose assistant message was coalesced away still gets a before line.
     if (!session.narrate.enabled || !phaseEnabled(session.narrate.phases, "before") || !id) return;
     if (session.batches.has(id) || session.ledger.has(`start:${id}`)) return;

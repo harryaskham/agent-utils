@@ -572,6 +572,26 @@ test("/narrate falls back from missing reasoning summary to the main model pream
   assert.equal(inference.length, 1);
 });
 
+test("a turn ended with end_quietly is neither spoken nor narrated", async () => {
+  for (const mode of ["tts", "narrate"]) {
+    const spoken = [];
+    const speech = {
+      getConfig: () => ({ provider: "azure", voice: "MAI-Voice-2", lang: "en-GB", speed: 1, embedding: null, style: null, styleDegree: null, backend: "pulse", device: null }),
+      apply() {}, interrupt() {}, dispose() {},
+      async speak(text, overrides) { spoken.push(said(text, overrides)); },
+    };
+    let asked = 0;
+    const h = harness({ speech, runTextTurn: async () => { asked += 1; return { text: "I am checking.", model: DEFAULT_NARRATION_MODEL }; }, persistedSettings: { tts: { enabled: mode === "tts" }, narrate: { enabled: mode === "narrate" } } });
+    const quiet = { type: "toolCall", id: "q", name: "end_quietly", arguments: { why: "no change" } };
+    h.emit("message_end", { message: { role: "assistant", timestamp: 1, content: [{ type: "text", text: "Nothing has changed." }, quiet] } });
+    h.emit("tool_execution_end", { toolCallId: "q", toolName: "end_quietly", result: { content: [] }, isError: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual([spoken, asked, h.sent.length], [[], 0, 0], mode);
+    h.emit("message_end", { message: { role: "assistant", timestamp: 2, content: [{ type: "text", text: "The build failed." }] } });
+    if (mode === "tts") await waitFor(() => spoken.length === 1);
+  }
+});
+
 test("/narrate batches parallel tools into one pre/post summary, speaks both, and injects no-trigger next-turn context", async () => {
   const spoken = [];
   const spokenOverrides = [];
