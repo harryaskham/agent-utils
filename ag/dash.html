@@ -371,6 +371,27 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 #sb-speech .se-apply{grid-column:1/-1;grid-template-columns:minmax(0,1fr);position:sticky;bottom:0;margin:16px -16px 0;padding:10px 16px 12px;background:var(--raised)}
 #sb-speech .se-apply .line{align-items:center}#sb-speech .se-apply .primary{flex:0 1 220px;margin-left:auto;order:2}
 #sb-speech .se-apply .ghost{order:3}#sb-speech .se-apply .what{flex:1 1 0;min-width:0;font:12px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sb-defaults[aria-expanded=true]{border-color:var(--accent);color:var(--accent);background:var(--select)}
+#sb-defs{position:absolute;right:var(--gut);top:54px;z-index:6;width:min(760px,calc(100% - 24px));max-height:calc(100% - 66px);overflow:auto;border:1px solid var(--line2);border-radius:12px;background:var(--raised);box-shadow:0 18px 50px #0007}
+#sb-defs[hidden]{display:none}
+#sb-defs .df{display:grid;grid-template-columns:176px minmax(0,1fr) 74px 190px 106px;gap:0 14px;align-items:center;min-height:38px;padding:0 16px;border-bottom:1px solid var(--line)}
+#sb-defs .df>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sb-defs .df.head{position:sticky;top:0;z-index:1;background:var(--raised);min-height:38px;font:600 11px var(--mono);letter-spacing:.07em;text-transform:uppercase;color:var(--faint)}
+#sb-defs .df .val{display:block;justify-self:start;max-width:100%;height:28px;padding:0 8px;margin-left:-8px;border-color:transparent;background:none;font:12.5px var(--mono);color:var(--ink);text-align:left}
+#sb-defs .df .val:hover,#sb-defs .df .val[aria-expanded=true]{border-color:var(--line2);background:var(--select)}
+#sb-defs .df .val.unset{color:var(--faint)}
+#sb-defs .df .fo{font:12.5px var(--mono);color:var(--muted)}#sb-defs .df .fo i{display:none;font-style:normal}#sb-defs .df.head .icon{justify-self:end;width:28px;height:28px;margin-right:-6px}
+#sb-defs .df .ow{font:12.5px var(--mono);color:var(--muted)}#sb-defs .df .ow b{font-weight:600;color:var(--warn)}
+#sb-defs .df button.ow{justify-self:start;justify-content:flex-start;display:block;height:28px;padding:0 8px;margin-left:-8px;max-width:100%;border-color:transparent;background:none}
+#sb-defs .df button.ow:hover,#sb-defs .df button.ow[aria-expanded=true]{border-color:var(--line2);background:var(--select)}
+#sb-defs .df .back{justify-self:end;height:28px;padding:0 10px}
+#sb-defs .dx{padding:10px 16px 12px;border-bottom:1px solid var(--line);background:var(--bg)}
+#sb-defs .dx .line{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#sb-defs .dx .line input{flex:1 1 200px;min-width:0}
+#sb-defs .dx p{margin:8px 0 0;font-size:12.5px;color:var(--muted)}
+#sb-defs .dx .who{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:2px 18px;margin:0;padding:0;list-style:none;max-height:168px;overflow:auto;font-size:13px}
+#sb-defs .dx .who li{display:flex;gap:8px;min-width:0}#sb-defs .dx .who b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sb-defs .dx .who span{align-self:center;font:12px var(--mono);color:var(--warn);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#sb-defs .foot{margin:0;padding:10px 16px 12px;font-size:12.5px;color:var(--muted)}#sb-defs .foot.bad{color:var(--bad)}#sb-defs .foot button{height:auto;padding:0;border:0;background:none;color:var(--accent);font:inherit}
 #sb-board{overflow:auto;min-height:0;overscroll-behavior:contain;user-select:none;-webkit-user-select:none}
 #sb-grid{position:relative;display:grid;grid-template-columns:minmax(150px,230px) minmax(260px,520px) minmax(170px,280px);justify-content:space-between;gap:0 clamp(40px,9vw,170px);padding:14px var(--gut) 44px;min-height:100%}
 #sb-wires{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:visible}
@@ -480,6 +501,10 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
   #sb-speech{left:8px;right:8px;bottom:8px;transform:none;width:auto;max-height:calc(100% - 16px);grid-template-columns:minmax(0,1fr);padding:14px 14px 0}
   #sb-speech .nar{margin-top:18px}#sb-speech .sf input{height:38px;font-size:16px}#sb-speech .sf .line button{width:38px;height:38px}
   #sb-speech .se-apply{margin:16px -14px 0;padding:10px 14px calc(12px + var(--safe-b))}#sb-speech .se-apply .what{display:none}#sb-speech .se-apply .primary{flex:1 1 0}
+  #sb-defs{left:8px;right:8px;top:8px;width:auto;max-height:calc(100% - 16px)}
+  #sb-defs .df{grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:8px 14px}#sb-defs .df.head{padding:4px 14px}#sb-defs .df.head span{display:none}#sb-defs .df.head span:first-child{display:block}#sb-defs .df.head .icon{width:36px;height:36px}#sb-defs .df .fo i{display:inline}
+  #sb-defs .df .val{justify-self:end;margin:0 -8px 0 0;height:34px}#sb-defs .df .fo{grid-column:1;grid-row:2}#sb-defs .df .ow{grid-column:1;grid-row:3;height:30px}#sb-defs .df span.ow{display:none}
+  #sb-defs .df .back{grid-column:2;grid-row:2/4;height:36px;align-self:center}#sb-defs .dx{padding:10px 14px 12px}
   .sbbar{gap:6px}.sbbar input{width:110px;flex:1 1 110px}.sbbar .spacer{display:none}#sb-status{flex:1 1 0}
   #sb-tools-toggle{display:inline-flex}#sb-tools{display:none;flex-basis:100%;flex-wrap:wrap;gap:6px}#sb-tools.open{display:flex}
   .sbsel{gap:5px;padding:6px 8px;bottom:10px}.sbsel select{max-width:92px}
@@ -641,6 +666,7 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
       <select id="sb-mode" aria-label="Voice input a microphone starts" title="What plugging a microphone in starts"><option value="call">call</option><option value="stt">stt</option><option value="ptt">ptt</option></select>
       <select id="sb-mic" aria-label="Microphone for an agent's mic button" title="The microphone an agent's mic button plugs in"></select>
       <button id="sb-exclusive" aria-pressed="true" title="One agent per microphone: plugging it in hangs the others up">One at a time</button>
+      <button id="sb-defaults" aria-expanded="false" aria-controls="sb-defs" title="How an agent speaks when it keeps nothing of its own, and who keeps their own">Defaults</button>
       <button id="sb-probe" title="Ask the agents whose routes are assumed (dashed) for their own /tts and /narrate status. Each sees a notice.">Probe</button>
       <button id="sb-repin" title="Renumber the slots: the agents live now, busiest first">Repin</button>
     </div>
@@ -660,6 +686,7 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
     <button id="sb-do-probe" title="Ask these agents for their own status">Probe</button>
     <button id="sb-clear" title="Clear the selection (Esc)">Clear</button>
   </div>
+  <div id="sb-defs" hidden role="dialog" aria-label="Speech defaults"></div>
   <form id="sb-speech" hidden aria-label="How the selected agents speak" autocomplete="off"></form>
 </section>
 </main>

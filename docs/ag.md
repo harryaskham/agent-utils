@@ -60,6 +60,10 @@ The dash opens here since ag 0.19, on the agents that **stopped short**: a faile
 - **`/caco-agent-deregister`** is new in agent-utils: the operator's command (no tool) to remove a session's Cacophony visiting registration. The session then stays unregistered, whatever auto-registration says, until `/caco-agent-register`. [Details](cacophony-runtime.md#deregistering).
 - **The Switchboard sets how agents sound**, not only where: the selection's **Speech** panel (and `ag switchboard set`) changes voice, speed, style, prefix and suffix, spoken questions, the [priority threshold](tts-narration.md#priority-filtering) (`--priority p1` admits P0 and P1; filtered lines stay in the TTS tab), the rewrite profile each line goes through (the profiles Pi's `agentUtils.tts.rewrite` names here; `--rewrite`), and narration's phases, speed, style and summaries, without changing whether an agent speaks. A row says what is the agent's own.
 
+- **Change a default once, and every agent follows**: the Switchboard's **Defaults** lists each speech default with who follows it, who keeps a copy of it and who differs. Changing one there edits Pi's settings and pushes them, so every node has it within minutes, and **Bring back** has the others follow again (`ag switchboard defaults`, `set --default`, `follow`; [details](../ag/README.md#defaults-and-who-follows-them)).
+
+![The speech defaults, and who follows them](assets/ag/switchboard/switchboard-defaults-dark-1440x900.png)
+
 ![Speech settings on the Switchboard](assets/ag/switchboard/switchboard-speech.png)
 
 | | |
@@ -69,6 +73,7 @@ The dash opens here since ag 0.19, on the agents that **stopped short**: a faile
 | A change | [several agents](assets/ag/sessions/sessions-edit-dark-1440x900.png), [refused in part](assets/ag/sessions/sessions-refused-dark-1440x900.png), [a message](assets/ag/sessions/sessions-message-dark-1440x900.png) |
 | Loops | [Stop and Resume](assets/ag/sessions/loops-controls-dark-1440x900.png) |
 | Speech | [phone](assets/ag/switchboard/switchboard-speech-390x844.png) |
+| Defaults | [phone](assets/ag/switchboard/switchboard-defaults-390x844.png) |
 
 For other clients the routes are additive: `GET /api/sessions` and `/api/sessions/events`, `POST /api/sessions/set`, `/api/sessions/act`, `/api/loops/send` and `/api/switchboard/set`; `sessions` in `/api/state` and in the `summary` event; `paused` on a goal; `speech` on a switchboard agent. The captures are from `scripts/ag-dash-sessions-qa.mjs` ([receipt](assets/ag/sessions/receipt.json), [contract](../ag/sessions-acceptance.json)) and `scripts/ag-dash-switchboard-qa.mjs`: fake pi-daemons, never the fleet. Details: [sessions](../ag/README.md#sessions-ag-sessions), [the switchboard](../ag/README.md#speech-switchboard-ag-switchboard).
 

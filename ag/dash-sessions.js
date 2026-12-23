@@ -554,6 +554,8 @@ document.addEventListener('keydown',e=>{
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden)shut();else open()});
 window.agSessions={
+  /** Open the tab on what a rule finds. */
+  find(rule){$('tab-sessions').click();const box=$('ss-filter');box.value=rule;box.dispatchEvent(new Event('input',{bubbles:true}))},
   visibility(on){visible=on;if(on)open();else shut();status()},
   async refresh(){try{const r=await fetch('/api/sessions?fresh=1',{credentials:'same-origin',cache:'no-store'});if(r.ok)apply(await r.json())}catch{}},
   close(){closed=true;shut()},

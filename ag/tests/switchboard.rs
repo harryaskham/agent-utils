@@ -1162,3 +1162,175 @@ fn the_dash_without_the_switchboard_serves_none() {
     assert!(fixture.submits().is_empty());
     assert!(!fixture.roster().exists());
 }
+
+/// A git checkout of Pi's settings with an upstream, as every node of the
+/// fleet has one, and a second checkout of the same: another node.
+fn share_settings(fixture: &Fixture) -> (PathBuf, PathBuf) {
+    let root = fixture.temp.path();
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .env("HOME", root)
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    std::fs::write(
+        root.join(".gitconfig"),
+        "[user]\n name = Test\n email = test@example.com\n[init]\n defaultBranch = main\n[pull]\n rebase = true\n",
+    )
+    .unwrap();
+    let (here, other) = (root.join("collective"), root.join("other-node"));
+    git(root, &["init", "--quiet", "--bare", "origin.git"]);
+    git(root, &["clone", "--quiet", "origin.git", "collective"]);
+    let settings = root.join("pi-settings.json");
+    let kept = here.join("settings.json");
+    let value: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    std::fs::write(&kept, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    std::fs::remove_file(&settings).unwrap();
+    std::os::unix::fs::symlink(&kept, &settings).unwrap();
+    git(&here, &["add", "."]);
+    git(&here, &["commit", "--quiet", "-m", "settings"]);
+    git(&here, &["push", "--quiet", "-u", "origin", "main"]);
+    git(root, &["clone", "--quiet", "origin.git", "other-node"]);
+    (here, other)
+}
+
+#[test]
+fn a_default_changes_for_who_follows_it_and_the_rest_are_brought_back() {
+    let fixture = Fixture::new(Fake::default());
+    let (here, other) = share_settings(&fixture);
+    let at = |dir: &std::path::Path| std::fs::read_to_string(dir.join("settings.json")).unwrap();
+    {
+        // One keeps today's default as its own, one another value.
+        let mut fake = fixture.fake.lock().unwrap();
+        fake.speech.push((
+            "chord-a".into(),
+            json!({"version": 1, "tts": {"speech": {"sink": "vsink_tts"}, "priority": "p1"}}),
+        ));
+        let b = fake.speech.iter_mut().find(|(id, _)| id == "chord-b");
+        b.unwrap().1["tts"]["priority"] = json!("p3");
+    }
+    let row = |setting: &str| {
+        let (_, listed) = fixture.json(&["switchboard", "defaults"]);
+        let rows = listed["data"].as_array().unwrap().clone();
+        let row = rows.iter().find(|r| r["setting"] == setting).unwrap();
+        ["value", "follow", "copies", "differ"].map(|key| row[key].clone())
+    };
+    assert_eq!(
+        row("tts priority"),
+        [json!("p3"), json!(3), json!(1), json!(1)]
+    );
+    assert_eq!(
+        row("tts sink"),
+        [json!("vsink_tts"), json!(4), json!(1), json!(0)]
+    );
+
+    // Changed once: here, in the shared repository, and so on every node that pulls.
+    let before = at(&here);
+    let (code, done) = fixture.json(&["switchboard", "set", "--default", "--priority", "P1"]);
+    assert_eq!(code, 0, "{done}");
+    assert_eq!(
+        (&done["data"]["shared"], &done["data"]["changed"]),
+        (
+            &json!("collective main"),
+            &json!([{"setting": "tts priority", "from": "p3", "to": "p1"}])
+        )
+    );
+    let pull = Command::new("git")
+        .env("HOME", fixture.temp.path())
+        .arg("-C")
+        .arg(&other)
+        .args(["pull", "--quiet"])
+        .status()
+        .unwrap();
+    assert!(pull.success());
+    assert_eq!(at(&here), at(&other), "another node has it");
+    let value: Value = serde_json::from_str(&at(&here)).unwrap();
+    assert_eq!(value["agentUtils"]["tts"]["priority"]["threshold"], "p1");
+    assert_eq!(
+        at(&here).lines().filter(|l| !before.contains(*l)).count(),
+        1,
+        "one line is new"
+    );
+    assert_eq!(
+        row("tts priority"),
+        [json!("p1"), json!(3), json!(1), json!(1)]
+    );
+    assert!(fixture.submits().is_empty(), "no agent was told anything");
+
+    // The two that kept their own come back, once their number is said.
+    let (code, refused) = fixture.json(&["switchboard", "follow", "tts priority"]);
+    assert_ne!(code, 0);
+    assert!(
+        refused.to_string().contains("2 agents keep their own"),
+        "{refused}"
+    );
+    assert!(fixture.submits().is_empty());
+    let (code, sent) = fixture.json(&["switchboard", "follow", "tts priority", "--expect", "2"]);
+    assert_eq!(code, 0, "{sent}");
+    let mut told = fixture.submits();
+    told.sort();
+    assert_eq!(
+        pair(&told),
+        [
+            ("chord-a", "/tts default priority"),
+            ("chord-b", "/tts default priority")
+        ]
+    );
+    assert_eq!(
+        row("tts priority"),
+        [json!("p1"), json!(5), json!(0), json!(0)]
+    );
+
+    // A change someone else left there is not swept up with this one.
+    std::fs::write(here.join("settings.json"), format!("{}\n", at(&here))).unwrap();
+    let (code, refused) = fixture.json(&["switchboard", "set", "--default", "--speed", "1.5"]);
+    assert_ne!(code, 0);
+    assert!(refused.to_string().contains("not committed"), "{refused}");
+    assert!(!at(&here).contains("1.5"));
+}
+
+#[test]
+fn the_dash_changes_a_default_and_brings_agents_back() {
+    let fixture = Fixture::new(Fake::default());
+    let (_server, address) = dash(&fixture, &[]);
+    let same = "x-ag-dash: 1";
+    let ask = json!({"narrate": {"phases": "both"}});
+    let (status, _) = post_json(address, "/api/switchboard/default", &[], &ask);
+    assert_eq!(status, 403, "another site cannot change it");
+    let (status, done) = post_json(address, "/api/switchboard/default", &[same], &ask);
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        done["default"]["shared"],
+        Value::Null,
+        "no checkout: this machine only"
+    );
+    let row = |board: &Value, setting: &str| {
+        let rows = board["defaults"].as_array().unwrap();
+        rows.iter()
+            .find(|r| r["setting"] == setting)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row(&done["board"], "narrate phases")["value"], "both");
+    // chord-b narrates on a sink of its own.
+    let sink = row(&done["board"], "narrate sink");
+    assert_eq!((&sink["follow"], &sink["differ"]), (&json!(4), &json!(1)));
+    let back = json!({"settings": ["narrate sink"], "expect": 1});
+    let (status, sent) = post_json(address, "/api/switchboard/follow", &[same], &back);
+    assert_eq!((status, &sent["sent"]), (200, &json!(1)), "{sent}");
+    assert_eq!(
+        pair(&fixture.submits()),
+        [("chord-b", "/narrate default sink")]
+    );
+    assert_eq!(row(&sent["board"], "narrate sink")["differ"], 0);
+    let (status, _) = post_json(address, "/api/switchboard/follow", &[same], &back);
+    assert_eq!(status, 400, "nobody is left to bring back");
+}
