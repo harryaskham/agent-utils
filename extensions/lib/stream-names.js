@@ -12,11 +12,15 @@ export function sessionLabel({ name, sessionId } = {}) {
   return id ? id.slice(0, 8) : "";
 }
 
-/** `/KIND:LABEL` (or `/KIND` without a label), safe as a Pulse client or stream name. */
+/**
+ * `/KIND:LABEL` (or `/KIND` without a label), safe as a Pulse client or stream name. ASCII only: a
+ * client in a plain locale (LANG=C) cannot name itself otherwise, and Pulse then shows `(null)`.
+ */
 export function speechStreamName(kind, label) {
   const base = `/${String(kind ?? "").replace(/^\/+/, "")}`;
   const clean = String(label ?? "")
     .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/[^\x20-\x7e]+/g, " ")
     .trim()
     .replace(/\s+/g, "-")
     .slice(0, MAX_LABEL);
