@@ -17,6 +17,8 @@
 // `(args, api, context)`: `api.callId`, `api.conversationId` and `api.env`
 // (the session's ExecutionEnv: `cwd` and `exec`), and `context.abortSignal`.
 import { audioDescribeTool, describeAudio, readSessionAudio } from "./audio-describe.js";
+import { nextTools } from "./next-tools.js";
+import { describeVideo, videoDescribeTool, withSessionVideo } from "./video-describe.js";
 import { audioModelsFromSettings, DAEMON_SESSION_MEDIA_SYMBOL } from "./voice-audio-input.js";
 import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -127,6 +129,18 @@ function archiveLine(receipts, disabledHint, synced) {
   if (receipts.stored[0]) return `Archived as ${receipts.stored[0].id} (${synced}).`;
   if (receipts.errors[0]) return `Archive failed: ${receipts.errors[0]}`;
   return receipts.root === null ? `Archive disabled (incognito or ${disabledHint}=0).` : "";
+}
+
+/** The session's models, as audio_describe and video_describe ask them. */
+function sessionRegistry({ models }) {
+  const bridge = globalThis[DAEMON_SESSION_MEDIA_SYMBOL];
+  return {
+    find(provider, id) {
+      const model = models?.getModel(provider, id);
+      return model && bridge?.supportsAudio?.(model) !== false ? model : undefined;
+    },
+    complete: (model, input, options) => models.completeSimple(model, input, options),
+  };
 }
 
 /**
@@ -406,16 +420,8 @@ export function createDurableMedia({
     {
       ...audioDescribeTool,
       execute(args, api, context) {
-        const models = api.models;
-        const bridge = globalThis[DAEMON_SESSION_MEDIA_SYMBOL];
         return describeAudio(args, {
-          registry: {
-            find(provider, id) {
-              const model = models?.getModel(provider, id);
-              return model && bridge?.supportsAudio?.(model) !== false ? model : undefined;
-            },
-            complete: (model, input, options) => models.completeSimple(model, input, options),
-          },
+          registry: sessionRegistry(api),
           read: (path) => readSessionAudio(path, api.env, context),
           audioModels: audioModelsFromSettings({}, env),
           ffmpeg: executables.ffmpeg,
@@ -445,6 +451,18 @@ export function createDurableMedia({
       execute: capture,
     },
   ];
+
+  // Last, and only from the next Pi update on, so no open conversation's tools change before.
+  if (nextTools("durable", { env })) tools.push({
+    ...videoDescribeTool,
+    execute: (args, api, context) => describeVideo(args, {
+      registry: sessionRegistry(api),
+      withFile: (path, use, stop) => withSessionVideo(path, use, stop, api.env, context),
+      audioModels: audioModelsFromSettings({}, env),
+      ffmpeg: executables.ffmpeg, ffprobe: executables.ffprobe,
+      signal: context?.abortSignal,
+    }),
+  });
 
   return {
     tools,

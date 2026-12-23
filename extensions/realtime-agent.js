@@ -83,10 +83,11 @@ import { spawnSync } from "node:child_process";
 
 import { parseEnvStyleArgs } from "./lib/env-args.js";
 import { sttEnvUpdates } from "./lib/stt-session-values.js";
-import { installAudioRead } from "./lib/audio-file.js";
+import { installAudioRead, tellRead } from "./lib/audio-file.js";
+import { nextTools } from "./lib/next-tools.js";
 import { LocalVideoStore, videoStoreDirectory } from "./lib/local-video-store.js";
 import { VIDEO_USAGE } from "./lib/video-watch.js";
-import { expandVideos } from "./lib/video.js";
+import { expandVideos, finishVideos, supportsVideoInput } from "./lib/video.js";
 import { localAudioStream } from "./lib/local-audio-stream.js";
 import { setCallOutput as publishSpeechOutput, describeCallOutput } from "./lib/call-audio.js";
 import { effectiveLocalMic, overlayCommand, planLocalVoice, splitLocalVoiceValues } from "./lib/local-voice.js";
@@ -3149,19 +3150,18 @@ export default function realtimeAgentExtension(pi) {
   pi.on("before_provider_request", async (event, ctx) => {
     if (!modelSupportsAudioInput(ctx?.model, localAudioModels)) return undefined;
     const store = getLocalAudioStore(ctx);
-    const canWatch = ctx.model.input?.includes("image");
     const movie = getVideoStore(ctx);
-    const expanded = canWatch ? await expandVideos(event.payload, "voice-audio://", (id) => movie.read(id),
-      (ref) => localAudioMarkerText({ label: "soundtrack.ogg", id: ref.uri.slice("voice-audio://".length), mimeType: "audio/ogg", size: ref.size }),
-      ctx.model.inputLimits?.images?.maxPerRequest) : event.payload;
-    const replaced = await rewriteLocalTuiAudioPayload(expanded, async (id) => await store.read(id) ?? movie.read(id),
-      ctx.model.id?.toLowerCase() === "gpt-6.3-astra" ? ASTRA_AUDIO_LIMITS : undefined, audioDurations, audioRecovery);
-    if (audioReadInstalled && Array.isArray(replaced?.tools) && replaced.tools.some((t) => t.name === "read" && t.type === "function")) {
-      return { ...replaced, tools: replaced.tools.map((t) => t.name === "read" && t.type === "function"
-        ? { ...t, description: t.description + " Also reads audio files (WAV, MP3, Ogg/Opus, FLAC, M4A, WebA, .pcm s16le mono 24 kHz) as native audio." +
-          (canWatch ? " Video (MP4/MOV/MKV/WebM/AVI/MPEG): timed sampled frames and sound; offset and limit in seconds, default first 300s. Shorter excerpts give denser samples." : "") }
-        : t) };
-    }
+    const native = supportsVideoInput(ctx.model);
+    const expanded = ctx.model.input?.includes("image") ? await expandVideos(event.payload, "voice-audio://", (id) => movie.read(id),
+      (ref, seconds) => {
+        const id = ref.uri.slice("voice-audio://".length);
+        // Known from the video itself, so a resumed session need not decode it to measure it.
+        if (ref.mimeType === "audio/mp4" && !audioDurations.has(id)) audioDurations.set(id, Math.ceil(seconds * 1000));
+        return localAudioMarkerText({ label: "soundtrack", id, mimeType: ref.mimeType, size: ref.size });
+      }, { native, maxImages: ctx.model.inputLimits?.images?.maxPerRequest }) : event.payload;
+    const heard = finishVideos(await rewriteLocalTuiAudioPayload(expanded, async (id) => await store.read(id) ?? movie.read(id),
+      ctx.model.id?.toLowerCase() === "gpt-6.3-astra" ? ASTRA_AUDIO_LIMITS : undefined, audioDurations, audioRecovery));
+    const replaced = audioReadInstalled ? tellRead(heard, native, nextTools("tui")) : heard;
     return replaced === event.payload ? undefined : replaced;
   });
 

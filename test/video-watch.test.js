@@ -4,11 +4,11 @@ import { mkdtemp, rm, writeFile, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { installAudioRead } from "../extensions/lib/audio-file.js";
+import { installAudioRead, tellRead } from "../extensions/lib/audio-file.js";
 import { controlStreams } from "../extensions/lib/audio-stream-control.js";
 import { LocalVideoStore } from "../extensions/lib/local-video-store.js";
 import { localAudioStream } from "../extensions/lib/local-audio-stream.js";
-import { expandVideos } from "../extensions/lib/video.js";
+import { expandVideos, finishVideos } from "../extensions/lib/video.js";
 import { runVideo, videoCommand } from "../extensions/lib/video-watch.js";
 
 async function folder(t) {
@@ -107,8 +107,25 @@ test("standalone read snapshots silent MP4 ranges, not the path or an invented a
   const output = result.content[0].text;
   assert.ok(!output.includes(cwd) && !output.includes("base64"));
   const payload = { input: [{ type: "function_call", name: "read", call_id: "r" }, { type: "function_call_output", call_id: "r", output }] };
-  const next = await expandVideos(payload, "voice-audio://", (id) => store.read(id), assert.fail);
-  const parts = next.input.at(-1).content;
-  assert.match(parts[0].text, /1s to 3s.*No audio track/);
-  assert.match(parts.at(-1).image_url, /^data:image\/jpeg;base64,/);
+  const next = finishVideos(await expandVideos(payload, "voice-audio://", (id) => store.read(id), assert.fail, { native: true }));
+  assert.deepEqual(next.input.slice(0, 2), payload.input);
+  const [message, call, seen] = next.input.slice(2);
+  assert.match(message.content[0].text, /1s to 3s.*It has no sound/);
+  assert.deepEqual([call.type, call.start_seconds, call.end_seconds, call.modalities], ["video_read_call", 1, 3, ["frames"]]);
+  assert.equal(seen.output.frames.length, 2 * call.frames.fps);
+  assert.match(seen.output.frames[0].image_url, /^data:image\/jpeg;base64,/);
+  assert.deepEqual(next.tools, [{ type: "video_read", execution: "client" }]);
+  await assert.rejects(tool.execute("r", { path }, undefined, undefined, { ...ctx, model: { ...ctx.model, id: "other", input: ["text", "image", "audio"] } }), /does not take video/);
+});
+
+test("standalone Astra is told that read hears and watches; tools in the input wait for the next Pi", () => {
+  const read = { type: "function", name: "read", description: "Read." }, bash = { type: "function", name: "bash", description: "Run." };
+  assert.match(tellRead({ tools: [read, bash], input: [] }, true, false).tools[0].description, /native audio.*Video/);
+  const payload = { input: [{ type: "additional_tools", tools: [bash, read] }, { role: "user", content: [] }] };
+  assert.equal(tellRead(payload, true, false), payload);
+  const told = tellRead(payload, false, true);
+  assert.equal(told.input[0].tools[0], bash);
+  assert.match(told.input[0].tools[1].description, /native audio\.$/);
+  assert.equal(told.input[1], payload.input[1]);
+  assert.ok(!("tools" in told));
 });
