@@ -351,7 +351,7 @@ one:
 | `off` | built in | the line as written |
 | `tts-friendly` | built in: tools' `speech` | merged github.com/a/b/pull/1 as five E E F |
 | `adaptive` | priority map in settings | P0 and live call replies use rules; otherwise contextual |
-| `tts-friendly-contextual` | model in settings | uses the matching local commit title when available |
+| `tts-friendly-contextual` | model in settings | says the titles of the pull request and the commit when they are known |
 | `summary`, `poetry`, `prefix`, … | `profiles` in settings | whatever the pipe prints |
 
 With `speech` 0.4, paths and slash-separated lists keep all their parts.
@@ -370,127 +370,37 @@ for a configured poem on every line. Neither goes through the map.
 `/tts rewrite default` restores automatic selection.
 
 **Contextual rewrites.** A `model` profile sends one non-streaming request to
-`OPENAI_BASE_URL/responses` using the session's `OPENAI_API_KEY`. It requests
-only `{"rewritten_text":"…"}`, checked when it arrives (a strict response schema
-made each edit several times slower), with tools disabled and `store: false`. No agent turn, browsing, PR queries or history fetch. The
-stable instructions include examples for reading tallies versus paired values.
-The input separates the original line from up to four recent text snippets
-(the same bounded context as priority), without tool results or attachments.
-Numeric merge revisions are recognised both in a linked PR announcement
-and in a revision table. If the same unmapped commit occurs twice, the
-editor must keep its four-character prefix twice. A numeric revision can
-also lead a scored platform test report or a batch confirmation followed
-by release validation. A batch number alone is not a revision cue.
-An explicit release-owner integration, a bead-linked patch going into
-a named batch, or a leading revision with isolated test results can
-identify a numeric commit. Keep recursive globs, Bazel targets and MP4
-filenames literal. Expand standalone six-digit UTC tags before validation.
-Marked task identifiers (including grouped OSWorld paths), message IDs,
-checksum fragments and file globs stay literal. They are excluded from
-commit title lookups and checked in order after editing, so a task ID
-cannot turn into a four-character commit in a mixed evaluation report.
-A main-branch range with a commit count and PR list identifies both
-revisions, even when both are all digits. A bare numeric arrow is not
-enough. In evaluation reports, “1st” immediately after a marked task ID
-means one step; a normal ordinal stays unchanged.
-Keep recursive directory globs such as `harbour/**` intact. Distinguish
-shard labels from paths and dates, including HAB tail runs and lists of
-approved shards. Preserve both endpoints of each range. Calc task IDs stay
-whole even when a later commit has the same short spelling. Step counts,
-target confidence scores and pending task lists also identify evaluation
-IDs. A merged PR and its work item or an independent test result on that
-PR can identify a numeric revision. Status codes after a determiner (“some
-404s”, “no 403s or 429s”) are responses, not seconds. UUIDs are left out and
-their label kept. Evaluation IDs in a table’s task column stay whole. A six-octet hardware address stays
-literal, even if one octet looks like a duration. A clock range in a
-table can abbreviate the final seconds (`07:54:07–17`). Film
-cues use elapsed minutes and seconds rather than clock times. A transient 503 is a response, not 503 seconds. Vote
-and night counts keep their denominators in comparison tables. Evaluation
-reports distinguish scores from stop counts and step totals. A Radeon
-890M keeps its model letter; 890M tokens is a quantity. The rules
-repeat the build prefix when a Merlin report shortens the second endpoint.
-Preserve route placeholders such as `/visits/{visit_id}/brief` and
-slash-separated pipeline lists literally. A GET brief or hosted Web status
-plural means responses, not seconds; an explicit wait remains a duration.
-Treat explicit point totals and weighted scores as fractions, but not build
-IDs or service references like `svc-hab-151/152`. A shard position is
-not a calendar date. In a transcription-error column, `13 → 20 / 50`
-shares its denominator: 13 of 50 to 20 of 50.
-A job label can accompany either a shard number or a pipeline/build ID:
-`3/18` can mean shard 3 of 18, but `649/5434624` stays a single reference.
-Elapsed deployment comparisons expand `PT75M` to 75 minutes. The
-preobserve gate report gives calls and sends, not a success fraction.
-A thread count paired with memory is two measurements, not a fraction.
-Shard labels take only one “shard”, and shortened clock windows repeat
-the minute without inventing a time zone.
-For all-digit main revisions, check each mention against its own branch,
-merge or paired-revision context. A job or record count elsewhere in the
-same report is still a number. A short UTC seconds range inherits the
-hour and minute, so 00:39:16–23Z ends at 00:39:23 UTC.
-Numeric revisions in a Merged section need the PR and version-bump
-annotation. A feature heading needs both a batch introduction and an
-explicit commit handoff. Repeated CI references retain a subject, e.g.
-“once that run finishes green”.
-Morning-brief, not-found and chart-section 404s are responses. The editor
-checks for added durations without rejecting a genuine wait in the same
-report. A named batch with a job and commit count can identify an
-all-digit revision; a job or sample count alone cannot.
-For a measured HTTP burst, counted routes like `14 POST /make-eval/spec 502s`
-report responses, not time. Keep pipeline/build references together and
-use the accompanying runs to distinguish two pipeline IDs from a test total.
-Expand each source range before comparing values, so the comma between
-`76–130,245–255` doesn't join the middle two line numbers.
-The editor keeps both keys in horizontal arrow pairs and repeats Alt for
-both bracket shortcuts. Named benchmark case scores keep the maximum,
-while independent seed readings remain separate. It keeps paired Fn
-arrows in order and compact model-size lists
-such as `Jedi-7B/3B` whole. A MIDI report ending in `stk` gives a stuck-note
-count, not a clock-tick count.
+`OPENAI_BASE_URL/responses` with the session's `OPENAI_API_KEY`, tools disabled
+and `store: false`. The model gets the line and up to four recent snippets of the
+conversation (the context priority uses), without tool results or attachments. It
+returns only `{"rewritten_text":"…"}`, which is spoken as it is, **not** passed
+through another rewrite. How notation is said is the model's decision, helped by
+the instructions and their examples in `extensions/lib/tts-contextual.js`.
 
-A verification summary such as “Verified `833135655` (297/297 on
-`qa-midi.cjs`)” identifies a revision by the scored script run. A bare
-verified count is not a revision. Benchmark changes with grouped totals
-repeat the denominator: `693→0/1,008` under “window binding” reads
-“693 of 1,008 to 0 of 1,008”.
-
-A code-marked list like `Test.kt:106,124,129` is three line numbers,
-not one large number. The editor and the value check see those lines
-separately. Literal absolute paths such as `/__proxy/*` retain their
-underscores and wildcards.
-
-For a shortened line reference like `lines 1569–71`, both the model and the
-quantity check use “lines 1569 to 1571”. A reply ending the range at 71
-instead falls back to the rules. When a release range like `0.12.1102–.1104`
-is followed by `(.1105 uploading)`, that build also keeps the `0.12` prefix.
-Short references such as `#4906–08` must retain the full endpoint (4908).
-A marked numeric Git prefix without a local title can be shortened to its
-first four spoken digits; a matching revision counter still needs its full value.
-Parenthesized commit IDs, commit lists handed to the release owner, and
-revision labels on versioned benchmark results keep the same short spelling.
-A confirmed release group, a role with a bead in a batch, or a handoff
-distinguished from a numbered PR can identify a numeric commit too.
-A test count, case count or thread ID alone is not a commit.
-A queued contribution needs a bead, another Git hash, or a release cue
-such as a patch queued for a named batch or a staged batch with a Git
-prefix in parentheses. An author name alone is not enough. MIDI reports
-like `13/13/44 clk` give note-on, note-off and clock counts, in that order.
-A labelled, backtick-quoted choice UUID becomes “choice ID”. Single-dash
-option names such as `-timeout` are flags, not negative quantities; a second
-file line reference such as `:64` keeps its line number.
-
-For a possible hash, a local read of the last 64 commits at HEAD is cached
-per session and working directory for three minutes. Only matching subjects
-go to the model. Git must recognise a unique prefix of at least five characters.
-For example, `I reverted commit abcde` can become “I reverted the commit that
-adds the new tab button.” A numeric prefix in a release note like
-`` Shipped as `2776579` `` can also match local history. A matching revision
-counter still has to be read in full. Unmatched hashes use the short spelling instead.
-Model output is spoken directly, **not** passed through another rewrite. On
-an unavailable endpoint, timeout (default 20 seconds), malformed response or
-missing numeric values, the original goes through the profile's fallback
-`command` (default `speech`, with the normal pipe timeout). Check `/tts status`
-for the last route and any fallback. No prompt or model response is added to
-the original-text feed.
+- **What a reply may not do:** lose or add a number, lose a “not”, or change a name
+  it was told to copy. Such a reply, a malformed one, a failed request or a
+  timeout (default 20 seconds) sends the original through the profile's fallback
+  `command` (default `speech`). `/tts status` shows the last route and any
+  fallback. Nothing is added to the original-text feed.
+- **Labels:** `extensions/lib/tts-labels.js` spells out the little notation the
+  model still gets wrong by itself, before the request: shard positions that look
+  like dates, evaluation task IDs that look like commits, all-digit commits. Each
+  rule is there because a test reading is misheard without it. Don't add one for a
+  single odd line. Add the line to the test readings instead.
+- **Titles:** pull requests, beads and commits are said by title: “#412 is green”
+  becomes “the pull request that keeps line breaks when you paste is green”.
+  Commit titles come from the last 64 commits of the session's directory. Pull
+  request and bead titles come from Yoneda, one small request each, at most 24 per
+  line, kept for five minutes, using the URL and token in `~/.config/yoneda`. A bare
+  `#412` needs exactly one matching repository among the session's own or the clones
+  in its directory, and a record less than 14 days old. A title that is unknown,
+  ambiguous or takes more than two seconds is left out, and the number is said.
+- **Late replies:** Copilot answers an exact prompt in about 1.5 seconds, or for a
+  while in 6 to 17, while the same prompt with another first line stays fast. Which
+  ones are slow changes within the hour; the cause is upstream and unknown (measured
+  23 December 2026). While no reply has come, the request is sent again every 2.5
+  seconds with the next of four first lines. The first answer is used, the others
+  are cancelled, and the session starts with that first line from then on.
 
 - **Choosing:** `/tts rewrite` lists the profiles and marks the current one.
   `/tts rewrite NAME` sets this session's profile and leaves `/tts` on or off
