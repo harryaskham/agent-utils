@@ -6,8 +6,9 @@
 // shared worker environment. Settings special forms are then evaluated with
 // that session environment, matching an interactive Pi started with it.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createDurableAgentAudio } from "../lib/durable-agent-audio.js";
+import { agentSettingsPath } from "../pi-graphics/agent-io.js";
 import { readPersistedChoiceSettings, readPersistedNarrateSettings, readPersistedTtsSettings } from "../lib/tts-settings.js";
 
 export const DURABLE_AUDIO_INSTANCE = Symbol.for("agent-utils.durable-agent-audio.v1");
@@ -23,6 +24,12 @@ export function readDurableAudioSettings(env = process.env) {
     narrate: readSlice(readPersistedNarrateSettings, env),
     choice: readSlice(readPersistedChoiceSettings, env),
   };
+}
+
+/** Which version of the settings file is there now: a changed default is read without a restart. */
+function settingsStamp() {
+  const { mtimeMs, size, ino } = statSync(agentSettingsPath());
+  return `${ino}:${mtimeMs}:${size}`;
 }
 
 /** Absolute playback binaries the Nix package records next to this module. */
@@ -50,7 +57,9 @@ export function createDurableTtsModule({
   const instance = createDurableAgentAudio({
     env,
     persistedSettings: readDurableAudioSettings(env),
-    ...(typeof sessionEnv === "function" ? { sessionEnv, readPersistedSettings: readDurableAudioSettings } : {}),
+    readPersistedSettings: readDurableAudioSettings,
+    settingsStamp,
+    ...(typeof sessionEnv === "function" ? { sessionEnv } : {}),
     executables: packagedExecutables(),
     ...(previous ? { loadedAt: previous.loadedAt, memoryState: previous.memoryState } : {}),
     ...options,

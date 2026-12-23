@@ -109,6 +109,8 @@ chosen for the session (`/tts voice=…`, `/tts harry`) wins.
 /tts p2                 # this session's speech on vsink_agent_tts_p2 (p0 … p3: /tts sink=vsink_agent_tts_pN)
 /tts choices_sink=vsink_agent_tts_p1   # spoken choices on a sink of their own ("tts": as /tts)
 /tts harry              # the default voice with Harry's embedding
+/tts default            # let go of this session's own settings: follow settings.json again
+/tts default voice speed   # only these
 /tts overlay sink=vsink_agent_call pan=0   # a client's output while its voice input runs
 /tts overlay off
 
@@ -119,8 +121,19 @@ chosen for the session (`/tts voice=…`, `/tts harry`) wins.
 /narrate reasoning_summaries=off
 /narrate sink=vsink_agent_narrate  # narration on a sink of its own ("tts": as /tts; empty: settings')
 /narrate off
+/narrate default        # as /tts default (or only some: /narrate default model speed)
 /narrate status
 ```
+
+A session keeps only what its commands said. `/tts voice=…` saves the voice (and
+that it is on, if it was off); everything else follows settings.json, and a
+changed default reaches each session at its next event, without a restart. What a
+command names is the session's own even where it is the default today, so an
+agent silenced with `/tts off` stays silent when the default becomes on.
+
+Older versions saved every setting there was at each command, which kept that
+day's defaults. Those copies can't be told from a choice, so they are left as
+they are. `/tts default` and `/narrate default` let go of them.
 
 Narration and spoken choices take settings.json `agentUtils.narrate.sink` and
 `agentUtils.choice.sink` (`PI_NARRATE_SINK`, `PI_CHOICE_SINK`) unless a session

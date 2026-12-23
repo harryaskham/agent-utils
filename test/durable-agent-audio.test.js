@@ -622,6 +622,48 @@ test("shared reply names follow settings across restarts, not session snapshots"
   assert.equal(again.spoken.at(-1).text, "Agent: Next.");
 });
 
+test("a changed default reaches every session, and a command saves only what it says (bd-2d04b6)", async t => {
+  const store = durableStore();
+  let settings = { tts: { enabled: false, suffix: "", voice: "en-US-AvaNeural" }, narrate: { enabled: true, phases: "before", speed: 1.2, model: "github-copilot/gpt-6-luna" } };
+  let version = 1;
+  const host = fakeHost({ store, persistedSettings: settings, readPersistedSettings: () => settings, settingsStamp: () => `v${version}` });
+  t.after(() => host.audio.dispose());
+  const saved = async id => { const { tts, narrate } = await store.forSession(id).get(DURABLE_AUDIO_SETTINGS_KEY); return { ...tts, routing: undefined, speech: tts.speech, narrate }; };
+  // An older worker saved everything there was that day.
+  await store.forSession("old").set(DURABLE_AUDIO_SETTINGS_KEY, { version: 1, tts: { enabled: false, suffix: "", choices: true, speech: { sink: "desk" } }, narrate: { enabled: true, phases: "before", speed: 1.2 } });
+
+  await host.command("a", "/tts voice=en-GB-RyanNeural");
+  assert.deepEqual(await saved("a"), { enabled: true, routing: undefined, speech: { voice: "en-GB-RyanNeural" }, narrate: {} });
+  await host.command("b", "/narrate speed=1.5");
+  assert.deepEqual((await saved("b")).narrate, { speed: 1.5 }, "narration was on already: that is still the setting's");
+  await host.command("c", "/tts off");
+  assert.equal((await saved("c")).enabled, false, "off is its own, though it is the default today");
+  await host.command("old", "/narrate phases=both");
+
+  settings = { tts: { ...settings.tts, enabled: true }, narrate: { ...settings.narrate, speed: 1, model: "github-copilot/claude-haiku-5" } };
+  version += 1;
+  for (const id of ["a", "b", "c", "d", "old"]) await host.command(id, "/narrate status");
+  const said = id => host.notifications.filter(n => n.sessionId === id).at(-1).text;
+  for (const id of ["a", "d"]) assert.match(said(id), /claude-haiku-5/, `${id} follows the new narration model`);
+  assert.match(said("b"), /claude-haiku-5/);
+  for (const id of ["a", "b", "c", "d", "old"]) await host.command(id, "/tts status");
+  assert.deepEqual(["a", "b", "c", "d", "old"].map(id => said(id).slice(0, 7).trim()), ["tts:on", "tts:on", "tts:off", "tts:on", "tts:off"], "what an older worker saved is left as it is");
+
+  // Letting go: one setting, then all of them. Focus and solo stay.
+  await host.command("old", "/tts default on");
+  assert.match(said("old"), /^tts:on/);
+  assert.deepEqual((await saved("old")).speech, { sink: "desk" });
+  await host.command("old", "/tts default sink");
+  assert.deepEqual((await saved("old")).speech, {});
+  await host.command("old", "/narrate default");
+  assert.deepEqual((await saved("old")).narrate, {});
+  await host.command("a", "/tts default nonsense!");
+  assert.match(said("a"), /^\/tts: default: unknown setting/);
+  assert.deepEqual((await saved("a")).speech, { voice: "en-GB-RyanNeural" });
+  await host.command("a", "/tts default");
+  assert.deepEqual(await saved("a"), { routing: undefined, speech: {}, narrate: {} });
+});
+
 test("speaker defaults can be disabled and do not duplicate the prefix rewrite", async t => {
   const host = fakeHost({
     names: { a: "Studio", b: "Eval" },
