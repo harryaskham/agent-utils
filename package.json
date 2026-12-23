@@ -79,6 +79,7 @@
       "./extensions/cacophony-runtime.js",
       "./extensions/cacophony-mcp.js",
       "./extensions/audio-providers.js",
+      "./extensions/read-host.js",
       "./extensions/realtime-agent.js",
       "./extensions/pipe.js",
       "./extensions/tts-queue.js",

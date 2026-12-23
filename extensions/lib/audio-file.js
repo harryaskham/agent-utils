@@ -80,9 +80,14 @@ export function convertMusic(bytes, { ffmpeg = "ffmpeg", raw = false, rate = 240
   });
 }
 
+/** Where extensions/read-host.js leaves the running Pi's read factory; extensions share no modules. */
+export const READ_HOST = Symbol.for("agent-utils.readHost");
+
 // A linked extension need not have node_modules of its own. The Node CLI's
 // dist/index.js exports the running host's tool factory; prefer that exact version.
 async function loadReadHost() {
+  // Compiled Pi maps only static imports of its packages (see pi-host.js): read-host.js has one.
+  if (globalThis[READ_HOST]) return globalThis[READ_HOST];
   const entry = process.argv[1] && await realpath(process.argv[1]).catch(() => undefined);
   if (entry && /[/\\]@earendil-works[/\\]pi-coding-agent[/\\]dist[/\\]cli\.js$/.test(entry)) {
     return import(new URL("./index.js", pathToFileURL(entry)).href);
