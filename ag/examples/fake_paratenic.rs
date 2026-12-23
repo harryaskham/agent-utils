@@ -127,6 +127,24 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
             json!({"values": {"deregistered": {"at": now - 3_600_000}}}),
         )
     };
+    let failed = |mut row: serde_json::Value| {
+        row["failed"] = json!(true);
+        row
+    };
+    // The last turn of those that are idle: `(stop reason, words, error)`.
+    let turn = |id: &str, stop: &str, words: &str, error: &str| {
+        let mut reply = json!({"role": "assistant", "stopReason": stop, "content": [{"type": "text", "text": words}]});
+        if !error.is_empty() {
+            reply["errorMessage"] = json!(error);
+        }
+        (
+            id.to_owned(),
+            json!({"running": false, "entries": [
+                {"id": 1, "kind": "pi.user", "model": [{"role": "user", "content": "Go on"}]},
+                {"id": 2, "kind": "pi.assistant", "model": [reply]},
+            ]}),
+        )
+    };
     let nodes: Vec<(&str, fake_ahp::Fake)> = vec![
         (
             "vega",
@@ -148,6 +166,20 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                 )],
                 models: models(),
                 usage: usage(&["chord-h1", "chord-h2", "chord-h3", "vega-ctrl"]),
+                history: vec![
+                    turn(
+                        "chord-h2",
+                        "stop",
+                        "The plan is merged and every step has an owner.",
+                        "",
+                    ),
+                    turn(
+                        "chord-h3",
+                        "stop",
+                        "Both layouts work.\n\n- Which **one** do you prefer for the phone?",
+                        "",
+                    ),
+                ],
                 states: vec![
                     thoughts("chord-h1", "on", Some("ink and wash on warm paper")),
                     thoughts("chord-h3", "off", None),
@@ -227,7 +259,7 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                 chord_sessions: vec![
                     row("chord-d1", "renderer", "personal", 2, true),
                     row("chord-d2", "web-client", "personal", 20, true),
-                    row("chord-d3", "transcriber", "personal", 60, false),
+                    failed(row("chord-d3", "transcriber", "personal", 60, false)),
                     row("chord-d4", "reviewer", "personal", 120, false),
                     row("chord-d5", "synth", "personal", 400, false),
                     row("chord-d6", "tui-client", "personal", 700, false),
@@ -237,6 +269,26 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                 speech: vec![
                     ("chord-d2".into(), saved(false, None, true)),
                     ("lyra-health-0".into(), saved(false, None, false)),
+                ],
+                history: vec![
+                    turn(
+                        "chord-d3",
+                        "error",
+                        "The tests pass. I'll open the pull request.",
+                        "Credential store modify failed: Lock file is already being held",
+                    ),
+                    turn(
+                        "chord-d5",
+                        "aborted",
+                        "Halfway through the rename: 14 of 31 files are done.",
+                        "",
+                    ),
+                    turn(
+                        "chord-d6",
+                        "stop",
+                        "Merged. Shall I remove the 97 leftover test galleries?",
+                        "",
+                    ),
                 ],
                 models: models(),
                 usage: usage(&[
@@ -339,7 +391,7 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
             fake_ahp::Fake {
                 chord_sessions: vec![
                     row("chord-m1", "ideas", "personal", 8, true),
-                    row("chord-m2", "cache", "personal", 200, false),
+                    failed(row("chord-m2", "cache", "personal", 200, false)),
                     row("chord-m3", "scheduler", "personal", 30 * 86400, false),
                 ],
                 speech: vec![(
@@ -353,6 +405,12 @@ fn switchboard_nodes() -> (Vec<serde_json::Value>, Vec<State>) {
                 )],
                 models: models(),
                 usage: usage(&["chord-m1", "chord-m2", "chord-m3"]),
+                history: vec![turn(
+                    "chord-m2",
+                    "error",
+                    "",
+                    "Provider is not configured: openrouter",
+                )],
                 states: vec![
                     visitor("chord-m1", "a40e8d5b29c1", "notes"),
                     visitor("chord-m3", "62c9f1e0b7a4", "scheduler"),

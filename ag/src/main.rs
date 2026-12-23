@@ -333,6 +333,26 @@ enum SessionsCommand {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
         text: Vec<String>,
     },
+    /// Which agents stopped short, why, and their last words.
+    Stopped,
+    /// Tell agents that stopped to go on: `ag sessions continue -a vega/planner`.
+    Continue {
+        /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
+        #[arg(short = 'a', long = "session")]
+        sessions: Vec<String>,
+        /// Every one that stopped short and only needs a push (--host narrows).
+        #[arg(long, conflicts_with = "sessions")]
+        all: bool,
+    },
+    /// Leave agents as they stopped: not listed again until they next work.
+    Leave {
+        /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
+        #[arg(short = 'a', long = "session")]
+        sessions: Vec<String>,
+        /// Every one that stopped short (--host narrows).
+        #[arg(long, conflicts_with = "sessions")]
+        all: bool,
+    },
     /// End the turn in progress.
     Stop {
         /// A session: HOST/SESSION, HOST/TITLE or a unique title. Repeatable.
@@ -2022,6 +2042,82 @@ fn print_sessions(board: &ag::sessions::Sessions, color: bool) -> Result<u8> {
     Ok(0)
 }
 
+/// Who stopped short: failed runs, those stopped part-way, then those that
+/// asked in words; the latest first in each.
+fn print_stopped(board: &ag::sessions::Sessions, color: bool) -> Result<u8> {
+    let now = ag::doctor::now_ms();
+    let mut out = String::new();
+    let mut rows: Vec<_> = board
+        .sessions
+        .iter()
+        .filter_map(|s| s.stopped.as_ref().map(|stop| (s, stop)))
+        .filter(|(_, stop)| !stop.seen)
+        .collect();
+    let order = |kind: &str| ["failed", "cut", "asked"].iter().position(|k| *k == kind);
+    rows.sort_by_key(|(_, stop)| (order(&stop.kind), std::cmp::Reverse(stop.since_ms)));
+    for (session, stop) in &rows {
+        let minutes = now.saturating_sub(stop.since_ms) / 60_000;
+        let since = match minutes {
+            0..60 => format!("{minutes}m"),
+            60..2880 => format!("{}h", minutes / 60),
+            _ => format!("{}d", minutes / 1440),
+        };
+        out.push_str(&format!(
+            "{} {}  {}  {}\n",
+            match stop.kind.as_str() {
+                "failed" => paint(color, "31", "✗"),
+                "cut" => paint(color, "33", "■"),
+                _ => paint(color, "36", "?"),
+            },
+            paint(color, "1", &format!("{}/{}", session.host, session.title)),
+            terminal_text(&stop.why),
+            paint(color, "2", &since),
+        ));
+        if !stop.said.is_empty() {
+            out.push_str(&format!(
+                "    {}\n",
+                paint(color, "2", &format!("“{}”", stop.said))
+            ));
+        }
+    }
+    for node in board.nodes.iter().filter(|n| n.state == "error") {
+        out.push_str(&format!(
+            "{} {}  {}\n",
+            paint(color, "31", "✗"),
+            paint(color, "1", &node.host),
+            terminal_text(node.error.as_deref().unwrap_or("error"))
+        ));
+    }
+    let push = rows
+        .iter()
+        .filter(|(_, stop)| stop.next == "continue")
+        .count();
+    let seen = board.sessions.len() - rows.len();
+    out.push_str(&paint(
+        color,
+        "2",
+        &format!(
+            "{} stopped short{}{}{}",
+            rows.len(),
+            match push {
+                0 => String::new(),
+                1 => " · 1 only needs a push".into(),
+                n => format!(" · {n} only need a push"),
+            },
+            match seen {
+                0 => String::new(),
+                seen => format!(" · {seen} left as they are"),
+            },
+            match board.endings_pending {
+                0 => String::new(),
+                n => format!(" · {n} not read"),
+            },
+        ),
+    ));
+    text(&out)?;
+    Ok(0)
+}
+
 fn print_loops(fleet: &ag::loops::FleetLoops, color: bool) -> Result<u8> {
     let now = ag::doctor::now_ms();
     let mut out = String::new();
@@ -2916,7 +3012,11 @@ fn execute(cli: Cli) -> Result<u8> {
             };
             let receipt = match command {
                 None => {
-                    let board = service.sessions(SessionsInput { selection, full })?;
+                    let board = service.sessions(SessionsInput {
+                        selection,
+                        full,
+                        stopped: false,
+                    })?;
                     return if cli.json {
                         json(&board)?;
                         Ok(0)
@@ -2957,6 +3057,25 @@ fn execute(cli: Cli) -> Result<u8> {
                     when_busy: queue.then(|| "queue".to_owned()),
                     ..act("message", sessions, all)
                 })?,
+                Some(SessionsCommand::Stopped) => {
+                    let board = service.sessions(SessionsInput {
+                        selection,
+                        stopped: true,
+                        ..SessionsInput::default()
+                    })?;
+                    return if cli.json {
+                        json(&board)?;
+                        Ok(0)
+                    } else {
+                        print_stopped(&board, color)
+                    };
+                }
+                Some(SessionsCommand::Continue { sessions, all }) => {
+                    service.sessions_act(act("continue", sessions, all))?
+                }
+                Some(SessionsCommand::Leave { sessions, all }) => {
+                    service.sessions_act(act("leave", sessions, all))?
+                }
                 Some(SessionsCommand::Stop { sessions, all }) => {
                     service.sessions_act(act("stop", sessions, all))?
                 }

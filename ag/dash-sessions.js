@@ -1,4 +1,7 @@
-/* The sessions' settings: one row a session with its model, thinking level,
+/* The agents that stopped short come first: why, their last words, and one
+ * press to continue those that only need a push (never sent by itself).
+ *
+ * Then the sessions' settings: one row a session with its model, thinking level,
  * context, visual thoughts and what it is to Cacophony; what is selected is changed in the panel
  * beside the list. One EventSource while the pane is visible; the dash reads
  * the fleet only while someone watches.
@@ -12,7 +15,7 @@
  * message for its agents, and Stop, Kill jobs and Archive (pressed twice). */
 (()=>{
 'use strict';
-const{$,el,icon}=ag;
+const{$,el,icon,ago}=ag;
 const root=$('sessions'),list=$('ss-list'),edit=$('ss-edit');
 const narrow=matchMedia('(max-width:900px)');
 /** A change to more sessions than this is confirmed with a second press. */
@@ -22,16 +25,23 @@ const SHORT={minimal:'min',medium:'med'};
 const LIMIT=/^(\d+(?:\.\d+)?)\s*([km]?)$/i;
 let data=null,source=null,visible=false,closed=false,busy=false,pending=null;
 /** How a result names what was done. */
-const DONE={set:'Changed',message:'Sent to',stop:'Stopped',jobs:'Stopped the jobs of',archive:'Archived',rename:'Renamed'};
+const DONE={set:'Changed',message:'Sent to',continue:'Continued',leave:'Left',stop:'Stopped',jobs:'Stopped the jobs of',archive:'Archived',rename:'Renamed'};
 const ACTS={stop:'Stop',jobs:'Kill jobs',archive:'Archive'};
 let selected=new Set(),anchor=null,filter='',draft={},result=null,armed='',armTimer=0,built=false;
 let whenBusy='steer',renaming=false;
+/** Questions asked in words shown before the rest are folded away. */
+const ASKED=5;
+const STOPS=['failed','cut','asked'];
+let unfolded=false;
 
 // ---- data ----------------------------------------------------------------
 let recent=false;
 const inScope=s=>!recent||s.recent;
 const chosen=()=>(data?.sessions||[]).filter(s=>selected.has(s.key));
 const shown=()=>{const q=filter.trim().toLowerCase();return(data?.sessions||[]).filter(s=>inScope(s)&&(!q||`${s.title} ${s.host} ${s.id} ${s.model||''} ${s.cacophony?.project||''} ${s.cacophony?.agent||''}`.toLowerCase().includes(q)))};
+/** Those of `rows` that stopped short and were not left so: failed runs, then
+ * those stopped part-way, then those that asked; the latest first in each. */
+const stopped=rows=>rows.filter(s=>s.stopped&&!s.stopped.seen).sort((a,b)=>STOPS.indexOf(a.stopped.kind)-STOPS.indexOf(b.stopped.kind)||b.stopped.since_ms-a.stopped.since_ms);
 /** What a session is to Cacophony, in a word. */
 const standing=s=>s.cacophony?.kind||'not registered';
 const modelOf=id=>data?.models.find(m=>m.id===id);
@@ -66,6 +76,7 @@ function status(rows){
     const offline=data.nodes.filter(n=>n.state==='offline');
     const n=(rows||shown()).length,total=data.sessions.length;
     text=n===total?`${total} session${total===1?'':'s'} · ${data.working} working`:`${n} of ${total} sessions`;
+    if(data.endings_pending)text+=` · reading ${data.endings_pending}`;
     if(offline.length)text+=` · ${offline.length} offline`;
     if(failed.length){text+=` · ${failed.map(n=>n.host).join(', ')} not read`;cls='warn'}
     if(visible&&source&&source.readyState!==1){text+=' · reconnecting';cls='warn'}
@@ -136,11 +147,52 @@ function row(s,providers){
   r.append(box,title,el('div',{class:'sx'},model,thinking,thoughts,caco),contextCell(s,pick));
   return r;
 }
+/** One agent that stopped short. */
+function stopRow(s){
+  const stop=s.stopped,r=el('div',{class:'zr '+stop.kind,'data-stop':s.key});
+  const say=(text,run,title,cls)=>el('button',{class:cls||null,title:title||null,disabled:busy||null,onclick:run},text);
+  r.append(
+    el('button',{class:'zt',title:`${s.title}\n${s.key}`,onclick:()=>show(s.key)},el('b',{text:s.title}),el('span',{text:s.host})),
+    el('div',{class:'zw'},el('span',{class:'zy',text:stop.why,title:stop.error||null}),stop.said?el('q',{text:stop.said,title:stop.said}):''),
+    el('time',{'data-ago':stop.since_ms,text:ago(stop.since_ms),title:new Date(stop.since_ms).toLocaleString()}),
+    el('div',{class:'za'},
+      stop.next==='continue'?say('Continue',()=>on(s,'continue')):stop.next==='model'?say('Choose model',()=>answer(s.key,'model')):say('Reply',()=>answer(s.key,'text')),
+      say('Leave',()=>on(s,'leave'),'Fine as it is: not shown here again until it next works','ghost')));
+  return r;
+}
+/** The agents that stopped short, above the table: those that broke off,
+ * then those that asked in words. Nothing when none has. */
+function stops(rows){
+  const all=stopped(rows),out=[];if(!all.length)return out;
+  const head=(name,n,...more)=>el('div',{class:'zh'},el('span',{class:'label',text:name}),el('span',{class:'n',text:String(n)}),el('span',{class:'spacer'}),...more);
+  const broke=all.filter(s=>s.stopped.kind!=='asked'),asked=all.filter(s=>s.stopped.kind==='asked');
+  const push=broke.filter(s=>s.stopped.next==='continue'),sure=armed==='continue';
+  if(broke.length)out.push(head('Stopped',broke.length,push.length>1?el('button',{class:sure?'primary':null,disabled:busy||null,title:'Those that only need a push',onclick:()=>{
+    if(push.length>CONFIRM_OVER&&!arm('continue')){render();return}
+    disarm();act('continue',push);
+  }},sure?`Confirm: ${push.length} agents`:`Continue ${push.length}`):''),...broke.map(stopRow));
+  if(asked.length){
+    const kept=unfolded||asked.length<=ASKED+1?asked:asked.slice(0,ASKED);
+    out.push(head('Asked you',asked.length),...kept.map(stopRow));
+    if(kept.length<asked.length)out.push(el('button',{class:'zm ghost',onclick:()=>{unfolded=true;render()}},`${asked.length-kept.length} more`));
+  }
+  return[el('div',{class:'zs',role:'group','aria-label':'Agents that stopped short'},...out)];
+}
+/** Select this session alone, and show it in the table and the panel. */
+function show(key){
+  selected=new Set([key]);anchor=key;if(narrow.matches)root.classList.add('open');changed();
+  [...list.querySelectorAll('.sr')].find(r=>r.dataset.key===key)?.scrollIntoView({block:'nearest'});
+}
+/** Select it alone, where the answer is given: its message or its model. */
+function answer(key,field){
+  const at=list.scrollTop;selected=new Set([key]);anchor=key;if(narrow.matches)root.classList.add('open');changed();
+  list.scrollTop=at;f[field].focus();
+}
 function render(){
   const rows=shown();status(rows);
   if(!data){list.replaceChildren();draw();return}
   const providers=new Set(data.sessions.map(s=>String(s.model||'').split('/')[0])).size;
-  const kids=[];
+  const kids=stops(rows);
   if(rows.length){
     const all=el('input',{type:'checkbox',class:'sk','aria-label':'Select every session shown'});
     const n=rows.filter(s=>selected.has(s.key)).length;all.checked=n===rows.length;all.indeterminate=n>0&&n<rows.length;
@@ -362,13 +414,14 @@ function report(){
   for(const r of result.receipts)if(r.ok&&said.test(r.text))for(const note of r.notices||[])if(note!=='already so')notes.add(note);
   for(const note of [...notes].slice(0,3))f.result.append(el('span',{text:note}));
 }
-/** Send a change or an action for the selection; `done` runs when all of it worked. */
-async function run(what,path,body,done){
-  const picked=chosen(),n=picked.length;
+/** Send a change or an action for the selection (or for `those`, whose result
+ * is said in passing); `done` runs when all of it worked. */
+async function run(what,path,body,done,those){
+  const picked=those||chosen(),n=picked.length;
   if(busy||!n)return;
   body.sessions=picked.map(s=>s.key);
   const titles=Object.fromEntries(picked.map(s=>[s.key,s.title]));
-  busy=true;result=null;draw();
+  busy=true;result=null;if(those)render();else draw();
   let out;
   try{
     const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-ag-dash':'1'},body:JSON.stringify(body)});
@@ -382,7 +435,7 @@ async function run(what,path,body,done){
   }catch(e){out={error:e.message}}
   busy=false;result=out;
   // Nothing is selected any more (archived, or gone): the dash says what happened.
-  if(!selected.size){const head=summary(out);result=null;window.toast?.(head.text,head.ok?'':'bad')}
+  if(those||!selected.size){const head=summary(out);result=null;window.toast?.(head.text,head.ok?'':'bad')}
   if(pending)apply(pending);else render();
 }
 function send(){
@@ -408,10 +461,11 @@ function message(){
   disarm();
   run('message','/api/sessions/act',{action:'message',text,when_busy:whenBusy},()=>{f.text.value=''});
 }
-function act(action){
-  if(busy||!selected.size||!arm(action))return;
-  run(action,'/api/sessions/act',{action});
+function act(action,those){
+  if(busy||!those&&(!selected.size||!arm(action)))return;
+  run(action,'/api/sessions/act',{action},undefined,those);
 }
+const on=(s,action)=>act(action,[s]);
 function rename(){
   const title=f.name.value.trim().replace(/\s+/g,' '),now=chosen()[0];
   if(busy||!now||!title||title===now.title){renaming=false;draw();return}

@@ -19,6 +19,7 @@ pub mod paratenic;
 pub mod service;
 pub mod sessions;
 pub mod speech;
+pub mod stopped;
 pub mod store;
 pub mod switchboard;
 pub mod thumbs;

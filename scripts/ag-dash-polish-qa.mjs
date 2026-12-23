@@ -83,7 +83,7 @@ try{
   const shot=(page,name)=>page.screenshot({path:path.join(out,name+'.png')});
   const fits=async(page,what)=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.documentElement.scrollHeight<=innerHeight),'the page scrolls: '+what);
   const page=await open({width:1440,height:900});
-  await page.goto(dash.ready.url);
+  await page.goto(dash.ready.url+'#choices');
   await page.locator('.ritem').first().waitFor();
   await check('one bar of views; a question with its options',async()=>{
     const tops=await page.evaluate(()=>['.brand','#tabs','#tools'].map(s=>document.querySelector(s).getBoundingClientRect()).map(r=>[r.top,r.height]));
@@ -222,7 +222,7 @@ try{
 
   // ---- phone -----------------------------------------------------------------
   const phone=await open({width:390,height:844},{deviceScaleFactor:2,hasTouch:true,isMobile:true});
-  await phone.goto(dash.ready.url);await phone.locator('.ritem').first().waitFor();
+  await phone.goto(dash.ready.url+'#choices');await phone.locator('.ritem').first().waitFor();
   await check('phone: views at the bottom edge, all in reach',async()=>{
     const bar=await phone.evaluate(()=>({top:document.getElementById('tabs').getBoundingClientRect().top,tabs:[...document.querySelectorAll('.tab')].filter(t=>!t.hidden).map(t=>{const r=t.getBoundingClientRect();return[Math.round(r.left),Math.round(r.right),Math.round(r.width)]})}));
     assert.ok(bar.top>844-70,'the views sit at the bottom');assert.equal(bar.tabs.length,10);

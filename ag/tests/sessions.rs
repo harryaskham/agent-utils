@@ -1105,6 +1105,184 @@ impl Drop for Running {
     }
 }
 
+/// The last turn of an agent: what it was told, and its replies as
+/// `(stop reason, words, the provider's error)`.
+fn turn(prompt: &str, replies: &[(&str, &str, &str)]) -> Value {
+    let mut entries = vec![json!({"id": 1, "kind": "pi.user",
+        "model": [{"role": "user", "content": prompt}]})];
+    for (at, (stop, words, error)) in replies.iter().enumerate() {
+        let mut reply = json!({"role": "assistant", "stopReason": stop,
+            "content": [{"type": "text", "text": words}]});
+        if !error.is_empty() {
+            reply["errorMessage"] = json!(error);
+        }
+        entries.push(json!({"id": at + 2, "kind": "pi.assistant", "model": [reply]}));
+    }
+    json!({"running": false, "entries": entries})
+}
+
+/// `builder`'s last run failed, `vega-dev-0` asks in words and `long idle`
+/// finished; `planner` works.
+fn stopping() -> Fixture {
+    let fixture = Fixture::new(Fake::default(), "");
+    let mut fake = fixture.fake.lock().unwrap();
+    for row in &mut fake.chord_sessions {
+        if row["id"] == "chord-b" {
+            row["failed"] = json!(true);
+        }
+    }
+    fake.history = vec![
+        (
+            "chord-b".into(),
+            turn(
+                "Go on",
+                &[
+                    ("toolUse", "The tests pass. I'll open the pull request.", ""),
+                    (
+                        "error",
+                        "",
+                        "Credential store modify failed: Lock file is already being held",
+                    ),
+                ],
+            ),
+        ),
+        (
+            "vega-dev-0".into(),
+            turn(
+                "Compare them",
+                &[(
+                    "stop",
+                    "Both layouts work.\n\nWhich **one** do you prefer?",
+                    "",
+                )],
+            ),
+        ),
+        (
+            "chord-old".into(),
+            turn("Merge it", &[("stop", "It is merged and live.", "")]),
+        ),
+    ];
+    drop(fake);
+    fixture
+}
+
+#[test]
+fn agents_that_stopped_short_are_listed_with_why_and_continued_on_a_press() {
+    let fixture = stopping();
+    let reads = || std::mem::take(&mut fixture.fake.lock().unwrap().history_reads);
+    let (code, board) = fixture.json(&["sessions", "stopped"]);
+    assert_eq!(code, 0, "{board}");
+    let listed: Vec<_> = board["data"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let stop = &s["stopped"];
+            (
+                s["title"].as_str().unwrap(),
+                stop["kind"].as_str().unwrap(),
+                stop["why"].as_str().unwrap(),
+                stop["said"].as_str().unwrap(),
+                stop["next"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                "builder",
+                "failed",
+                "It couldn't renew its sign-in",
+                "The tests pass. I'll open the pull request.",
+                "continue"
+            ),
+            (
+                "vega-dev-0",
+                "asked",
+                "It asked you, but only in words",
+                "Which one do you prefer?",
+                "reply"
+            ),
+        ]
+    );
+    assert_eq!(board["data"]["endings_pending"], 0);
+    // Neither the one at work nor an archived one is read, and an old ending
+    // only where the run failed.
+    let mut read = reads();
+    read.sort();
+    assert_eq!(read, ["chord-b", "vega-dev-0"]);
+    // Listing them tells no agent anything.
+    assert!(fixture.submits().is_empty());
+
+    // Only the one a push may be enough for.
+    let (code, sent) = fixture.json(&["sessions", "continue", "--all"]);
+    assert_eq!(code, 0, "{sent}");
+    assert_eq!(outcomes(&sent["data"]), [("continue", true)]);
+    assert_eq!(pair(&fixture.submits()), [("chord-b", "continue")]);
+    // It works now: a second press adds nothing to its turn.
+    let (code, sent) = fixture.json(&["sessions", "continue", "-a", "builder"]);
+    assert_eq!(code, 3, "{sent}");
+    assert!(fixture.submits().is_empty());
+
+    // Left as it is, it is not counted among those to look at.
+    let (code, sent) = fixture.json(&["sessions", "leave", "-a", "vega-dev-0"]);
+    assert_eq!(code, 0, "{sent}");
+    assert_eq!(
+        fixture.calls(),
+        [(
+            "session.mark".to_owned(),
+            json!({"sessionId": "vega-dev-0", "isRead": true})
+        )]
+    );
+    let (_, board) = fixture.json(&["sessions", "stopped"]);
+    let left = &board["data"]["sessions"];
+    assert_eq!(left.as_array().unwrap().len(), 1, "{board}");
+    assert_eq!(left[0]["stopped"]["seen"], true);
+    let (code, sent) = fixture.json(&["sessions", "continue", "--all"]);
+    assert_eq!((code, &sent["data"]["sent"]), (0, &json!(0)), "{sent}");
+}
+
+#[test]
+fn an_ending_is_read_once_and_not_at_all_where_the_daemon_keeps_it() {
+    let fixture = stopping();
+    let (_server, address) = dash(&fixture);
+    let reads = || std::mem::take(&mut fixture.fake.lock().unwrap().history_reads).len();
+    let board = get_json(address, "/api/sessions?fresh=1");
+    // One read for each that stopped, over as many watched reads as it takes.
+    assert_eq!(session(&board, "builder")["stopped"]["kind"], "failed");
+    for _ in 0..3 {
+        get_json(address, "/api/sessions");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let board = get_json(address, "/api/sessions?fresh=1");
+    assert_eq!(
+        session(&board, "builder")["stopped"]["why"],
+        "It couldn't renew its sign-in"
+    );
+    assert_eq!(session(&board, "long idle")["stopped"], Value::Null);
+    assert!(reads() <= 2);
+    // pi-daemon says itself how the next run ended.
+    {
+        let mut fake = fixture.fake.lock().unwrap();
+        let row = fake
+            .chord_sessions
+            .iter_mut()
+            .find(|r| r["id"] == "chord-b")
+            .unwrap();
+        row["failed"] = json!(false);
+        row["activeAt"] = json!(now_ms());
+        row["ended"] = json!({"how": "aborted", "tail": "Halfway through the rename."});
+    }
+    let board = get_json(address, "/api/sessions?fresh=1");
+    let stop = &session(&board, "builder")["stopped"];
+    assert_eq!(
+        (&stop["kind"], &stop["said"]),
+        (&json!("cut"), &json!("Halfway through the rename."))
+    );
+    assert_eq!(reads(), 0);
+}
+
 fn dash(fixture: &Fixture) -> (Running, SocketAddr) {
     let mut server = Running(
         fixture

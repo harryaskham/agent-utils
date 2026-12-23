@@ -50,6 +50,8 @@ ag sessions set -a planner --model github-copilot/claude-opus-5.5 --thinking hig
 ag sessions set --all --context 400k --thoughts off
 ag sessions send -a planner -a builder wrap up and commit
 ag sessions stop -a planner          # also kill-jobs, archive, rename
+ag sessions stopped                  # who stopped short, why, and their last words
+ag sessions continue --all           # those that only need a push
 ag switchboard                       # who speaks through which sink, who listens on which microphone
 ag switchboard send -a 3 -a ms-mac/yoneda tts sink=vsink_focus
 ag switchboard send -a harbour --exclusive --source source.bluetooth call bt
@@ -238,6 +240,39 @@ What is read, over each node's pi-daemon `/chord` (as `ag loops`; reading sends 
 
 The default **All** view lists every unarchived session. **Recent** narrows this to working sessions and those active within `sessions.window_minutes` (a day by default; `recent` in JSON). Filtering removes hidden sessions from the selection. CLI `--all` and MCP `all=true` include long-idle sessions. Changes run in order on each node, up to 10,000 targets per request. A node that cannot be read is reported and the others are still listed.
 
+### Agents that stopped short
+
+`ag sessions stopped` lists the agents that stopped when they shouldn't have, each with the reason and its last words, and the dash's Sessions tab opens on the same list:
+
+```text
+✗ lyra/renderer  It couldn't renew its sign-in  41m
+    “The tests pass. I'll open the pull request.”
+■ juno/scheduler  It was stopped part-way  9m
+    “Halfway through the rename: 14 of 31 files are done.”
+? vega/tidy  It asked you, but only in words  4h
+    “Shall I go ahead with 1, 3 and 5?”
+3 stopped short · 2 only need a push
+```
+
+```sh
+ag sessions continue -a renderer    # or --all: every one that only needs a push
+ag sessions leave -a tidy           # fine as it is: not listed until it next works
+```
+
+| `kind` | Known from |
+| --- | --- |
+| `failed` | pi-daemon's `failed` mark, at any age. The reason is the run's error in plain words (`error` keeps the provider's). |
+| `cut` | Its last run was stopped, in the last three days. Workers of a Cacophony flow are left out: their runner stops them. |
+| `asked` | Its last reply ends on a question to the operator, in the last three days. One asked with a question card is in **Choices** instead, and one in reply to another agent is for that agent. |
+
+`next` says what it needs: `continue`, `model` (its own isn't available: choose another) or `reply`. An agent that finished, or that will go on when something happens, is not listed.
+
+ag never sends "continue" by itself. A press sends it with `whenBusy: reject`, so an agent that is already working gets nothing more. **Leave** is pi-daemon's read mark (`session.mark`), which the agent's next run clears.
+
+Where the catalogue row says how the run ended (`ended`), nothing else is read. Otherwise ag reads the agent's last turn (`conversation.history`) once each time it stops: failed runs first, up to six a node on each of the dash's reads, and only while a browser shows the tab. `endings_pending` counts those still to read.
+
+### Settings and actions
+
 **Settings** (`ag sessions set`) change one or more of these for each named session, each part with its own receipt:
 
 ```sh
@@ -278,7 +313,9 @@ A Cacophony agent's model changes in its runtime only: Cacophony keeps its own r
 
 ### In the dash
 
-One row a session: title (a dot while it works), model, thinking level, what the context holds against where it compacts (the limit is bright when it is the session's own; the bar turns amber from 85%), visual thoughts and the Cacophony agent. On a phone a session is two lines and the panel opens over the list.
+The [agents that stopped short](#agents-that-stopped-short) come first: a red line for a failed run, amber for one stopped part-way, then those that asked. **Continue** sends "continue" at once (**Continue N** to all that only need it; over eight takes a second press), **Reply** and **Choose model** open the panel on that field, and **Leave** takes the agent off the list.
+
+Then one row a session: title (a dot while it works), model, thinking level, what the context holds against where it compacts (the limit is bright when it is the session's own; the bar turns amber from 85%), visual thoughts and the Cacophony agent. On a phone a session is two lines and the panel opens over the list.
 
 - **Select** with a click (that row alone), its box or cmd/ctrl-click (add or remove), shift-click (a range), a node's box (all of its sessions) or the header's (all shown). The filter matches titles, nodes, models and agents; nothing hidden is selected by **all**.
 - **Change** the selection in the panel: a model from those every selected session's node lists, a thinking level the model has (the current one is underlined), a context limit or **No limit**, **Compact now**, visual thoughts and style, **Register** or **Deregister**. The rows show what each will become. Nothing is sent until **Apply**; for more than eight sessions Apply is pressed twice.
@@ -399,7 +436,7 @@ switchboard:
 - the merged media sync (`ag sync`: images and shared audio) runs in the background every `dash.image_refresh_seconds` (default 300) while the dash is running; `--no-images` / `--no-audio` (`dash.audio`) serve that pathway's existing cache only. The Images and Audio tabs embed the same viewers as `ag image` / `ag audio`; `/audio/*` streams with HTTP ranges so clips can seek, and a sync never reloads the player while a clip is playing. See [fleet audio](../docs/ag-audio.md);
 - canvases (as `ag canvas pull`) **follow the gateway's change stream** (`/v1/fleet/stream`): a burst of edits anywhere in the fleet (until 3 s pass quietly, at most 15 s) becomes one pull that exports only what changed, so boards update within seconds. `dash.canvas_refresh_seconds` (default 300) remains a backstop; the stream reconnects with backoff, and its state shows in the status line (`live`) and `/api/state` (`canvases.live`). The open viewer is updated in place (filters, scroll and an open board keep their place). `--no-canvases` (`dash.canvases`) serves the existing cache; **Pull now** lists immediately.
 
-Each view has a bookmarkable link: `#choices`, `#health`, `#mail`, `#sessions`, `#loops`, `#tts`, `#switchboard`, `#images`, `#audio`, `#canvases`, and `#choices/<host>/<request id>` for one question (selected once it is listed; clicking or `j`/`k` updates it). Tab switches add browser history, so Back returns to the previous view.
+The dash opens on **Sessions**, whose first rows are the [agents that stopped short](#agents-that-stopped-short) (on Choices with `sessions.enabled` off). Each view has a bookmarkable link: `#choices`, `#health`, `#mail`, `#sessions`, `#loops`, `#tts`, `#switchboard`, `#images`, `#audio`, `#canvases`, and `#choices/<host>/<request id>` for one question (selected once it is listed; clicking or `j`/`k` updates it). Tab switches add browser history, so Back returns to the previous view.
 
 The page answers questions through the same path as the TUI and CLI. Keys: `j`/`k` move, `1`–`9` answer, `i` reply, `d` decline (twice), `r` refresh. Every answer's outcome (including endpoint or connection failures) is kept in `/api/state`'s `receipts` and logged to the service journal as `ag dash: answer <host> <session> <request>: <state>` — never the answer itself.
 
@@ -751,7 +788,7 @@ ag completions zsh
 
 `ag_switchboard` returns the speech switchboard (sinks, microphones, each live agent's routes and how each is known); `ag_switchboard_send` sends agents one speech command (`tts`, `narrate`, `call`, `stt`, `ptt` and its arguments; `exclusive`, `source`) and `ag_switchboard_set` changes how they sound (`tts` and `narrate` settings, as `ag switchboard set`); both require `confirmed=true` and return what each session answered.
 
-`ag_sessions` returns every live session's model, thinking level, context, visual thoughts and Cacophony agent; `ag_sessions_set` changes them and `ag_sessions_act` sends a message, stops a turn, stops background jobs, archives or renames (both require `confirmed=true`, and return a receipt per session and part). `ag_mail` returns active mailboxes with unread held mail, delivery mode and any scheduled wake, `ag_mail_show` reads one full message, and `ag_mail_act` wakes or cancels held mail (`confirmed=true`). `ag_loops_send` stops a loop or resumes a paused goal (`confirmed=true`).
+`ag_sessions` returns every live session's model, thinking level, context, visual thoughts and Cacophony agent (`stopped=true`: only the agents that stopped short); `ag_sessions_set` changes them and `ag_sessions_act` sends a message, continues or leaves an agent that stopped, stops a turn, stops background jobs, archives or renames (both require `confirmed=true`, and return a receipt per session and part). `ag_mail` returns active mailboxes with unread held mail, delivery mode and any scheduled wake, `ag_mail_show` reads one full message, and `ag_mail_act` wakes or cancels held mail (`confirmed=true`). `ag_loops_send` stops a loop or resumes a paused goal (`confirmed=true`).
 
 `ag mcp stdio` exposes `ag_hosts_list`, `ag_tts_list`, `ag_tts_status`, `ag_image_list`, `ag_image_info`, `ag_audio_list`, `ag_audio_info`, `ag_choices_list`, `ag_loops_list`, `ag_mail`, `ag_mail_show`, `ag_sessions`, `ag_switchboard`, `ag_doctor`, plus `ag_tts_mute` / `ag_tts_unmute` / `ag_choices_answer` / `ag_loops_send` / `ag_mail_act` / `ag_sessions_set` / `ag_sessions_act` / `ag_switchboard_send` / `ag_switchboard_set` (require `confirmed=true` after operator approval) and house `config_status`, `config_validate`, `config_schema`, and confirmation-gated `config_init` tools. `ag tools` lists schemas; `ag call TOOL '{...}'` invokes the exact same typed handler. Unending tails and binary downloads are CLI-only. Read operations never mutate archives. Remote peers use a private typed `ag node ...` protocol that ignores fleet config, preventing recursion. Speech-control writes use the same policy implementation as the local CLI and MCP.
 

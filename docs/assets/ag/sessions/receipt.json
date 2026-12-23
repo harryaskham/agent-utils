@@ -2,6 +2,8 @@
   "ok": true,
   "source": "isolated ag + fake pi-daemons + Chromium",
   "commands": [
+    "leave → 1",
+    "continue → 1",
     "model=github-copilot/gpt-6.1-terra thinking=low → 1",
     "context=450k thoughts=off → 8",
     "cacophony=register → 2",
