@@ -12,6 +12,7 @@ import { bindSpeechOutputRouting, withSpeechOutputRouting } from "./lib/speech-o
 import { normalizeTtsProvider, usesDaemonPlayback, playDaemonSpeech } from "./lib/tts.js";
 import { withSpeechControl } from "./lib/speech-control.js";
 import { parseEnvStyleArgs } from "./lib/env-args.js";
+import { namedConnection, namedVoice, withNamedVoice } from "./lib/named-voices.js";
 import { azureAuthSettings, normalizeAzureAuth } from "./lib/azure-speech-auth.js";
 import { selectTtsProvider, rejectSurfaceAuthKeys, bindAudioProviders } from "./lib/audio-providers.js";
 import {
@@ -134,8 +135,10 @@ function booleanValue(value, name) {
   throw new Error(`/read: ${name} must be true or false`);
 }
 
-export function applyReadConfigValues(current, values = {}, env = process.env) {
+export function applyReadConfigValues(current, values = {}, env = process.env, { voices } = {}) {
   const next = { ...current };
+  const named = own(values, "voice") ? namedVoice(values.voice, { env, list: voices }) : undefined;
+  if (named) values = withNamedVoice(values, named);
   const known = new Set([
     "provider", "command", "voice", "lang", "speed", "style", "styledegree", "style_degree",
     "embedding", "speaker", "speakerprofileid", "speaker_profile_id",
@@ -158,6 +161,8 @@ export function applyReadConfigValues(current, values = {}, env = process.env) {
       Object.assign(next, { auth: undefined, az: undefined, resource: undefined, tenant: undefined, subscription: undefined, resourceId: undefined }, ttsProviderDefaults(next.provider, env), { apiKey: undefined, instructions: undefined, pitch: undefined, volume: undefined, role: undefined, style: next.provider === "daemon" ? undefined : null, styleDegree: next.provider === "daemon" ? undefined : null });
     }
   }
+  // Another voice's server and key must not stay behind, nor its missing key.
+  if (named) Object.assign(next, { endpoint: ttsProviderDefaults(next.provider, env).endpoint, apiKey: undefined }, namedConnection(named, env));
   if (own(values, "command")) {
     // Preserve shell variables for expansion at playback, not configuration.
     next.command = String(values.command ?? "");
