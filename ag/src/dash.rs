@@ -1129,6 +1129,63 @@ async fn switchboard_send(
     switchboard_done(Some(&receipt), &board)
 }
 
+/// Bring the agents that keep their own back to a default.
+async fn switchboard_follow(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<crate::defaults::FollowInput>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.board else {
+        return no_switchboard();
+    };
+    let receipt = match state.board.follow(&input).await {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    eprintln!(
+        "ag dash: switchboard follow {}: {} sent, {} refused",
+        input.settings.join(", "),
+        receipt.sent,
+        receipt.failed
+    );
+    let board = read_switchboard(&dash, state).await;
+    switchboard_done(Some(&receipt), &board)
+}
+
+/// Change a default in Pi's settings, for every agent that keeps none of its own.
+async fn switchboard_default(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(input): Json<crate::defaults::DefaultInput>,
+) -> Response {
+    if let Err(response) = dash.mutation(&headers) {
+        return *response;
+    }
+    let Some(state) = &dash.board else {
+        return no_switchboard();
+    };
+    let receipt = match state.board.change_default(&input).await {
+        Ok(receipt) => receipt,
+        Err(error) => return switchboard_refused(&error),
+    };
+    for c in &receipt.changed {
+        eprintln!(
+            "ag dash: switchboard default {}: {}",
+            c.setting,
+            match (&receipt.shared, &receipt.error) {
+                (Some(to), _) => format!("pushed to {to}"),
+                (None, Some(error)) => format!("not pushed: {error}"),
+                (None, None) => "on this machine".into(),
+            }
+        );
+    }
+    let board = read_switchboard(&dash, state).await;
+    no_store(Json(serde_json::json!({"default": receipt, "board": board})).into_response())
+}
+
 /// How the selected agents speak: voice, style, prefix and the like.
 async fn switchboard_set(
     State(dash): State<Shared>,
@@ -1906,6 +1963,8 @@ struct AnswersSet {
     /// Do not send the pick's message, which is still waiting.
     #[serde(default)]
     stop: bool,
+    /// Switch answering by colour on or off.
+    keys: Option<bool>,
 }
 async fn answers_set(
     State(dash): State<Shared>,
@@ -1917,11 +1976,41 @@ async fn answers_set(
         Err(response) => return *response,
     };
     let done = match (set.mode, &set.pick) {
+        (None, None) if set.keys.is_some() => answers.set_keys(set.keys == Some(true)),
         (Some(mode), None) => answers.set_mode(mode),
         (None, Some(id)) if set.stop => answers.stop_sending(id),
         (None, Some(id)) => answers.judge(id, set.verdict.as_deref()),
         _ => Err(Error::Invalid("set a mode or judge a pick".into())),
     };
+    answers_done(done.map(|()| serde_json::json!({"ok": true})))
+}
+/// An agent's voice, about to read a question: which colours may it name?
+async fn answers_ask(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(ask): Json<crate::answers::Ask>,
+) -> Response {
+    if let Err(response) = answers_of(&dash, &headers, true) {
+        return *response;
+    }
+    let answers = dash.answers.as_ref().expect("checked").answers.clone();
+    let asked = answers.ask_keys(ask).await;
+    answers_done(asked.map(|given| match given {
+        Some(given) => serde_json::json!(given),
+        None => serde_json::json!({"colours": null}),
+    }))
+}
+/// It begins to speak, or won't be heard.
+async fn answers_telling(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Json(telling): Json<crate::answers::Telling>,
+) -> Response {
+    let answers = match answers_of(&dash, &headers, true) {
+        Ok(answers) => answers,
+        Err(response) => return *response,
+    };
+    let done = answers.tell_keys(telling);
     answers_done(done.map(|()| serde_json::json!({"ok": true})))
 }
 #[derive(Deserialize)]
@@ -2800,8 +2889,8 @@ pub async fn run(
     let answers = options.answers.clone().map(|heard| AnswersState {
         answers: Answers::new(
             heard,
+            config.clone(),
             tts.clone(),
-            config.switchboard.pactl.clone(),
             switchboard::Defaults::load(&config).server,
             targets
                 .iter()
@@ -2856,6 +2945,8 @@ pub async fn run(
         .route("/api/answers/events", get(answers_events))
         .route("/api/answers/set", post(answers_set))
         .route("/api/answers/words", post(answers_words))
+        .route("/api/answers/ask", post(answers_ask))
+        .route("/api/answers/telling", post(answers_telling))
         .route("/api/tts", get(tts_snapshot))
         .route("/api/tts/events", get(tts_events))
         .route("/switchboard.js", get(switchboard_script))
@@ -2863,6 +2954,8 @@ pub async fn run(
         .route("/api/switchboard/events", get(switchboard_events))
         .route("/api/switchboard/send", post(switchboard_send))
         .route("/api/switchboard/set", post(switchboard_set))
+        .route("/api/switchboard/follow", post(switchboard_follow))
+        .route("/api/switchboard/default", post(switchboard_default))
         .route("/api/switchboard/probe", post(switchboard_probe))
         .route("/api/switchboard/repin", post(switchboard_repin))
         .route("/sessions.js", get(sessions_script))

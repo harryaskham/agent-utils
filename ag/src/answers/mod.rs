@@ -10,6 +10,7 @@
 //! read back from Lifetail when someone looks at the pick. Words inside a
 //! marked stretch (push to talk, a meeting, Telepath), words a Lifetail hook
 //! took, a live `/call` and the agents' own voices are left alone.
+mod keys;
 mod listen;
 mod pick;
 mod send;
@@ -19,6 +20,7 @@ use crate::{
     dash_tts::Feed,
     paratenic::{self, Endpoint},
 };
+pub use keys::{Ask, Coloured, KeysConfig, KeysView, Telling};
 use pick::{Agent, Candidate, Decision, Said, Voice};
 use send::Hand;
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,10 @@ pub struct AnswersConfig {
     /// Lets the switch go on to `send`. Without it nothing can be sent.
     #[serde(default)]
     pub send: Option<SendConfig>,
+    /// Offers a switch of its own: answer a spoken question by colour on a
+    /// lit keyboard. It listens to nothing.
+    #[serde(default)]
+    pub keys: Option<KeysConfig>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -126,6 +132,9 @@ impl AnswersConfig {
             if config.judge.is_none() {
                 return Err(Error::Config("answers.send needs answers.judge".into()));
             }
+        }
+        if let Some(keys) = &config.keys {
+            keys.check()?;
         }
         if let Some(judge) = &config.judge
             && (!judge.url.starts_with("http://") || judge.model.trim().is_empty())
@@ -187,6 +196,7 @@ pub struct After {
 #[serde(default)]
 struct Saved {
     mode: Mode,
+    keys: bool,
     picks: VecDeque<Pick>,
     /// Things said that were left alone, by reason.
     aside: BTreeMap<String, u64>,
@@ -219,6 +229,9 @@ pub struct View {
     pub total: usize,
     /// The latest first.
     pub picks: Vec<Pick>,
+    /// Answering by colour, where the dash is set up for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keys: Option<KeysView>,
 }
 
 /// RFC 3339 → milliseconds since the epoch.
@@ -590,6 +603,7 @@ fn voices(playing: &VecDeque<Playing>, spoke: &[Spoke], seen: bool) -> Vec<Voice
 /// The process's one listener, shared by every browser.
 pub struct Answers {
     config: AnswersConfig,
+    settings: crate::config::Config,
     feed: Arc<Feed>,
     pactl: String,
     pulse: Vec<String>,
@@ -599,6 +613,8 @@ pub struct Answers {
     nodes: HashMap<String, Endpoint>,
     links: Mutex<(String, BTreeMap<usize, String>)>,
     mode: watch::Sender<Mode>,
+    keys: Mutex<keys::Current>,
+    keys_on: watch::Sender<bool>,
     /// Picks whose waiting message he stopped on the page.
     stops: broadcast::Sender<String>,
     /// Counts up when what [`Answers::view`] says has changed.
@@ -616,11 +632,12 @@ impl Answers {
     /// `server`: the Pulse server Pi's settings name.
     pub fn new(
         config: AnswersConfig,
+        settings: crate::config::Config,
         feed: Arc<Feed>,
-        pactl: String,
         server: Option<String>,
         nodes: HashMap<String, Endpoint>,
     ) -> Arc<Self> {
+        let pactl = settings.switchboard.pactl.clone();
         let pulse = match config.pulse.is_empty() {
             true => server.into_iter().collect(),
             false => config.pulse.clone(),
@@ -637,7 +654,10 @@ impl Answers {
         }
         Arc::new(Self {
             nodes,
+            keys: Mutex::default(),
+            keys_on: watch::channel(saved.keys && config.keys.is_some()).0,
             config,
+            settings,
             feed,
             pactl,
             pulse,
@@ -698,6 +718,7 @@ impl Answers {
             aside: saved.aside.clone(),
             total: saved.picks.len(),
             picks: saved.picks.iter().rev().take(SHOWN).cloned().collect(),
+            keys: self.keys_view(saved.keys),
         }
     }
 

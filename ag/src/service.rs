@@ -1085,6 +1085,20 @@ impl Service {
                 .iter()
                 .map(|name| resolve(&seen, name))
                 .collect::<Result<Vec<_>>>()?;
+            if !input.follow.is_empty() {
+                if input.tts != Default::default() || input.narrate != Default::default() {
+                    return Err(Error::Invalid(
+                        "follow brings agents back to a default: it sets nothing else".into(),
+                    ));
+                }
+                return board
+                    .follow(&crate::defaults::FollowInput {
+                        settings: input.follow.clone(),
+                        agents,
+                        expect: input.expect,
+                    })
+                    .await;
+            }
             board
                 .set(&SetInput {
                     agents,
@@ -1094,6 +1108,14 @@ impl Service {
                 })
                 .await
         })
+    }
+    /// Change what agents that keep nothing of their own do.
+    pub fn switchboard_default(
+        &self,
+        input: &crate::defaults::DefaultInput,
+    ) -> Result<crate::defaults::DefaultReceipt> {
+        let board = self.board(&Selection::default())?;
+        self.runtime.block_on(board.change_default(input))
     }
     pub fn switchboard_probe(
         &self,
@@ -1164,9 +1186,9 @@ pub fn router() -> ToolRouter<Service> {
     router.add_typed_tool_with_output_schema("ag_mail", "Every active pi-daemon A2A mailbox across the fleet: all unarchived sessions with held or settled mail, including idle agents. For each mailbox: working vs idle, pending held count, read/canceled/expired counts, oldest/newest pending wait time, distinct senders, and previews of held and recent messages showing delivery (now, soon, next-turn). Held soon has a scheduled wake only with wake_at_ms; otherwise it waits for another turn. Read over each node's pi-daemon /chord in bounded batches. Read-only.", Service::mail);
     router.add_typed_tool_with_output_schema("ag_mail_show", "Read the full untruncated text and metadata of one A2A mail message from a pi-daemon session's mailbox (session is HOST/SESSION, HOST/TITLE or unique title; task_id is the full id or unique prefix). Read-only.", Service::mail_show);
     router.add_typed_tool_with_output_schema("ag_mail_act", "Act on held pi-daemon A2A mail: action=wake starts a turn on sessions that hold unread mail so pi-daemon delivers every non-expired held message into that turn (optional task_id highlights one held message; optional note; all_idle=true wakes every idle mailbox with unread mail); action=cancel cancels one held message (sessions=[one], task_id=ID) or specific items ([{session, task_id}]) via /mail cancel without waking an idle agent; action=cancel_all cancels every held message in the named sessions without waking them. Requires confirmed=true after operator approval. One receipt per target.", Service::mail_act);
-    router.add_typed_tool_with_output_schema("ag_switchboard", "The speech switchboard: every Pulse sink and microphone the fleet's settings name or agents use, and each unarchived pi-daemon session's routes: /tts and /narrate (on or off, which sink, and whether that is reported by the session, set in its saved settings, its live call's output, or assumed from the fleet's defaults) and its live /call, /stt or /ptt (microphone, phase). Agents are listed in roster order (stable slots). Read over each node's pi-daemon /chord and, here, pactl. Read-only.", Service::switchboard);
+    router.add_typed_tool_with_output_schema("ag_switchboard", "The speech switchboard: every Pulse sink and microphone the fleet's settings name or agents use, and each unarchived pi-daemon session's routes: /tts and /narrate (on or off, which sink, and whether that is reported by the session, set in its saved settings, its live call's output, or assumed from the fleet's defaults) and its live /call, /stt or /ptt (microphone, phase). defaults lists each speech default and how many agents follow it, keep a copy of today's, or differ. Agents are listed in roster order (stable slots). Read over each node's pi-daemon /chord and, here, pactl. Read-only.", Service::switchboard);
     router.add_typed_tool_with_output_schema("ag_switchboard_send", "Send a speech command to agents on the switchboard: command is tts, narrate, call, stt or ptt, and args what follows it (off, on, sink=NAME, an alias such as bt, hangup, mute, unmute, talk, send). agents are HOST/SESSION keys, HOST/TITLE, unique titles or roster slots. exclusive=true first ends the other agents' voice input on source, so one agent listens at a time. Requires confirmed=true after operator approval: it changes what agents on other machines say and hear. Each receipt carries what the session answered.", Service::switchboard_send);
-    router.add_typed_tool_with_output_schema("ag_switchboard_set", "Change how agents on the switchboard speak, without changing whether they do: tts {voice (a voice's name; none: the provider's own), speed (0.25–4), style (a style, auto, or none), prefix and suffix (said around each message; empty for none), choices (whether the agent's questions are spoken)} and narrate {phases (before, after, both), speed, style, prefix, suffix, reasoning_summaries}. Only what is given changes. agents are HOST/SESSION keys, HOST/TITLE, unique titles or roster slots. Each is the session's own /tts or /narrate command, sent only where the session lists it; a silent session is silent again after (/tts off), and a session whose state is only assumed is asked first (/tts status). Requires confirmed=true after operator approval: it changes how agents on other machines sound. Each receipt carries what the session answered.", Service::switchboard_set);
+    router.add_typed_tool_with_output_schema("ag_switchboard_set", "Change how agents on the switchboard speak, without changing whether they do: tts {voice (a voice's name; none: the provider's own), speed (0.25–4), style (a style, auto, or none), prefix and suffix (said around each message; empty for none), choices (whether the agent's questions are spoken)} and narrate {phases (before, after, both), speed, style, prefix, suffix, reasoning_summaries}. Only what is given changes. follow (such as ['tts priority']) instead brings agents back to the fleet's default, those named or all that keep their own, with expect their number (copies plus differ in ag_switchboard's defaults). agents are HOST/SESSION keys, HOST/TITLE, unique titles or roster slots. Each is the session's own /tts or /narrate command, sent only where the session lists it; a silent session is silent again after (/tts off), and a session whose state is only assumed is asked first (/tts status). Requires confirmed=true after operator approval: it changes how agents on other machines sound. Each receipt carries what the session answered.", Service::switchboard_set);
     router.add_typed_tool_with_output_schema("ag_doctor", "Read-only fleet health: SSH/ag reachability, pi-daemon and bridge catalogues and /readyz, optional Paratenic catalogue and /status, speech feed recency and mute policy, gallery cache freshness. Bounded per node; failures are per check.", Service::doctor);
     router.add_typed_tool(
         "ag_hosts_list",

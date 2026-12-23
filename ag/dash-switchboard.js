@@ -8,7 +8,9 @@
  * change is the session's own command (/tts, /narrate, /call, /stt, /ptt).
  * Speech (the selection's bar) sets how they sound: voice, speed, style,
  * prefix and suffix, spoken questions, the rewrite profile each line goes
- * through (Pi's agentUtils.tts.rewrite), narration's phases. */
+ * through (Pi's agentUtils.tts.rewrite), narration's phases.
+ * Defaults lists what an agent does that keeps none of its own, who keeps
+ * their own, and changes either. */
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id);
@@ -24,6 +26,8 @@ let selected=new Set(),anchor=null,filter='',more={sink:false,source:false},excl
 let hover=null,drag=null,frame=0,agentPoints=new Map(),noteTimer=0,undo=null,held=null;
 /** The speech panel while it is open: what is to change (a key absent: kept), and Apply pressed once. */
 let speech=null;
+/** The defaults while they are open: the row whose editor or names show, and Bring back pressed once. */
+let defs=null;
 /**
  * What was last drawn, so a board that changes one agent's dot redraws that row alone, and
  * one that changes nothing shown draws nothing (Harry's e-ink Palma, where each change of
@@ -278,7 +282,7 @@ function render(){
   }
   const assumed=live().filter(a=>a.tts.basis==='assumed'||a.narrate.basis==='assumed').length;
   ag.put($('sb-probe'),assumed?`Probe ${assumed}`:'Probe');if($('sb-probe').disabled!==!assumed)$('sb-probe').disabled=!assumed;
-  selection();status();measure();draw();
+  selection();status();measure();draw();if(defs)defsRender();
 }
 /**
  * The agents' rows: a row whose agent says the same as when it was drawn stays as it is,
@@ -382,6 +386,7 @@ function speechSeg(group,key,label,choices){
 }
 function speechOpen(){
   if(!selected.size||!data)return;
+  defsClose();
   speech={edit:{tts:{},narrate:{}},armed:false};
   const seen=key=>[...new Set(data.agents.flatMap(a=>[a.speech?.tts?.[key],a.speech?.narrate?.[key]]).filter(Boolean))];
   const list=(id,values)=>{const d=el('datalist');d.id=id;d.append(...[...new Set(values)].map(v=>new Option(v)));return d};
@@ -470,6 +475,164 @@ speechEl.onsubmit=async e=>{
 };
 speechEl.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();speechClose();$('sb-do-speech').focus()}});
 $('sb-do-speech').onclick=()=>speech?speechClose():speechOpen();
+
+// ---- the defaults, and who follows them ----------------------------------------
+const defsEl=$('sb-defs');
+/** The choices a default has, where it has only some; else a name typed, a speed, or a text. */
+const DEF_CHOICES={
+  'tts priority':()=>['p0','p1','p2','p3'],
+  'tts rewrite':()=>(data.rewrite_profiles||[]).map(p=>p.name),
+  'tts choices':()=>['on','off'],
+  'narrate phases':()=>['before','after','both'],
+  'narrate reasoning':()=>['on','off'],
+};
+const defField=name=>{const[group,key]=name.split(' ');return[group,key==='reasoning'?'reasoning_summaries':key]};
+const defOwn=(agent,name)=>{
+  const[group,key]=defField(name),value=key==='sink'?agent.own_sinks?.[group]:agent.speech?.[group]?.[key];
+  return value===undefined||typeof value!=='boolean'?(value===undefined?undefined:String(value)):value?'on':'off';
+};
+/** How a value is written: a priority in capitals, a voice by its name, spaces that would not show in quotes. */
+const defText=(name,value)=>{
+  if(value===undefined)return'not set';
+  const[,key]=name.split(' ');
+  if(key==='priority')return value.toUpperCase();
+  if(key==='voice')return voiceLabel(value);
+  if(key==='speed')return value+'×';
+  if(key==='sink'&&value==='tts')return'where TTS does';
+  return value.trim()===value?value:`“${value}”`;
+};
+/** A default's value as the dash takes it. */
+function defBody(name,value){
+  const[group,key]=defField(name);
+  if(key==='sink')return{sinks:{[group]:value}};
+  return{[group]:{[key]:key==='speed'?+value:key==='choices'||key==='reasoning_summaries'?value==='on':value}};
+}
+function defsOpen(){
+  if(!data)return;
+  speechClose();
+  defs={edit:'',who:'',armed:'',text:''};defsEl.hidden=false;$('sb-defaults').setAttribute('aria-expanded','true');
+  defsRender();
+}
+function defsClose(){if(!defs)return;defs=null;defsEl.hidden=true;defsEl.replaceChildren();$('sb-defaults').setAttribute('aria-expanded','false')}
+function defsRender(){
+  // What is being typed stays as it is.
+  if(defsEl.contains(document.activeElement)&&document.activeElement.matches('input'))return;
+  const at=defsEl.scrollTop,focus=document.activeElement?.dataset?.act,rows=data.defaults||[];
+  const head=el('div','df head'),shut=el('button','icon ghost');
+  for(const t of['Setting','Default','Follow it','Their own'])head.append(el('span','',t));
+  shut.type='button';shut.dataset.act='close';shut.append(ag.icon('close'));shut.setAttribute('aria-label','Close the defaults');shut.onclick=defsClose;head.append(shut);
+  const out=[head];
+  for(const row of rows){
+    const name=row.setting,own=row.copies+row.differ,line=el('div','df');
+    const pool=name==='tts voice'&&data.voices?.length,said=pool?`one of ${pool}`:defText(name,row.value);
+    const value=el('button','val'+(row.value===undefined&&!pool?' unset':''),said);
+    value.type='button';value.dataset.act='edit '+name;value.title=(pool?'Each agent has a voice of its own from Pi’s agentUtils.tts.voices':row.value??'Pi’s settings say nothing')+'\nClick to change it for every agent that follows';
+    value.setAttribute('aria-label',`${row.label}: ${said}. Change the default`);value.setAttribute('aria-expanded',String(defs.edit===name));
+    value.onclick=()=>{defs.edit=defs.edit===name?'':name;defs.who='';defs.armed='';defsRender();defsEl.querySelector('.dx input')?.focus()};
+    const follow=el('span','fo',String(row.follow));follow.append(el('i','',' follow'));
+    line.append(el('span','',row.label),value,follow);
+    if(own){
+      const who=el('button','ow');who.type='button';who.dataset.act='who '+name;
+      if(row.differ)who.append(el('b','',`${row.differ} differ${row.differ===1?'s':''}`));
+      if(row.copies)who.append((row.differ?' · ':'')+`${row.copies} ${row.copies===1?'copy':'copies'}`);
+      who.title='Who, and what they keep';who.setAttribute('aria-expanded',String(defs.who===name));
+      who.onclick=()=>{defs.who=defs.who===name?'':name;defs.edit='';defs.armed='';defsRender()};
+      const back=el('button','back'+(defs.armed===name?' primary':''),defs.armed===name?`Confirm ${own}`:'Bring back');
+      back.type='button';back.dataset.act='back '+name;back.disabled=busy;back.title=`${own} agent${own===1?' lets':'s let'} go of their own and follow${own===1?'s':''} the default`;
+      back.onclick=()=>{if(own>CONFIRM_OVER&&defs.armed!==name){defs.armed=name;defsRender();return}defs.armed='';bringBack(row)};
+      line.append(who,back);
+    }else line.append(el('span','ow','none'),el('span'));
+    out.push(line);
+    if(defs.edit===name)out.push(defEditor(row));
+    if(defs.who===name)out.push(defWho(row));
+  }
+  const unread=live().filter(a=>a.settings_pending).length,foot=el('p','foot');
+  if(defs.text){foot.textContent=defs.text;if(defs.bad)foot.className='foot bad'}
+  else{
+    foot.append('A copy is today’s default saved as an agent’s own: a changed default passes it by.');
+    if(unread)foot.append(` ${unread} not read yet.`);
+    if(data.visual_thoughts!==undefined){
+      const see=el('button','','See who chose for themselves');see.type='button';see.onclick=()=>{defsClose();window.agSessions?.find('thoughts:on,off')};
+      foot.append(` Visual thoughts are ${data.visual_thoughts?'on':'off'} by default. `,see,'.');
+    }
+  }
+  out.push(foot);
+  defsEl.replaceChildren(...out);defsEl.scrollTop=at;
+  if(focus)[...defsEl.querySelectorAll('[data-act]')].find(b=>b.dataset.act===focus)?.focus({preventScroll:true});
+}
+function defEditor(row){
+  const name=row.setting,[,key]=defField(name),box=el('form','dx'),line=el('div','line');
+  const save=value=>changeDefault(row,value);
+  if(DEF_CHOICES[name]){
+    const seg=el('div','seg wrap');
+    for(const value of DEF_CHOICES[name]()){
+      const b=el('button','',defText(name,value));b.type='button';b.disabled=busy;b.setAttribute('aria-pressed',String(value===row.value));
+      const about=(data.rewrite_profiles||[]).find(p=>name==='tts rewrite'&&p.name===value)?.description;if(about)b.title=about;
+      b.onclick=()=>{if(value!==row.value)save(value)};seg.append(b);
+    }
+    line.append(seg);
+  }else{
+    const input=el('input'),go=el('button','primary','Save');
+    input.type='text';input.value=row.value??'';input.setAttribute('aria-label',row.label);
+    const list=key==='voice'?(data.voices||[]):key==='style'?['auto','none']:key==='sink'?[...(name==='narrate sink'?['tts']:[]),...data.sinks.map(p=>p.name)]:[];
+    if(list.length){const d=el('datalist');d.id='sb-def-list';d.append(...list.map(v=>new Option(v)));box.append(d);input.setAttribute('list',d.id)}
+    const kind=key==='speed'?'speed':key==='prefix'||key==='suffix'?'affix':'name';
+    const check=()=>{const v=kind==='affix'?input.value:input.value.trim(),ok=kind==='affix'?CHECK.affix(v):kind==='speed'?CHECK.speed(v):CHECK.name(v)||SAFE.test(v);input.classList.toggle('bad',!ok&&v!=='');go.disabled=busy||!ok||v===(row.value??'');return v};
+    input.oninput=check;go.type='submit';line.append(input,go);
+    box.onsubmit=e=>{e.preventDefault();const v=check();if(!go.disabled){input.blur();save(v)}};
+    check();
+  }
+  box.onsubmit??=e=>e.preventDefault();
+  box.append(line,el('p','',`Changes Pi’s settings for the ${row.follow} that follow, and pushes them so every node has it within minutes.`));
+  return box;
+}
+function defWho(row){
+  const box=el('div','dx'),list=el('ul','who'),name=row.setting;
+  const own=live().filter(a=>!a.settings_pending).map(a=>[a,defOwn(a,name)]).filter(([,v])=>v!==undefined);
+  const differ=own.filter(([,v])=>v!==row.value),copies=own.length-differ.length;
+  for(const[agent,value]of differ){const li=el('li'),v=el('span','',defText(name,value));v.title=value;li.append(el('b','',agent.title),v);li.title=agent.key;list.append(li)}
+  if(differ.length)box.append(list);
+  if(copies)box.append(el('p','',`${copies} saved ${defText(name,row.value)} as their own when another speech setting was changed on them.`));
+  return box;
+}
+/** What was done, said in the panel and beside the board's Undo. */
+function defsSay(text,cls){if(defs){defs.text=text;defs.bad=cls==='bad'}note(text,cls)}
+async function changeDefault(row,value,back=false){
+  if(busy)return;busy=true;undo=null;board.setAttribute('aria-busy','true');if(defs){defs.edit='';defs.text='Changing the default…';defs.bad=false;defsRender()}
+  const was=row.value;
+  try{
+    const result=await post('/api/switchboard/default',defBody(row.setting,value)),d=result.default;
+    if(was!==undefined&&!back)undo=()=>changeDefault({...row,value},was,true);
+    const said=`${row.label}: ${defText(row.setting,value)}`;
+    defsSay(d.error?`${said}, on this machine only · ${d.error}`:d.shared?`${said} · pushed to ${d.shared}, every node has it within minutes`:`${said} · on this machine`,d.error?'bad':'ok');
+    if(result.board)apply(result.board);
+  }catch(e){defsSay(e.message,'bad')}
+  finally{busy=false;board.removeAttribute('aria-busy');if(pendingData&&!drag)apply(pendingData);if(defs)defsRender()}
+}
+async function bringBack(row){
+  if(busy)return;busy=true;undo=null;board.setAttribute('aria-busy','true');
+  const own=row.copies+row.differ,name=row.setting,[group,key]=defField(name);
+  // Undo gives back what differed; a copy of the default is no choice of anyone's.
+  const had=new Map();
+  for(const a of live()){const v=defOwn(a,name);if(v!==undefined&&v!==row.value)had.set(v,[...(had.get(v)||[]),a.key])}
+  if(defs){defs.text=`Bringing ${own} back…`;defs.bad=false;defsRender()}
+  try{
+    const result=await post('/api/switchboard/follow',{settings:[name],expect:own});
+    if(had.size)undo=()=>giveBack(row,[...had].map(([value,agents])=>key==='sink'?{path:'send',body:{agents,command:group,args:'sink='+value}}:{path:'set',body:{agents,...defBody(name,value)}}));
+    if(result.board)apply(result.board);
+    if(result.failed)report(row.label,result);else note(`${row.label} · ${own} follow the default`,'ok');
+    if(defs){defs.text=$('sb-note').textContent;defs.bad=!!result.failed}
+  }catch(e){defsSay(e.message,'bad')}
+  finally{busy=false;board.removeAttribute('aria-busy');if(pendingData&&!drag)apply(pendingData);if(defs)defsRender()}
+}
+async function giveBack(row,parts){
+  if(busy)return;busy=true;board.setAttribute('aria-busy','true');
+  try{for(const{path,body}of parts){const result=await post('/api/switchboard/'+path,body);if(result.board)apply(result.board);report(row.label+' put back',result);if(result.failed)break}if(defs){defs.text='';}}
+  catch(e){note(e.message,'bad')}
+  finally{busy=false;board.removeAttribute('aria-busy');if(pendingData&&!drag)apply(pendingData);if(defs)defsRender()}
+}
+$('sb-defaults').onclick=()=>defs?defsClose():defsOpen();
+defsEl.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();if(defs.edit||defs.who||defs.armed){defs.edit=defs.who=defs.armed='';document.activeElement.blur();defsRender()}else{defsClose();$('sb-defaults').focus()}}});
 
 // ---- wires ---------------------------------------------------------------
 /** Where each agent's jacks are, in the grid's own coordinates (they do not move on scroll). */
@@ -654,7 +817,7 @@ board.addEventListener('pointerover',e=>{
 board.addEventListener('pointerleave',()=>{if(hover){hover=null;redraw()}});
 // A selection is only ever what is listed: narrowing the list narrows it.
 $('sb-filter').oninput=e=>{filter=e.target.value;const shown=new Set(shownAgents().map(a=>a.key));for(const key of [...selected])if(!shown.has(key))selected.delete(key);render()};
-$('sb-undo').onclick=()=>{const back=undo;undo=null;$('sb-undo').hidden=true;if(back)run(back,true)};
+$('sb-undo').onclick=()=>{const back=undo;undo=null;$('sb-undo').hidden=true;if(typeof back==='function')back();else if(back)run(back,true)};
 $('sb-confirm').onclick=()=>{const h=held;held=null;$('sb-confirm').hidden=true;if(h)run(h.commands,h.undoing,true)};
 const unhold=()=>{if(held){held=null;note('')}};
 $('sb-mode').onchange=selection;
@@ -680,6 +843,7 @@ document.addEventListener('keydown',e=>{
   if(!visible||e.target.matches('input,textarea,select'))return;
   if(e.key==='Escape'){
     if(speech){speechClose();return}
+    if(defs){defsClose();return}
     if(held){unhold();return}
     if(drag){const d=drag;drag=null;board.classList.remove('dragging');try{board.releasePointerCapture(d.id)}catch{}for(const node of grid.querySelectorAll('.drop'))node.classList.remove('drop');finish()}
     else if(selected.size){selected.clear();anchor=null;selection();redraw()}

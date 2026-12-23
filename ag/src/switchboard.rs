@@ -22,6 +22,7 @@ use crate::{
     Error, Result,
     chord::{Chord, Details},
     config::{Config, Host, SwitchboardConfig},
+    defaults::{self, DefaultInput, DefaultReceipt, DefaultRow, FollowInput, Sinks},
     paratenic::{self, Endpoint},
 };
 use schemars::JsonSchema;
@@ -327,6 +328,9 @@ pub struct Agent {
     /// Voice, style, prefix and the like, where the session saved its own.
     #[serde(default, skip_serializing_if = "Speech::is_empty")]
     pub speech: Speech,
+    /// The sinks it saved as its own.
+    #[serde(default, skip_serializing_if = "Sinks::is_empty")]
+    pub own_sinks: Sinks,
 }
 
 /// A voice alias from Pi's settings (`agentUtils.voice.aliases`).
@@ -388,6 +392,13 @@ pub struct Switchboard {
     /// are some). An agent's `speech` carries these with it once it saved.
     #[serde(default, skip_serializing_if = "Speech::is_empty")]
     pub speech_defaults: Speech,
+    /// Each default, and how many agents follow it or keep their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub defaults: Vec<DefaultRow>,
+    /// Whether sessions paint visual thoughts by default (Pi's
+    /// `agentUtils.visualThoughts.enabled`), where the settings say so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_thoughts: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -415,6 +426,8 @@ pub struct Defaults {
     pub rewrite_profiles: Vec<RewriteProfile>,
     /// Voice, speed, style, prefix and the like, as the settings state them.
     pub speech: Speech,
+    /// `agentUtils.visualThoughts.enabled`.
+    pub visual_thoughts: Option<bool>,
 }
 
 fn text_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
@@ -602,6 +615,7 @@ impl Defaults {
         };
         Self {
             speech,
+            visual_thoughts: flag("visualThoughts", "enabled"),
             server: text_at(au, &["tts", "server"]).map(str::to_owned),
             tts_sink: text_at(au, &["tts", "device"])
                 .or_else(|| text_at(au, &["tts", "sink"]))
@@ -1538,6 +1552,13 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
                 solo: saved.solo,
                 call,
                 speech: saved.speech.clone(),
+                own_sinks: Sinks {
+                    tts: saved.tts_sink.clone(),
+                    narrate: saved
+                        .narrate_sink
+                        .clone()
+                        .map(|sink| sink.unwrap_or("tts".into())),
+                },
                 ..Agent::default()
             });
         }
@@ -1728,6 +1749,7 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
         .filter(|a| !a.gone && (a.tts.on || a.narrate.on || a.call.is_some()))
         .count();
     let calls = ordered.iter().filter(|a| a.call.is_some()).count();
+    let rows = crate::defaults::rows(&ordered, defaults);
     Switchboard {
         observed_at: paratenic::now_rfc3339(),
         observed_ms: now_ms,
@@ -1752,6 +1774,8 @@ pub fn assemble(inputs: &Inputs, roster: &mut Roster) -> Switchboard {
         voices: defaults.voices.clone(),
         rewrite_profiles: defaults.rewrite_profiles.clone(),
         speech_defaults: defaults.speech.clone(),
+        defaults: rows,
+        visual_thoughts: defaults.visual_thoughts,
     }
 }
 
@@ -1867,7 +1891,7 @@ fn affix_arg(what: &str, key: &str, value: &str) -> Result<String> {
     Ok(format!("{key}={}", quoted(value)))
 }
 
-const fn on_off(on: bool) -> &'static str {
+pub(crate) const fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
@@ -2286,10 +2310,14 @@ struct NodeLink {
     last: NodeRead,
 }
 
+/// When a file was written, and how long it is.
+type FileState = (std::time::SystemTime, u64);
+
 pub struct Board {
     config: Config,
     targets: Vec<(Host, Option<Endpoint>)>,
-    defaults: Defaults,
+    /// Pi's settings as last read, and the file as it was then.
+    defaults: Mutex<(Option<FileState>, Arc<Defaults>)>,
     links: tokio::sync::Mutex<HashMap<String, NodeLink>>,
     canon: tokio::sync::Mutex<HashMap<String, String>>,
     reports: Mutex<HashMap<String, Reported>>,
@@ -2495,12 +2523,11 @@ impl Board {
         targets: Vec<(Host, Option<Endpoint>)>,
         roster_path: Option<PathBuf>,
     ) -> Self {
-        let defaults = Defaults::load(&config);
         let roster = roster_path.as_deref().map(load_roster).unwrap_or_default();
         Self {
             config,
             targets,
-            defaults,
+            defaults: Mutex::default(),
             links: tokio::sync::Mutex::new(HashMap::new()),
             canon: tokio::sync::Mutex::new(HashMap::new()),
             reports: Mutex::new(HashMap::new()),
@@ -2509,6 +2536,57 @@ impl Board {
             latest: Mutex::new(None),
             roster_path,
         }
+    }
+
+    /// Pi's settings, read again whenever the file was written: a default
+    /// changed here or by a pull is the board's at its next read.
+    fn defaults(&self) -> Arc<Defaults> {
+        let state = paratenic::pi_settings_path(&self.config)
+            .and_then(|path| Ok(std::fs::metadata(path)?))
+            .and_then(|meta| Ok((meta.modified()?, meta.len())))
+            .ok();
+        let mut kept = guard(&self.defaults);
+        if state.is_none() || kept.0 != state {
+            *kept = (state, Arc::new(Defaults::load(&self.config)));
+        }
+        kept.1.clone()
+    }
+
+    /// Change what agents that keep nothing of their own do (see [`defaults::change`]).
+    pub async fn change_default(&self, input: &DefaultInput) -> Result<DefaultReceipt> {
+        let file = paratenic::pi_settings_path(&self.config)?;
+        let share = self.config.switchboard.share_defaults;
+        defaults::change(&file, share, input, &self.defaults()).await
+    }
+
+    /// Bring the agents that keep their own value back to a default. Which
+    /// they are is read first, and `expect` has to be how many.
+    pub async fn follow(&self, input: &FollowInput) -> Result<SendReceipt> {
+        let board = self.refresh().await;
+        let picked = defaults::plan_follow(input, &board)?;
+        if input.expect != Some(picked.len()) {
+            let n = picked.len();
+            let (agents, keep) = if n == 1 {
+                ("agent", "keeps")
+            } else {
+                ("agents", "keep")
+            };
+            return Err(Error::Invalid(format!(
+                "nothing was sent: {n} {agents} {keep} their own, and expect has to say so"
+            )));
+        }
+        let commands = picked
+            .into_iter()
+            .flat_map(|(key, texts)| texts.into_iter().map(move |text| (key.clone(), text)))
+            .collect();
+        let receipts = self.run(commands).await;
+        let failed = receipts.iter().filter(|r| !r.ok).count();
+        Ok(SendReceipt {
+            sent: receipts.len() - failed,
+            failed,
+            receipts,
+            undo: None,
+        })
     }
 
     /// The board as last read.
@@ -2594,9 +2672,10 @@ impl Board {
                 }
             }
         };
-        add(&mut servers, self.defaults.server.as_ref());
-        add(&mut servers, self.defaults.source_server.as_ref());
-        for values in self.defaults.aliases.values() {
+        let defaults = self.defaults();
+        add(&mut servers, defaults.server.as_ref());
+        add(&mut servers, defaults.source_server.as_ref());
+        for values in defaults.aliases.values() {
             add(&mut servers, values.get("server"));
         }
         let mut seen = HashSet::new();
@@ -2715,7 +2794,7 @@ impl Board {
             let board = assemble(
                 &Inputs {
                     config: sb,
-                    defaults: &self.defaults,
+                    defaults: &defaults,
                     nodes: &nodes,
                     pulse: &pulse,
                     canon: &canon,
@@ -2951,6 +3030,13 @@ pub struct SwitchboardSetInput {
     pub selection: crate::model::Selection,
     /// Agents, as for a send.
     pub agents: Vec<String>,
+    /// Bring agents back to these defaults (`tts priority`, `narrate phases`)
+    /// instead of setting anything: they let go of their own. No agents: all
+    /// that keep their own, `expect` of them.
+    pub follow: Vec<String>,
+    /// With `follow`: how many agents keep their own. Another number, or
+    /// none, and nothing is sent.
+    pub expect: Option<usize>,
     /// `/tts`: voice, speed, style, prefix, suffix, choices. Only what is given changes.
     pub tts: TtsSpeech,
     /// `/narrate`: phases, speed, style, prefix, suffix, reasoning_summaries.

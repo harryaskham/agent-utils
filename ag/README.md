@@ -56,6 +56,7 @@ ag switchboard                       # who speaks through which sink, who listen
 ag switchboard send -a 3 -a ms-mac/yoneda tts sink=vsink_focus
 ag switchboard send -a harbour --exclusive --source source.bluetooth call bt
 ag switchboard set -a 3 --voice en-GB-SoniaNeural --speed 1.2 --narrate-phases both
+ag switchboard defaults              # each speech default, and how many agents follow it
 ag switchboard probe                 # ask the sessions whose routes are assumed
 ag switchboard repin                 # renumber the slots: the agents live now
 ag dash                              # live web view: choices, health, mail, sessions, loops, TTS, switchboard, images, audio, canvases
@@ -290,6 +291,7 @@ ag sessions set --rule 'model:neon idle:>14d' --model github-copilot/claude-opus
 | `context:>200k` | What it holds now |
 | `state:working` | `working`, `idle`, `stopped`, `failed` or `asked` |
 | `thinking:high`, `profile:personal` | The thinking level; the pi-daemon profile |
+| `thoughts:on,off` | Its own choice of visual thoughts; `auto`: it follows the default |
 | `planner`, `"two words"` | Text in its title, node, id, directory, project or model |
 
 Every term has to hold. `-` before one excludes, and a comma gives alternatives (`model:neon,astra`). A mistyped term is refused.
@@ -425,6 +427,22 @@ ag switchboard set -a harbour --narrate-phases both --narrate-speed 2 --reasonin
 
 A `/tts` setting switches `/tts` on, so a silent agent gets `/tts off` straight after it; `/narrate` is told `enabled=` as it was. Where the board only assumes whether an agent speaks, the agent is asked first (`/tts status`) and left alone if it does not say. The commands go only to a session that lists them. A voice or style is a name (letters, digits, `-_.:()`) and a prefix or suffix has no `$`: a session reads `$NAME` from its own environment, and would say it aloud. The board lists what is a session's own (`Sonia · 1.2× · prefix · narrate both`). In JSON each agent's `speech.tts` and `speech.narrate` are its saved settings, which carry its node's defaults with them, and `speech_defaults` is what this machine's Pi settings say those defaults are: a row leaves out what equals them. A session that never chose follows its node's settings, and its voice comes from the pool (`voices`).
 
+### Defaults, and who follows them
+
+Pi's `settings.json` says how an agent speaks that keeps nothing of its own, and a changed default reaches each of those at its next event. An agent that keeps its own value isn't reached, and one that keeps a **copy** of today's default isn't either: until December 2026 changing any one speech setting on an agent saved that day's others with it.
+
+```sh
+ag switchboard defaults                                # each default: how many follow it, keep a copy, differ
+ag switchboard set --default --priority p1             # change one, for every agent that follows it
+ag switchboard set --default --sink vsink_agent_tts_p2 # where speech plays (--narrate-sink: narration)
+ag switchboard follow "tts priority"                   # how many keep their own; sends nothing
+ag switchboard follow "tts priority" --expect 7        # those seven follow it again
+```
+
+`set --default` takes the options above. It edits one value of the settings file and leaves the rest as written. Where that file is in a git checkout with an upstream, as the fleet's is, the change is also committed and pushed: every other node reads its own checkout and has the change once it pulls. It refuses while the checkout has another change to that file, or commits not yet pushed, so it never carries someone else's work along. `switchboard.share_defaults: false` keeps changes on this machine.
+
+`follow` sends each agent `/tts default NAME` or `/narrate default NAME`, which let go of what it saved. `-a` narrows it to named agents. A session running agent-utils from before those commands refuses, and says so in its receipt. In JSON the board's `defaults` has a row per default (`{setting, label, value, follow, copies, differ}`), and an agent's `own_sinks` the sinks it saved. Visual thoughts have no row, since a session saves only its own choice there: the Sessions rule `thoughts:on,off` lists who chose.
+
 An agent is a slot, `HOST/SESSION`, `HOST/TITLE`, or a title only one live agent has. `--exclusive` first ends the other listed agents' voice input on `--source` (any microphone without it), so one agent listens at a time. Each receipt carries what the session answered; a refusal (`/tts: unexpected argument …`) or a node whose agent-utils lacks the command is a failed receipt and exit 3. `--json` and the MCP tools `ag_switchboard`, `ag_switchboard_send` and `ag_switchboard_set` (both `confirmed=true`) return the same board and receipts.
 
 ### In the dash
@@ -437,9 +455,10 @@ Microphones on the left, agents in roster order in the middle, sinks on the righ
 - **One at a time** (on by default): plugging a microphone into an agent hangs up whoever else was on it.
 - The selection's bar has the same as menus (**TTS…**, **Narrate…**, **Voice…**, including `/tts focus` and `solo`), for touch and keyboards.
 - **Speech** (the selection's bar) opens voice, speed, style, prefix and suffix, spoken questions, and narration's phases, speed, style and summaries for the selection, with what the agents have now beside each (the fleet's default where an agent set nothing; `mixed` where they differ). Only what is filled in changes; the cross beside a prefix drops it. Nothing is sent until **Apply** (pressed twice for more than eight agents), and what was refused stays in the panel. A row says what is the agent's own (`Sonia · 1.2× · narrate both`).
+- **Defaults** (the toolbar) lists each default with who follows it, who keeps a copy and who differs. Click a value to change the default, a count to see who and what they keep, and **Bring back** to have them follow again (pressed twice for more than eight). Undo works for both: it sets the default back, or gives back the values that differed.
 - **Undo** puts the agents of the last gesture back as they were (their sinks, then off for the silent ones). A gesture that addresses more than eight agents is held until **Send**; Esc lets it go.
 
-The dash reads the fleet for the board only while a browser shows the tab (every 3 s over kept `/chord` connections, one `pactl` listing per read), and pushes it to browsers over SSE when what it says changes. `GET /api/switchboard` returns the board (`?fresh=1` reads now), `GET /api/switchboard/events` streams it, and `POST /api/switchboard/send` (`{agents, command, args, exclusive?, source?}`), `/set` (`{agents, tts?: {voice, speed, style, prefix, suffix, choices}, narrate?: {phases, speed, style, prefix, suffix, reasoning_summaries}}`), `/probe` (`{agents}`) and `/repin` change it; the four need the dash's custom header and a same-origin `Origin`, as answers do. Every command is logged to the service journal as `ag dash: switchboard <agent> <command>: ok`.
+The dash reads the fleet for the board only while a browser shows the tab (every 3 s over kept `/chord` connections, one `pactl` listing per read), and pushes it to browsers over SSE when what it says changes. `GET /api/switchboard` returns the board (`?fresh=1` reads now), `GET /api/switchboard/events` streams it, and `POST /api/switchboard/send` (`{agents, command, args, exclusive?, source?}`), `/set` (`{agents, tts?: {voice, speed, style, prefix, suffix, choices}, narrate?: {phases, speed, style, prefix, suffix, reasoning_summaries}}`), `/follow` (`{settings, agents?, expect}`), `/default` (`{tts?, narrate?, sinks?: {tts, narrate}}`), `/probe` (`{agents}`) and `/repin` change it; they need the dash's custom header and a same-origin `Origin`, as answers do. Every command is logged to the service journal as `ag dash: switchboard <agent> <command>: ok`.
 
 ```yaml
 switchboard:
@@ -451,6 +470,7 @@ switchboard:
   # assume: { tts: true, narrate: true }     # a session that never set them
   profiles:
     cacophony: { tts: false, narrate: false }  # the same per pi-daemon profile
+  share_defaults: true       # commit and push a changed default, where Pi's settings are in a git checkout
 ```
 
 ## Live dashboard (`ag dash`)
@@ -569,6 +589,20 @@ Left alone, and only counted: an agent's own voice in the microphone, words whil
 
 A pick is kept for 30 days in `answers.json` in ag's state: when, Lifetail's record numbers, how many words, the agents and the verdict, **never the words**. A message that waits is held in memory only, and is dropped when the dash stops. The page reads the words from Lifetail when it shows a pick, for the dash's own page only.
 
+#### Answer by colour (ag 0.22)
+
+With a `keys` section, the row gets a second switch, **Answer by colour**, off until you press **On**. It has nothing to do with Watch and Send: it listens to nobody, and works with both off.
+
+When an agent's question is about to be read aloud, its voice asks the dash first. If the switch is on and the keyboard is free, the voice names a colour for each choice instead of "Option 1", and that key lights as it does. **Press it to answer.** The key stays lit alone for two seconds, and any press in that time takes the answer back. Then it is sent as an answer from the Choices tab is.
+
+- The keyboard is a Keychron C100 driven by [Keygrid](https://github.com/harryaskham/tools/tree/main/keygrid), through its pipe. Only the top 60 keys are heard, and they must not type as well: silence them once with `keygrid keymap`, or the voice reads as usual and the row says why.
+- The board is taken when a question is about to be read, and given back, with its own lighting, as soon as it is answered here or elsewhere, withdrawn or not heard, and after two minutes at most. The question then still waits in Choices.
+- If another program has the board, or it doesn't answer within 1.2 seconds, or there are more than six choices, nothing lights and the question is read as usual.
+- Unused keys are dark where the board can do that (`dark_keys` in `keygrid probe`), and white otherwise, for at most four choices.
+- One question at a time: a second one that comes meanwhile is read as usual.
+
+Each machine whose agents speak needs the dash's address, `agentUtils.choice.keys` in Pi's settings ([choices](../docs/choice.md#answer-by-colour)). Without it a voice asks nobody.
+
 ```yaml
 # FILE, or services.ag-dash.answers in Home Manager
 lifetail: http://127.0.0.1:8402
@@ -581,6 +615,8 @@ judge:                           # optional; OpenAI-compatible, plain http
 # send:                          # offers Send; needs a judge
 #   dispatch: http://127.0.0.1:8765   # the Playground that serves Dispatch
 #   after: 20                    # picks to judge first
+# keys:                          # offers Answer by colour
+#   board: [ssh, desk, keygrid, --device, c100, io]   # default: keygrid --device c100 io, on this machine
 ```
 
 | Route | Does |
@@ -588,6 +624,9 @@ judge:                           # optional; OpenAI-compatible, plain http
 | `GET /api/answers`, `/api/answers/events` | The mode, connections, score and the latest 100 picks; the second streams them as they change |
 | `POST /api/answers/set` | `{"mode": "off"\|"watch"\|"send"}`, `{"pick": ID, "verdict": "right"\|"wrong"\|null}`, or `{"pick": ID, "stop": true}` for a message that still waits |
 | `POST /api/answers/words` | `{"pick": ID}`: what was said |
+| `POST /api/answers/set` | `{"keys": true\|false}`: Answer by colour |
+| `POST /api/answers/ask` | From a voice: `{"host", "session", "choices": [LABEL…]}`. Answers `{"id", "colours": ["Green", …]}`, or `{"colours": null}`: read it as usual |
+| `POST /api/answers/telling` | From that voice: `{"id", "at": [MS…]}`, when it names each colour, or `{"id", "stop": true}` when it won't be heard |
 
 ### Home Manager service
 
@@ -817,7 +856,7 @@ ag completions zsh
 
 `ag_canvas_pull` (requires `confirmed=true`; `offline`, `force`) runs the canvas pull and returns per-node state, counts and the viewer path; `ag_canvas_list` reads the cache only (`query` matches ids and canvas text) and returns each canvas's revision, render path, OCR preview and bounded text.
 
-`ag_switchboard` returns the speech switchboard (sinks, microphones, each live agent's routes and how each is known); `ag_switchboard_send` sends agents one speech command (`tts`, `narrate`, `call`, `stt`, `ptt` and its arguments; `exclusive`, `source`) and `ag_switchboard_set` changes how they sound (`tts` and `narrate` settings, as `ag switchboard set`); both require `confirmed=true` and return what each session answered.
+`ag_switchboard` returns the speech switchboard (sinks, microphones, each live agent's routes and how each is known); `ag_switchboard_send` sends agents one speech command (`tts`, `narrate`, `call`, `stt`, `ptt` and its arguments; `exclusive`, `source`) and `ag_switchboard_set` changes how they sound (`tts` and `narrate` settings, as `ag switchboard set`), or brings them back to a default (`follow`, `expect`); both require `confirmed=true` and return what each session answered.
 
 `ag_sessions` returns every live session's model, thinking level, context, visual thoughts and Cacophony agent (`stopped=true`: only the agents that stopped short); `ag_sessions_set` changes them and `ag_sessions_act` sends a message, continues or leaves an agent that stopped, stops a turn, stops background jobs, archives or renames (both require `confirmed=true`, and return a receipt per session and part). `ag_mail` returns active mailboxes with unread held mail, delivery mode and any scheduled wake, `ag_mail_show` reads one full message, and `ag_mail_act` wakes or cancels held mail (`confirmed=true`). `ag_loops_send` stops a loop or resumes a paused goal (`confirmed=true`).
 

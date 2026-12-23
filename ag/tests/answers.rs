@@ -22,6 +22,23 @@ use fake_ahp::{Fake, TOKEN};
 const BIN: &str = env!("CARGO_BIN_EXE_ag");
 const SERVER: &str = "127.0.0.1:4713";
 const HEARD_TOKEN: &str = "lifetail-token";
+/// A keyboard as Keygrid's pipe shows it: what it is told is in `board.log`,
+/// what is written to `presses` is pressed, and `held` means another program
+/// has it.
+const BOARD: &str = r#"
+[ -e "$1/held" ] && { echo 'keygrid: another keygrid session owns this keyboard' >&2; exit 1; }
+: > "$1/presses"
+echo '{"v":1,"type":"ready","probe":{"dark_keys":true}}'
+tail -n +1 -f "$1/presses" &
+while read -r line; do
+  printf '%s\n' "$line" >> "$1/board.log"
+  id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+  echo "{\"v\":1,\"type\":\"reply\",\"id\":\"$id\",\"status\":\"acknowledged\"}"
+done
+kill $!
+echo back >> "$1/board.log"
+echo '{"v":1,"type":"closed","restoration":{"Ok":"restored"}}'
+"#;
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -229,6 +246,9 @@ impl Fixture {
             settings["judge"] = json!({"url": format!("http://{heard}/v1"), "model": "made-up"});
             settings["send"] = json!({"dispatch": format!("http://{heard}"), "after": 2});
         }
+        let board = root.join("board.sh");
+        std::fs::write(&board, BOARD).unwrap();
+        settings["keys"] = json!({"board": ["sh", board, root]});
         std::fs::write(&answers, settings.to_string()).unwrap();
         Self {
             temp,
@@ -303,6 +323,40 @@ impl Fixture {
             .unwrap();
         writeln!(log, "Event {event}").unwrap();
     }
+    /// The keys lit in each picture the board was given, and `back` each time
+    /// it was given back.
+    fn board(&self) -> Vec<Vec<u64>> {
+        let log = std::fs::read_to_string(self.temp.path().join("board.log")).unwrap_or_default();
+        log.lines()
+            .filter_map(|line| {
+                if line == "back" {
+                    return Some(vec![BACK]);
+                }
+                let request: Value = serde_json::from_str(line).unwrap();
+                let cells = request["cells"].as_array()?;
+                let lit = cells.iter().filter(|c| c["rgb"] != json!([0, 0, 0]));
+                Some(lit.map(|c| c["index"].as_u64().unwrap()).collect())
+            })
+            .collect()
+    }
+    fn shows(&self, what: &str, pictures: &[&[u64]]) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.board() != pictures {
+            assert!(Instant::now() < deadline, "{what}: {:?}", self.board());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+    fn presses(&self, key: u64) {
+        let mut presses = std::fs::OpenOptions::new()
+            .append(true)
+            .open(self.temp.path().join("presses"))
+            .unwrap();
+        for state in ["down", "up"] {
+            let event =
+                json!({"v": 1, "type": "key", "index": key, "state": state, "observed_ms": 1});
+            writeln!(presses, "{event}").unwrap();
+        }
+    }
     fn send(&self, frame: Value) {
         let mut ears = self.ears.lock().unwrap();
         ears.streams.retain(|s| s.send(frame.clone()).is_ok());
@@ -376,6 +430,16 @@ fn watching(fixture: &Fixture) -> Dash {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+/// `alpha`'s session `durable-1` is about to read its question.
+fn asks(address: SocketAddr) -> Value {
+    let ask = json!({"host": "alpha", "session": "durable-1", "choices": ["Keep", "Discard"]});
+    let (status, given) = post(address, "/api/answers/ask", ask);
+    assert_eq!(status, 200, "{given}");
+    given
+}
+/// No key is numbered so.
+const BACK: u64 = 100;
+
 fn picks(n: usize) -> impl Fn(&Value) -> bool {
     move |v| v["total"] == n
 }
@@ -692,4 +756,90 @@ fn a_dash_without_the_experiment_has_no_such_routes() {
         .output()
         .unwrap();
     assert!(!bad.status.success());
+}
+
+#[test]
+fn a_question_is_answered_by_colour_and_can_be_taken_back() {
+    let fixture = Fixture::new(false);
+    let dash = fixture.dash(true);
+    // Off, as it starts: the board isn't touched.
+    assert_eq!(asks(dash.1), json!({"colours": null}));
+    assert_eq!(view(dash.1)["keys"], json!({"on": false, "state": ""}));
+    assert!(fixture.board().is_empty());
+
+    let (status, _) = post(dash.1, "/api/answers/set", json!({"keys": true}));
+    assert_eq!(status, 200);
+    let given = asks(dash.1);
+    assert_eq!(given["colours"], json!(["Green", "Blue"]));
+    fixture.shows("dark until it speaks", &[&[]]);
+    // The board is this question's: another is read as before.
+    assert_eq!(asks(dash.1), json!({"colours": null}));
+
+    let telling = json!({"id": given["id"], "at": [0, 400]});
+    assert_eq!(post(dash.1, "/api/answers/telling", telling).0, 200);
+    fixture.shows("lit as they are named", &[&[], &[33], &[33, 35]]);
+    // Dark keys mean nothing. The pressed one stays; any key takes it back.
+    fixture.presses(50);
+    fixture.presses(33);
+    fixture.shows("pressed", &[&[], &[33], &[33, 35], &[33]]);
+    fixture.presses(33);
+    let both: &[u64] = &[33, 35];
+    fixture.shows("taken back", &[&[], &[33], both, &[33], both]);
+    std::thread::sleep(Duration::from_millis(2_400));
+    assert!(fixture.fake.lock().unwrap().dispatches.is_empty());
+
+    fixture.presses(35);
+    let seen = wait("answered", dash.1, |v| v["keys"]["state"] == "answered");
+    let whole: &[&[u64]] = &[&[], &[33], both, &[33], both, &[35], &[BACK]];
+    fixture.shows("given back", whole);
+    let sent = fixture.fake.lock().unwrap().dispatches.clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["action"]["requestId"], "12");
+    assert!(sent[0].to_string().contains("Discard"), "{}", sent[0]);
+    // It listens to nobody for this.
+    assert_eq!(
+        (&seen["mode"], &seen["lifetail"]),
+        (&json!("off"), &json!("off"))
+    );
+    assert_eq!(fixture.ears.lock().unwrap().opened, 0);
+}
+
+#[test]
+fn a_board_that_is_taken_or_a_question_that_goes_leaves_nothing_lit() {
+    let fixture = Fixture::new(false);
+    let dash = fixture.dash(true);
+    post(dash.1, "/api/answers/set", json!({"keys": true}));
+    let held = fixture.temp.path().join("held");
+    std::fs::write(&held, "").unwrap();
+    assert_eq!(asks(dash.1), json!({"colours": null}));
+    wait("why", dash.1, |v| {
+        v["keys"]["state"]
+            .as_str()
+            .unwrap()
+            .contains("another program has the keyboard")
+    });
+    std::fs::remove_file(&held).unwrap();
+
+    // The voice will not be heard.
+    let given = asks(dash.1);
+    let telling = json!({"id": given["id"], "stop": true});
+    post(dash.1, "/api/answers/telling", telling.clone());
+    wait("left", dash.1, |v| v["keys"]["state"] == "left");
+    fixture.shows("given back unheard", &[&[], &[BACK]]);
+    assert_eq!(post(dash.1, "/api/answers/telling", telling).0, 400);
+
+    // Answered elsewhere.
+    let given = asks(dash.1);
+    let telling = json!({"id": given["id"], "at": [0, 0]});
+    post(dash.1, "/api/answers/telling", telling);
+    let first: &[&[u64]] = &[&[], &[BACK], &[], &[33, 35]];
+    fixture.shows("lit", first);
+    std::thread::sleep(Duration::from_millis(1_500));
+    fixture.fake.lock().unwrap().answered.push("12".into());
+    fixture.shows("given back", &[first, &[&[BACK]]].concat());
+
+    // And it stays as it was left when the dash starts again.
+    drop(dash);
+    let dash = fixture.dash(true);
+    assert_eq!(view(dash.1)["keys"]["on"], true);
 }

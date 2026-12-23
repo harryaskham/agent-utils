@@ -21,7 +21,8 @@
 // or prints nothing, the line is said as it came.
 
 import { spawn as nodeSpawn } from "node:child_process";
-import { contextualRewrite, createCommitLookup } from "./tts-contextual.js";
+import { contextualRewrite } from "./tts-contextual.js";
+import { createTitleLookup } from "./tts-titles.js";
 
 const DEFAULT_TIMEOUT_MS = 1500;
 const MIN_TIMEOUT_MS = 100;
@@ -143,7 +144,7 @@ export function createSpeechRewriter({
   onIssue = () => {},
   spawnImpl = nodeSpawn,
   fetchImpl = globalThis.fetch,
-  lookup = createCommitLookup(),
+  lookup = createTitleLookup({ fetchImpl }),
   initial,
 } = {}) {
   const issued = new Set();

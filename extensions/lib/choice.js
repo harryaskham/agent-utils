@@ -45,6 +45,8 @@ export const CHOICE_INPUT_ACTIONS = Object.freeze({
 export { INPUT_ACTION_EVENT, INPUT_ACTIONS };
 export const DEFAULT_CHOICE_TIMEOUT_MS = 30_000;
 export const DEFAULT_CHOICE_STREAM_NAME = "/choices";
+/** 24 kHz, 16 bit, mono: what the synthesizers return. */
+const PCM_BYTES_PER_MS = 48;
 
 export function normalizeChoices(choices = []) {
   if (!Array.isArray(choices)) throw new Error("choice: choices must be an array");
@@ -203,7 +205,7 @@ export function createChoiceSpeaker({
   const interrupt = () => requests.cancel();
 
   // `call`: a live /call's speech overrides (callSpeechOverrides): its sink, bypassing focus and
-  // solo, and its pan.
+  // solo, and its pan. `onPlay(ms)`: it begins to play, and how long it lasts where that is known.
   const speak = async (text, call = {}) => {
     const body = String(text ?? "").trim();
     if (!body) return { skipped: true };
@@ -219,7 +221,7 @@ export function createChoiceSpeaker({
       return await withSpeechControl({ ...shared, speechKind: "choices", streamName, signal: request.signal, env }, async (controlled) => {
         if (["command", "local"].includes(shared.provider)) {
           // Local engines keep their configured voice, not an Azure identity.
-          return withSpeechOutputRouting(route, { ...controlled, ...(call.device ? { device: call.device } : {}), pan }, output => playTtsCommand(body, output));
+          return withSpeechOutputRouting(route, { ...controlled, ...(call.device ? { device: call.device } : {}), pan }, output => { call.onPlay?.(); return playTtsCommand(body, output); });
         }
         const options = ttsSynthesisOptions(shared, {
           ...(isAzureSpeechProvider(shared.provider) ? {
@@ -232,7 +234,7 @@ export function createChoiceSpeaker({
           streamName, signal: controlled.signal, env,
         });
         // Server playback owns its queue; never cache/replay it as local audio.
-        if (usesDaemonPlayback(shared)) { route?.assertPlayable(shared); return playDaemonSpeech(body, options); }
+        if (usesDaemonPlayback(shared)) { route?.assertPlayable(shared); call.onPlay?.(); return playDaemonSpeech(body, options); }
         const key = JSON.stringify([body, options.provider, options.model, options.endpoint, options.daemonUrl, options.daemonProvider, options.voice, options.lang, options.speed, options.speakerProfileId, options.style, options.styleDegree, options.instructions, options.role, options.pitch, options.volume, controlled.speechControl.epoch]);
         // Even local daemon playback must consult current server mute policy;
         // replaying a cached clip would bypass the daemon entirely.
@@ -250,7 +252,7 @@ export function createChoiceSpeaker({
           signal: controlled.signal,
           pan,
           env,
-        }, output => player.play(pcm, output));
+        }, output => { call.onPlay?.(pcm.length / PCM_BYTES_PER_MS); return player.play(pcm, output); });
       });
     } catch (error) {
       if (request.signal.aborted || error?.name === "AbortError") return { interrupted: true, cancellation: error.cancellation, remotePending: error.remotePending };

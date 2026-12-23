@@ -42,7 +42,8 @@ import {
   toolResultText,
 } from "./tts-narration.js";
 import { runPiTextTurn } from "./pi-inference.js";
-import { createChoiceSpeaker, formatChoiceIntroduction } from "./choice.js";
+import { createChoiceSpeaker, formatChoiceIntroduction, normalizeChoices } from "./choice.js";
+import { createChoiceKeys, formatColourIntroduction } from "./choice-keys.js";
 import { resolveSessionSpeechAssignment, resolveSessionSpeechPolicy } from "./tts-identity.js";
 import { DEFAULT_TTS_EMBEDDING, DEFAULT_TTS_VOICE, isAzureSpeechProvider, usesDaemonPlayback, createInterruptiblePcmPlayer } from "./tts.js";
 import { speechCredentialStatus } from "./tts-provider-config.js";
@@ -185,13 +186,14 @@ function messageKey(event, message, text) {
   return String(event?.entry?.id ?? message?.responseId ?? `${message?.timestamp ?? ""}:${textHash(text)}`);
 }
 
-function askUserIntroduction(args = {}) {
-  const question = String(args?.question ?? "").trim();
-  const choices = Array.isArray(args?.choices) ? args.choices.map((choice) => String(choice ?? "").trim()).filter(Boolean) : [];
-  if (choices.length >= 2) {
-    try { return formatChoiceIntroduction(question, choices, 0); } catch {}
-  }
-  return question;
+function askUserQuestion(args = {}) {
+  let choices = [];
+  try { choices = normalizeChoices(args?.choices ?? []); } catch {}
+  return { question: String(args?.question ?? "").trim(), choices };
+}
+
+function askUserIntroduction({ question, choices }) {
+  return choices.length ? formatChoiceIntroduction(question, choices, 0) : question;
 }
 
 /** Resolve an executable on PATH (or an absolute override) without spawning it. */
@@ -248,6 +250,8 @@ function memoryStateStore(map, sessionId) {
  * - `createSpeech({ sessionId, config, env, routing })` returns a controller shaped like
  *   createAgentSpeechController (speak/interrupt/apply/getConfig/setConfig/dispose).
  * - `createChoiceSpeech({ sessionId, env, persisted, routing })` returns { speak, interrupt, dispose }.
+ * - `createKeys({ url })` returns { on, ask, tell } (createChoiceKeys): the lit keys that answer a
+ *   spoken question, from settings' `choice.keys`, the dash's address. Off without one.
  * - `createRouting({ sessionId, env })` returns a session's speech output routing
  *   (createSpeechOutputRouting): its /tts focus and /tts solo, overlaid on each utterance.
  * - `persistedSettings` is the immutable startup `{ tts, narrate, choice }` slice.
@@ -270,6 +274,7 @@ export function createDurableAgentAudio({
   persistedSettings = {},
   createSpeech,
   createChoiceSpeech,
+  createKeys = createChoiceKeys,
   createRouting = ({ env: routingEnv = env } = {}) => createSpeechOutputRouting({ env: routingEnv }),
   executables = {},
   spawnImpl,
@@ -709,13 +714,40 @@ export function createDurableAgentAudio({
     session.inflight.clear();
   };
 
-  const speakChoice = (session, text) => {
+  // One per dash address, so that all sessions know when it can't be reached.
+  const keysAt = new Map();
+  const keysFor = (session) => {
+    const url = String(session.env.PI_CHOICE_KEYS ?? session.persisted?.choice?.keys ?? "").trim();
+    if (!url) return null;
+    if (!keysAt.has(url)) keysAt.set(url, createKeys({ url }));
+    const keys = keysAt.get(url);
+    return keys.on ? keys : null;
+  };
+
+  /** Read a question, by colour where its keys can light. */
+  const speakQuestion = async (session, asked, intro) => {
+    const keys = asked.choices.length ? keysFor(session) : null;
+    const lit = keys ? await keys.ask(session.sessionId, asked.choices) : null;
+    if (!lit) return speakChoice(session, intro);
+    const spoken = formatColourIntroduction(asked.question, asked.choices, lit.colours);
+    let began = false;
+    const onPlay = (ms) => {
+      began = true;
+      track(keys.tell(lit.id, { at: spoken.at(ms ?? 0) }));
+    };
+    const heard = await speakChoice(session, spoken.text, { onPlay });
+    // Muted, or it failed before a word: nobody knows the colours.
+    if (!began) await keys.tell(lit.id, { stop: true });
+    return heard;
+  };
+
+  const speakChoice = (session, text, call = {}) => {
     if (disposed || !String(text || "").trim()) return;
     recordFeed(session, "choices", String(text));
     session.choices ||= choiceFactory({ sessionId: session.sessionId, env: session.env, persisted: session.persisted, routing: session.routing });
     try { session.choices.assignSession?.({ sessionManager: { getSessionId: () => session.sessionId } }); } catch {}
     const sink = choicesSink(session);
-    track(whileSpeaking(session, Promise.resolve().then(() => session.choices.speak(text, { ...(sink ? { device: sink } : {}), ...callSpeechOverrides(callOutput(session.sessionId)), streamName: speechStreamName("choices", session.label) }))).catch((error) => report(session, "choices", error)));
+    return track(whileSpeaking(session, Promise.resolve().then(() => session.choices.speak(text, { ...call, ...(sink ? { device: sink } : {}), ...callSpeechOverrides(callOutput(session.sessionId)), streamName: speechStreamName("choices", session.label) }))).catch((error) => report(session, "choices", error)));
   };
 
   // A kind's own sink: the session's (/narrate sink=, /tts choices_sink=; "tts" plays where /tts
@@ -790,9 +822,10 @@ export function createDurableAgentAudio({
     const name = String(event?.toolName ?? "");
     if (name === ASK_USER_TOOL) {
       if (!session.tts.choices) return;
-      const intro = askUserIntroduction(event?.args);
+      const asked = askUserQuestion(event?.args);
+      const intro = askUserIntroduction(asked);
       if (!intro || !await claim(session, `ask:${id}`, ctx)) return;
-      speakChoice(session, intro);
+      track(speakQuestion(session, asked, intro));
       return;
     }
     // A script can emit many nested starts at once. Its batch already
