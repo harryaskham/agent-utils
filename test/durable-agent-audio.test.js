@@ -409,6 +409,17 @@ test("/narrate covers a tool whose assistant message was coalesced away", async 
   assert.deepEqual(host.spoken.map(({ text }) => text), ["Running web search."]);
 });
 
+test("hush stops what a session says and leaves its settings (push-to-talk, paratenic bd-d42bbb)", async () => {
+  const host = fakeHost();
+  await host.audio.hush("s1"); // one that never spoke
+  assert.equal(host.spoken.length, 0);
+  await host.command("s1", "/tts on");
+  await host.audio.hush("s1");
+  assert.deepEqual(host.spoken.at(-1), { sessionId: "s1", interrupt: "all" });
+  await host.emit("s1", assistantEnd([text("The next answer is spoken.")]));
+  assert.match(host.spoken.at(-1).text, /The next answer is spoken/);
+});
+
 test("/narrate off silences tool narration and keeps /tts for final answers", async () => {
   const host = fakeHost();
   await host.command("s1", "/tts on");

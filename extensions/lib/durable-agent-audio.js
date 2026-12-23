@@ -1083,6 +1083,14 @@ export function createDurableAgentAudio({
     },
     /** Whether a session's speech is queued or playing (voice input mutes meanwhile). */
     isSpeaking(sessionId) { return (speaking.get(String(sessionId)) ?? 0) > 0; },
+    /** Stop what a session says and is about to say: a person holds push-to-talk. Its settings stay. */
+    async hush(sessionId) {
+      const session = await sessions.get(String(sessionId))?.loading;
+      if (!session) return;
+      session.priority.cancel();
+      session.batches.clear();
+      await Promise.all([session.speech.interrupt(), session.choices?.interrupt?.()]);
+    },
     async dispose() {
       disposed = true;
       const loaded = await Promise.allSettled([...sessions.values()].map((entry) => entry.loading));
