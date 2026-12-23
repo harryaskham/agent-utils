@@ -18,27 +18,28 @@ export function namedVoice(word, { env = process.env, list = listed } = {}) {
   return list(env)?.find((voice) => voice.name === word);
 }
 
+/** What a voice brings beside its service, each with the ways `/tts` spells it. */
+const DELIVERY = {
+  speed: ["speed"], lang: ["lang"], pitch: ["pitch"], volume: ["volume"], role: ["role"], style: ["style"],
+  styleDegree: ["styledegree", "style_degree"], embedding: ["embedding", "speaker", "speakerprofileid", "speaker_profile_id"],
+};
+
 /**
  * `values` with the named voice's own settings under them, so what was typed beside the name wins. The speed of
  * `session` stays unless the voice has one, on another service too: it is the listener's.
  */
 export function withNamedVoice(values, voice, session = {}) {
   const { voice: _, ...typed } = values;
-  const held = { provider: voice.provider, voice: voice["provider-voice"] ?? voice.voice, style: voice.style ?? "none", role: voice.role ?? "none" };
+  const held = { provider: voice.provider, voice: voice["provider-voice"] ?? voice.voice, style: voice.style ?? "none", styledegree: voice.styledegree ?? "none", role: voice.role ?? "none" };
   if (voice.provider === "azure") held.embedding = voice.embedding ?? "none";
   else { held.model = voice.model ?? "none"; held.instructions = voice.instructions ?? "none"; }
-  for (const key of ["lang", "speed", "pitch", "volume", "styledegree"]) {
-    // An OpenAI-style server would get the others as an instruction to the voice.
+  for (const key of ["lang", "speed", "pitch", "volume"]) {
     const value = voice[key] ?? (key === "speed" || voice.provider === "azure" ? session[key] : undefined);
     if (value != null) held[key] = value;
   }
+  for (const spellings of Object.values(DELIVERY)) if (spellings.some((key) => Object.hasOwn(typed, key))) delete held[spellings[0]];
   return { ...held, ...typed };
 }
-
-const DELIVERY = {
-  speed: ["speed"], lang: ["lang"], pitch: ["pitch"], volume: ["volume"], role: ["role"], style: ["style"],
-  styleDegree: ["styledegree", "style_degree"], embedding: ["embedding", "speaker", "speakerprofileid", "speaker_profile_id"],
-};
 
 /** How the session speaks by its own settings: all of `config`'s, or those that `typed` has. */
 export function ownDelivery(config, typed) {
@@ -56,9 +57,11 @@ export function leaveNamedVoice({ beforeVoice, ...config }) {
  * that its `api-key-env` names, or none at all (`false`): never the usual one.
  */
 export function namedConnection(voice, env = process.env) {
-  if (!voice.endpoint) return {};
+  // An OpenAI-style server gets none of the session's own: Reverb refuses instructions, and an embedding is Azure's.
+  const delivery = voice.provider === "azure" ? {} : { lang: undefined, pitch: undefined, volume: undefined, embedding: null };
+  if (!voice.endpoint) return delivery;
   const name = voice["api-key-env"];
   if (name && !env[name]) throw new Error(`the voice ${voice.name} needs its key in ${name}`);
   // Azure without a key either signs in through Entra or says what is missing.
-  return { endpoint: voice.endpoint, apiKey: name ? env[name] : voice.provider === "azure" ? null : false, providerName: undefined };
+  return { ...delivery, endpoint: voice.endpoint, apiKey: name ? env[name] : voice.provider === "azure" ? null : false, providerName: undefined };
 }
