@@ -1868,6 +1868,9 @@ struct AnswersSet {
     /// A pick's id, with what Harry says of it.
     pick: Option<String>,
     verdict: Option<String>,
+    /// Do not send the pick's message, which is still waiting.
+    #[serde(default)]
+    stop: bool,
 }
 async fn answers_set(
     State(dash): State<Shared>,
@@ -1880,6 +1883,7 @@ async fn answers_set(
     };
     let done = match (set.mode, &set.pick) {
         (Some(mode), None) => answers.set_mode(mode),
+        (None, Some(id)) if set.stop => answers.stop_sending(id),
         (None, Some(id)) => answers.judge(id, set.verdict.as_deref()),
         _ => Err(Error::Invalid("set a mode or judge a pick".into())),
     };
@@ -2764,6 +2768,10 @@ pub async fn run(
             tts.clone(),
             config.switchboard.pactl.clone(),
             switchboard::Defaults::load(&config).server,
+            targets
+                .iter()
+                .filter_map(|(host, on)| Some((host.name.clone(), on.daemon.clone()?)))
+                .collect(),
         ),
         live: Live::new(),
     });

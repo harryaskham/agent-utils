@@ -1,18 +1,26 @@
 //! Answer the voice you just heard (an experiment): agents speak, Harry talks
 //! back, and this works out which of them he meant. It listens to Lifetail's
 //! transcript, sees in Pulse which agent's voice was playing, and writes down
-//! its pick. It sends nothing.
+//! its pick.
 //!
-//! It is off until switched on, and then only `watch`es. What was said is not
+//! It is off until switched on, and then only `watch`es: it sends nothing. To
+//! `send` as well it must be configured to, and Harry must have judged enough
+//! picks first. A message then waits two seconds for his "no". What was said is not
 //! kept: a pick holds the numbers of Lifetail's records, and the words are
 //! read back from Lifetail when someone looks at the pick. Words inside a
 //! marked stretch (push to talk, a meeting, Telepath), words a Lifetail hook
 //! took, a live `/call` and the agents' own voices are left alone.
 mod listen;
 mod pick;
+mod send;
 
-use crate::{Error, Result, dash_tts::Feed, paratenic};
+use crate::{
+    Error, Result,
+    dash_tts::Feed,
+    paratenic::{self, Endpoint},
+};
 use pick::{Agent, Candidate, Decision, Said, Voice};
+use send::Hand;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -21,7 +29,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 /// Records that follow each other within this are one thing said.
@@ -43,6 +51,8 @@ const OPEN_MS: u64 = 4 * 3_600_000;
 const MOVE_MS: u64 = 30_000;
 /// A mark that comes late still takes the words it covers out of the picks.
 const LATE_MARK_MS: u64 = 120_000;
+/// A message waits this long for his "no".
+const UNDO_MS: u64 = 2_000;
 const MAX_PICKS: usize = 1_000;
 const KEEP_MS: u64 = 30 * 86_400_000;
 const SHOWN: usize = 100;
@@ -67,6 +77,22 @@ pub struct AnswersConfig {
     /// speaker is taken.
     #[serde(default)]
     pub judge: Option<JudgeConfig>,
+    /// Lets the switch go on to `send`. Without it nothing can be sent.
+    #[serde(default)]
+    pub send: Option<SendConfig>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SendConfig {
+    /// The Playground that serves Dispatch, `http://host:port`: what is sent
+    /// here is claimed there first, so nothing goes twice.
+    pub dispatch: String,
+    /// Picks Harry must have judged before it may be switched on.
+    #[serde(default = "enough")]
+    pub after: usize,
+}
+fn enough() -> usize {
+    20
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +121,12 @@ impl AnswersConfig {
         {
             return Err(Error::Config("answers.pulse: at most 8 servers".into()));
         }
+        if let Some(send) = &config.send {
+            crate::http::base(&send.dispatch)?;
+            if config.judge.is_none() {
+                return Err(Error::Config("answers.send needs answers.judge".into()));
+            }
+        }
         if let Some(judge) = &config.judge
             && (!judge.url.starts_with("http://") || judge.model.trim().is_empty())
         {
@@ -112,6 +144,7 @@ pub enum Mode {
     #[default]
     Off,
     Watch,
+    Send,
 }
 
 /// One thing said near an agent's speech, and whom it would have gone to. No
@@ -133,6 +166,11 @@ pub struct Pick {
     /// Who had just spoken, the latest first.
     #[serde(default)]
     pub after: Vec<After>,
+    /// What became of the message, once sending is on: `waiting`, `sent`,
+    /// `stopped`, `moved` (to another agent), `taken` (Dispatch had it),
+    /// `failed` (it is still in Dispatch) or `unsure` (no answer came).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
     /// Harry's word on it: `right` or `wrong`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<String>,
@@ -154,6 +192,17 @@ struct Saved {
     aside: BTreeMap<String, u64>,
 }
 
+impl Saved {
+    /// Its words were in memory only: what waited will not be sent now.
+    fn stop_waiting(&mut self) {
+        for pick in &mut self.picks {
+            if pick.sent.as_deref() == Some("waiting") {
+                pick.sent = Some("stopped".into());
+            }
+        }
+    }
+}
+
 /// What the dash shows.
 #[derive(Clone, Debug, Serialize)]
 pub struct View {
@@ -162,6 +211,8 @@ pub struct View {
     pub lifetail: String,
     pub pulse: String,
     pub judge: bool,
+    /// Sending is offered once this many picks are judged.
+    pub send_after: Option<usize>,
     pub right: usize,
     pub wrong: usize,
     pub aside: BTreeMap<String, u64>,
@@ -293,7 +344,8 @@ impl Stretch {
 enum Step {
     /// Left alone, and why.
     Aside(&'static str),
-    Pick(Pick),
+    /// `rest`: for a move, how many words follow the name.
+    Pick(Said, Pick, usize),
     /// Ask the classifier, else fall back on the last speaker.
     Ask(Said, Vec<Candidate>, Pick),
 }
@@ -318,9 +370,7 @@ impl Engine {
                 ended,
                 text,
             } => {
-                if self.partial.as_ref().is_some_and(|(open, _)| *open == utt) {
-                    self.partial = None;
-                }
+                self.heard(&utt);
                 if text.trim().is_empty() {
                     return None;
                 }
@@ -393,6 +443,12 @@ impl Engine {
         }
         None
     }
+    /// These words are written down: they are no longer partial.
+    fn heard(&mut self, utt: &str) {
+        if self.partial.as_ref().is_some_and(|(open, _)| open == utt) {
+            self.partial = None;
+        }
+    }
     fn close(&mut self, now: u64, server: usize, index: Option<u64>) {
         for p in &mut self.playing {
             if p.server == server && p.ended.is_none() && index.is_none_or(|i| i == p.index) {
@@ -412,6 +468,15 @@ impl Engine {
                 .playing
                 .iter()
                 .any(|p| p.began > turn.ended && p.began < *began)
+    }
+    /// When he has been quiet for long enough to send what waits: not while
+    /// he speaks, for that may be his "no".
+    fn quiet(&self) -> Option<u64> {
+        match (&self.turn, &self.partial) {
+            (Some(_), _) => None,
+            (None, Some((_, at))) => Some(at + PARTIAL_MS),
+            (None, None) => Some(0),
+        }
     }
     /// When the words heard so far are to be decided.
     fn due(&self) -> Option<u64> {
@@ -438,11 +503,14 @@ impl Engine {
             to: None,
             why: String::new(),
             after: vec![],
+            sent: None,
             verdict: None,
         };
+        let mut follows = 0;
         let decision = pick::decide(&said, voices, known);
         match decision {
-            Decision::Named { agent, moved } => {
+            Decision::Named { agent, moved, rest } => {
+                follows = rest;
                 pick.why = if moved { "moved" } else { "named" }.into();
                 pick.to = Some(agent);
             }
@@ -460,7 +528,7 @@ impl Engine {
                 return Some(Step::Ask(said, candidates, pick));
             }
         }
-        Some(Step::Pick(pick))
+        Some(Step::Pick(said, pick, follows))
     }
 }
 
@@ -527,8 +595,12 @@ pub struct Answers {
     pulse: Vec<String>,
     path: PathBuf,
     saved: Mutex<Saved>,
+    /// Each node's pi-daemon, for what is sent.
+    nodes: HashMap<String, Endpoint>,
     links: Mutex<(String, BTreeMap<usize, String>)>,
     mode: watch::Sender<Mode>,
+    /// Picks whose waiting message he stopped on the page.
+    stops: broadcast::Sender<String>,
     /// Counts up when what [`Answers::view`] says has changed.
     pub changed: watch::Sender<u64>,
 }
@@ -547,24 +619,31 @@ impl Answers {
         feed: Arc<Feed>,
         pactl: String,
         server: Option<String>,
+        nodes: HashMap<String, Endpoint>,
     ) -> Arc<Self> {
         let pulse = match config.pulse.is_empty() {
             true => server.into_iter().collect(),
             false => config.pulse.clone(),
         };
         let path = paratenic::state_root().join("answers.json");
-        let saved: Saved = std::fs::read(&path)
+        let mut saved: Saved = std::fs::read(&path)
             .ok()
             .filter(|bytes| bytes.len() <= 4 * 1024 * 1024)
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        saved.stop_waiting();
+        if saved.mode == Mode::Send && config.send.is_none() {
+            saved.mode = Mode::Watch;
+        }
         Arc::new(Self {
+            nodes,
             config,
             feed,
             pactl,
             pulse,
             path,
             mode: watch::channel(saved.mode).0,
+            stops: broadcast::channel(8).0,
             saved: Mutex::new(saved),
             links: Mutex::default(),
             changed: watch::channel(0).0,
@@ -613,6 +692,7 @@ impl Answers {
                 (_, None) => say(links.1.values().next().map_or("", String::as_str)),
             },
             judge: self.config.judge.is_some(),
+            send_after: self.config.send.as_ref().map(|s| s.after),
             right: judged("right"),
             wrong: judged("wrong"),
             aside: saved.aside.clone(),
@@ -622,7 +702,26 @@ impl Answers {
     }
 
     pub fn set_mode(&self, mode: Mode) -> Result<()> {
-        self.update(|saved| saved.mode = mode)?;
+        if mode == Mode::Send {
+            let Some(send) = &self.config.send else {
+                return Err(Error::Invalid("sending is not set up on this dash".into()));
+            };
+            let judged = guard(&self.saved)
+                .picks
+                .iter()
+                .filter(|p| p.verdict.is_some())
+                .count();
+            if judged < send.after {
+                return Err(Error::Invalid(format!(
+                    "judge {} picks first ({judged} so far)",
+                    send.after
+                )));
+            }
+        }
+        self.update(|saved| {
+            saved.mode = mode;
+            saved.stop_waiting();
+        })?;
         self.mode.send_replace(mode);
         Ok(())
     }
@@ -691,9 +790,12 @@ impl Answers {
             })
             .collect()
     }
+    /// A Pulse server says what is playing.
+    fn player_heard(&self) -> bool {
+        guard(&self.links).1.values().any(|s| s == "listening")
+    }
     fn voices(&self, engine: &Engine) -> Vec<Voice> {
-        let seen = guard(&self.links).1.values().any(|s| s == "listening");
-        voices(&engine.playing, &self.spoke(), seen)
+        voices(&engine.playing, &self.spoke(), self.player_heard())
     }
 
     fn aside(&self, why: &str) {
@@ -777,16 +879,16 @@ impl Answers {
         pick
     }
 
-    async fn decide(&self, engine: &mut Engine) {
+    async fn decide(self: &Arc<Self>, engine: &mut Engine, hand: &mut Hand) {
         let call = listen::on_call(&self.pactl, &self.pulse).await;
         let voices = self.voices(engine);
         match engine.finish(now_ms(), &voices, &self.known(), call) {
             None => {}
             Some(Step::Aside(why)) => self.aside(why),
-            Some(Step::Pick(pick)) => self.write_down(pick),
+            Some(Step::Pick(said, pick, rest)) => self.hand_over(hand, said, pick, rest),
             Some(Step::Ask(said, candidates, pick)) => {
                 let pick = self.ask(&said, &candidates, pick).await;
-                self.write_down(pick);
+                self.hand_over(hand, said, pick, 0);
             }
         }
     }
@@ -803,7 +905,7 @@ impl Answers {
             }
         }
     }
-    async fn listen(&self) {
+    async fn listen(self: &Arc<Self>) {
         *guard(&self.links) = Default::default();
         let (tx, mut rx) = mpsc::channel(256);
         // Dropped with this future: switching off ends every connection.
@@ -821,21 +923,43 @@ impl Answers {
         }
         drop(tx);
         let mut engine = Engine::default();
+        let mut hand = Hand::default();
+        let mut stops = self.stops.subscribe();
         loop {
-            let wait = match engine.due() {
+            let goes = engine
+                .quiet()
+                .and_then(|quiet| Some(quiet.max(hand.waiting.as_ref()?.due)));
+            let wait = match engine.due().or(goes) {
                 Some(due) => Duration::from_millis(due.saturating_sub(now_ms())),
                 None => Duration::from_secs(3_600),
             };
             let (now, event) = tokio::select! {
                 biased;
                 event = rx.recv() => match event { Some(event) => event, None => return },
+                Ok(id) = stops.recv() => {
+                    self.stop(&mut hand, Some(&id));
+                    continue;
+                }
                 _ = tokio::time::sleep(wait) => {
-                    self.decide(&mut engine).await;
+                    match engine.due() {
+                        Some(_) => self.decide(&mut engine, &mut hand).await,
+                        None => self.go(&mut hand),
+                    }
                     continue;
                 }
             };
             if engine.splits(&event) {
-                self.decide(&mut engine).await;
+                self.decide(&mut engine, &mut hand).await;
+            }
+            if let Event::Record { text, utt, .. } = &event
+                && engine.turn.is_none()
+                && hand.waiting.is_some()
+                && pick::refusal(text)
+            {
+                engine.heard(utt);
+                self.stop(&mut hand, None);
+                self.aside("undone");
+                continue;
             }
             match &event {
                 Event::Lifetail(state) => {
@@ -858,6 +982,7 @@ impl Answers {
             }
             if mark {
                 self.unpick(&engine, now);
+                self.recall(&mut hand);
             }
         }
     }

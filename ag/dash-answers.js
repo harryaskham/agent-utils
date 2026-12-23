@@ -11,7 +11,9 @@ const WHY={named:'you said its name',moved:'you moved it there',last:'it spoke l
   shared_name:'several agents have that name',several:'two had just spoken',not_meant:'not said to an agent',
   telepath:'Telepath took it',marked:'part of something else',hook:'a Lifetail hook took it'};
 const ASIDE={nobody_spoke:'no agent had just spoken',echo:'an agent’s own voice',call:'you were on a call',late:'heard too late',
-  telepath:'said to Telepath',marked:'in a meeting or push to talk',hook:'taken by a Lifetail hook'};
+  telepath:'said to Telepath',marked:'in a meeting or push to talk',hook:'taken by a Lifetail hook',undone:'you said no'};
+const SENT={waiting:'sending…',sent:'sent',stopped:'stopped, not sent',moved:'moved, not sent here',taken:'Dispatch had it',
+  failed:'not sent, still in Dispatch',unsure:'sent, no answer came'};
 let view=null,source=null,visible=false,offered=false,open=false;
 const words=new Map();
 async function post(path,body){
@@ -20,6 +22,7 @@ async function post(path,body){
   if(!r.ok)throw Error(said.error||`HTTP ${r.status}`);
   return said;
 }
+const count=(n,one,many)=>`${n} ${n===1?one:many}`;
 const failed=error=>window.agDashToast?.(String(error.message||error),'bad');
 function apply(next){view=next;render()}
 function clock(ms){return new Date(ms).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false})}
@@ -40,7 +43,13 @@ function row(pick){
     const same=pick.to&&after.session===pick.to.session&&after.host===pick.to.host;
     head.append(node('span','ans-gap',same?gap:`${after.title}: ${gap}`));
   }
+  if(pick.sent)head.append(node('span','ans-sent'+(['failed','unsure'].includes(pick.sent)?' bad':''),SENT[pick.sent]||pick.sent));
   const text=node('div','ans-words');said(pick,text);
+  if(pick.sent==='waiting'){
+    const stop=node('button','ans-stop','Stop');stop.type='button';
+    stop.onclick=()=>post('/api/answers/set',{pick:pick.id,stop:true}).catch(failed);
+    e.append(head,text,stop);return e;
+  }
   const verdict=node('div','seg ans-verdict');verdict.setAttribute('role','group');verdict.setAttribute('aria-label','Was this right?');
   for(const [value,label] of [['right','Right'],['wrong','Wrong']]){
     const b=node('button','',label);b.type='button';b.setAttribute('aria-pressed',String(pick.verdict===value));
@@ -50,19 +59,21 @@ function row(pick){
   e.append(head,text,verdict);
   return e;
 }
-const count=(n,one,many)=>`${n} ${n===1?one:many}`;
 function render(){
   strip.hidden=!offered||!view;
   if(strip.hidden||!visible)return;
   const on=view.mode!=='off';
   for(const b of strip.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',String(b.dataset.mode===view.mode));
+  // Offered where the dash may send, once enough picks are judged.
+  const judged=view.right+view.wrong,send=strip.querySelector('[data-mode=send]'),short=Math.max(0,(view.send_after||0)-judged);
+  send.hidden=!view.send_after;send.disabled=short>0&&view.mode!=='send';
+  send.title=send.disabled?`Judge ${count(short,'more pick','more picks')} first`:'Send each reply to the agent picked, two seconds after';
   const trouble=on&&![view.lifetail,view.pulse].every(s=>['listening','connecting','none'].includes(s));
   state.classList.toggle('bad',trouble);
   if(!on)state.textContent=view.total?'Off. Nothing is listened to.':'Writes down which agent you were answering. Sends nothing.';
   else if(trouble)state.textContent=view.lifetail!=='listening'&&view.lifetail!=='connecting'?`Lifetail: ${view.lifetail}`:`Player: ${view.pulse}`;
   else if(view.lifetail!=='listening')state.textContent='Connecting…';
-  else state.textContent='Listening. Sends nothing.';
-  const judged=view.right+view.wrong;
+  else state.textContent=view.mode==='send'?'Listening. Sends after two seconds: say “no” to stop it.':'Listening. Sends nothing.';
   $('ans-score').textContent=view.total?count(view.total,'pick','picks')+(judged?` · ${view.right} of ${judged} right`:''):'';
   toggle.hidden=!view.total;toggle.textContent=open?'Hide picks':'Show picks';toggle.setAttribute('aria-expanded',String(open));
   list.hidden=!open||!view.total;

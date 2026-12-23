@@ -62,8 +62,13 @@ pub struct Candidate {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decision {
     /// The words open with this agent's name. `moved`: they only say that what
-    /// was said before was for it ("No, Harbour").
-    Named { agent: Agent, moved: bool },
+    /// was said before was for it ("No, Harbour"); `rest` counts the words that
+    /// follow the name.
+    Named {
+        agent: Agent,
+        moved: bool,
+        rest: usize,
+    },
     /// Several agents have the name they open with.
     SharedName(usize),
     /// These have just spoken, the latest first.
@@ -178,7 +183,7 @@ fn names(title: &str) -> Vec<String> {
 
 enum Called {
     Nobody,
-    One(Agent, bool),
+    One(Agent, bool, usize),
     Several(usize),
 }
 
@@ -228,15 +233,43 @@ fn called(text: &str, known: &[Agent], recent: &HashSet<(&str, &str)>) -> Called
     if !(set_off || (!only_no && (direct || end > at))) {
         return Called::Nobody;
     }
+    let rest = said.len() - 1 - end;
     let near: Vec<_> = agents
         .iter()
         .filter(|a| recent.contains(&(a.host.as_str(), a.session.as_str())))
         .collect();
     match (agents.len(), near.len()) {
-        (1, _) => Called::One(agents[0].clone(), mark.is_some()),
-        (_, 1) => Called::One((*near[0]).clone(), mark.is_some()),
+        (1, _) => Called::One(agents[0].clone(), mark.is_some(), rest),
+        (_, 1) => Called::One((*near[0]).clone(), mark.is_some(), rest),
         (n, _) => Called::Several(n),
     }
+}
+
+/// Whether these words, said while a message waits to go, only take it back.
+pub fn refusal(text: &str) -> bool {
+    let said = spoken(text);
+    let bare = said.strip_prefix("no ").unwrap_or(&said);
+    [
+        "no",
+        "no no",
+        "stop",
+        "stop it",
+        "stop that",
+        "cancel",
+        "cancel it",
+        "cancel that",
+        "don t",
+        "don t send",
+        "don t send it",
+        "don t send that",
+        "not that",
+        "never mind",
+        "nevermind",
+        "scrap that",
+        "forget it",
+        "forget that",
+    ]
+    .contains(&bare)
 }
 
 /// Who the words are for. `voices` are what agents have said lately, in any
@@ -247,7 +280,7 @@ pub fn decide(said: &Said, voices: &[Voice], known: &[Agent]) -> Decision {
         .map(|v| (v.agent.host.as_str(), v.agent.session.as_str()))
         .collect();
     match called(&said.text, known, &recent) {
-        Called::One(agent, moved) => return Decision::Named { agent, moved },
+        Called::One(agent, moved, rest) => return Decision::Named { agent, moved, rest },
         Called::Several(n) => return Decision::SharedName(n),
         Called::Nobody => {}
     }
@@ -353,7 +386,7 @@ mod tests {
     }
     fn named(text: &str) -> Option<(String, bool)> {
         match decide(&said(text), &[], &fleet()) {
-            Decision::Named { agent, moved } => Some((agent.session, moved)),
+            Decision::Named { agent, moved, .. } => Some((agent.session, moved)),
             _ => None,
         }
     }
@@ -391,6 +424,28 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_is_only_that() {
+        for no in [
+            "No.",
+            "No, no!",
+            "Stop.",
+            "No, don't send that.",
+            "Never mind",
+        ] {
+            assert!(refusal(no), "{no}");
+        }
+        for other in [
+            "",
+            "No, Harbour.",
+            "Stop the build",
+            "No, the second one",
+            "Yes",
+        ] {
+            assert!(!refusal(other), "{other}");
+        }
+    }
+
+    #[test]
     fn a_shared_name_is_the_one_that_spoke_or_nobody() {
         assert_eq!(
             decide(&said("Docs, ship it"), &[], &fleet()),
@@ -401,7 +456,8 @@ mod tests {
             decide(&said("Docs, ship it"), &spoke, &fleet()),
             Decision::Named {
                 agent: agent("d2", "docs"),
-                moved: false
+                moved: false,
+                rest: 2
             }
         );
     }
