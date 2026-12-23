@@ -268,7 +268,7 @@ do not sandbox the command, its TTS engine, or other loaded extensions.
 
 A pi-daemon session's spoken `ask_user` question can be answered on a lit keyboard. Set the
 address of the dash that has it (`ag dash` with a `keys` section, see
-[its guide](../ag/README.md#answer-by-colour-ag-021)):
+[its guide](../ag/README.md#answer-by-colour-ag-022)):
 
 ```json
 { "agentUtils": { "choice": { "keys": "http://dash-host:7795" } } }

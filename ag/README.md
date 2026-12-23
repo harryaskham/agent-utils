@@ -589,7 +589,7 @@ Left alone, and only counted: an agent's own voice in the microphone, words whil
 
 A pick is kept for 30 days in `answers.json` in ag's state: when, Lifetail's record numbers, how many words, the agents and the verdict, **never the words**. A message that waits is held in memory only, and is dropped when the dash stops. The page reads the words from Lifetail when it shows a pick, for the dash's own page only.
 
-#### Answer by colour (ag 0.21)
+#### Answer by colour (ag 0.22)
 
 With a `keys` section, the row gets a second switch, **Answer by colour**, off until you press **On**. It has nothing to do with Watch and Send: it listens to nobody, and works with both off.
 
