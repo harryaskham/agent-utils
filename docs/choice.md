@@ -264,6 +264,21 @@ queue extension is also loaded. The configured command owns playback and should
 block until done; choice cancellation interrupts its process group. These flags
 do not sandbox the command, its TTS engine, or other loaded extensions.
 
+## Answer by colour
+
+A pi-daemon session's spoken `ask_user` question can be answered on a lit keyboard. Set the
+address of the dash that has it (`ag dash` with a `keys` section, see
+[its guide](../ag/README.md#answer-by-colour-ag-021)):
+
+```json
+{ "agentUtils": { "choice": { "keys": "http://dash-host:7795" } } }
+```
+
+`PI_CHOICE_KEYS` overrides it. Before it speaks, the voice asks that dash for up to 1.5 seconds.
+Given colours, it says "Green: the loop fix. Blue: ask me tomorrow." and tells the dash when each
+is named. Otherwise it reads "Option 1: …" as always; a dash that can't be reached is left alone
+for a minute. The dash's own switch turns this on, and it is off by default.
+
 ## Freeform text and push-to-talk replies
 
 A choice is not limited to its numbered rows:

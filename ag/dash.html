@@ -297,9 +297,9 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 .feedinfo{font:12px var(--mono);color:var(--muted)}
 #ans{border-bottom:1px solid var(--line)}
 .ans-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:7px var(--gut)}
-.ans-bar b{color:var(--text);font-weight:600}
+.ans-bar b{min-width:16ch;color:var(--text);font-weight:600}
 .ans-bar .seg button{flex:0 0 auto;height:28px;padding:0 12px}
-#ans-state.bad{color:var(--bad);overflow-wrap:anywhere}#ans-score{white-space:nowrap}
+#ans-state.bad,#ans-keys-state.bad{color:var(--bad);overflow-wrap:anywhere}#ans-score{white-space:nowrap}
 #ans-toggle{height:28px;padding:0 10px;font:12px var(--mono)}
 #ans-list{max-height:min(46vh,460px);overflow:auto;padding:0 var(--gut) 10px;outline-offset:-3px}
 .ans-pick{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 16px;padding:9px 0;border-top:1px solid var(--line)}
@@ -606,6 +606,11 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
         <span class="spacer"></span>
         <span id="ans-score"></span>
         <button id="ans-toggle" aria-expanded="false" aria-controls="ans-list" hidden>Show picks</button>
+      </div>
+      <div class="ans-bar" id="ans-keys" hidden>
+        <b>Answer by colour</b>
+        <div class="seg" role="group" aria-label="Answer by colour"><button data-keys="off" aria-pressed="true">Off</button><button data-keys="on" aria-pressed="false">On</button></div>
+        <span id="ans-keys-state" role="status"></span>
       </div>
       <div id="ans-list" role="region" aria-label="Whom your replies would have gone to" tabindex="0" hidden></div>
     </div>

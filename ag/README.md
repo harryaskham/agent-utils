@@ -569,6 +569,20 @@ Left alone, and only counted: an agent's own voice in the microphone, words whil
 
 A pick is kept for 30 days in `answers.json` in ag's state: when, Lifetail's record numbers, how many words, the agents and the verdict, **never the words**. A message that waits is held in memory only, and is dropped when the dash stops. The page reads the words from Lifetail when it shows a pick, for the dash's own page only.
 
+#### Answer by colour (ag 0.21)
+
+With a `keys` section, the row gets a second switch, **Answer by colour**, off until you press **On**. It has nothing to do with Watch and Send: it listens to nobody, and works with both off.
+
+When an agent's question is about to be read aloud, its voice asks the dash first. If the switch is on and the keyboard is free, the voice names a colour for each choice instead of "Option 1", and that key lights as it does. **Press it to answer.** The key stays lit alone for two seconds, and any press in that time takes the answer back. Then it is sent as an answer from the Choices tab is.
+
+- The keyboard is a Keychron C100 driven by [Keygrid](https://github.com/harryaskham/tools/tree/main/keygrid), through its pipe. Only the top 60 keys are heard, and they must not type as well: silence them once with `keygrid keymap`, or the voice reads as usual and the row says why.
+- The board is taken when a question is about to be read, and given back, with its own lighting, as soon as it is answered here or elsewhere, withdrawn or not heard, and after two minutes at most. The question then still waits in Choices.
+- If another program has the board, or it doesn't answer within 1.2 seconds, or there are more than six choices, nothing lights and the question is read as usual.
+- Unused keys are dark where the board can do that (`dark_keys` in `keygrid probe`), and white otherwise, for at most four choices.
+- One question at a time: a second one that comes meanwhile is read as usual.
+
+Each machine whose agents speak needs the dash's address, `agentUtils.choice.keys` in Pi's settings ([choices](../docs/choice.md#answer-by-colour)). Without it a voice asks nobody.
+
 ```yaml
 # FILE, or services.ag-dash.answers in Home Manager
 lifetail: http://127.0.0.1:8402
@@ -581,6 +595,8 @@ judge:                           # optional; OpenAI-compatible, plain http
 # send:                          # offers Send; needs a judge
 #   dispatch: http://127.0.0.1:8765   # the Playground that serves Dispatch
 #   after: 20                    # picks to judge first
+# keys:                          # offers Answer by colour
+#   board: [ssh, desk, keygrid, --device, c100, io]   # default: keygrid --device c100 io, on this machine
 ```
 
 | Route | Does |
@@ -588,6 +604,9 @@ judge:                           # optional; OpenAI-compatible, plain http
 | `GET /api/answers`, `/api/answers/events` | The mode, connections, score and the latest 100 picks; the second streams them as they change |
 | `POST /api/answers/set` | `{"mode": "off"\|"watch"\|"send"}`, `{"pick": ID, "verdict": "right"\|"wrong"\|null}`, or `{"pick": ID, "stop": true}` for a message that still waits |
 | `POST /api/answers/words` | `{"pick": ID}`: what was said |
+| `POST /api/answers/set` | `{"keys": true\|false}`: Answer by colour |
+| `POST /api/answers/ask` | From a voice: `{"host", "session", "choices": [LABEL…]}`. Answers `{"id", "colours": ["Green", …]}`, or `{"colours": null}`: read it as usual |
+| `POST /api/answers/telling` | From that voice: `{"id", "at": [MS…]}`, when it names each colour, or `{"id", "stop": true}` when it won't be heard |
 
 ### Home Manager service
 
