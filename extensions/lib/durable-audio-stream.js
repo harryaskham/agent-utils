@@ -2,6 +2,7 @@
 // surface. Raw PCM and player clocks live only for the capture's lifetime.
 import { audioCommand, AUDIO_USAGE, controlStreams, streamReceipt, streamStatus } from "./audio-stream-control.js";
 import { runVideo, videoCommand, VIDEO_USAGE } from "./video-watch.js";
+import { supportsVideoInput } from "./video.js";
 import { runAudioStream } from "./audio-stream.js";
 import { DAEMON_SESSION_MEDIA_SYMBOL, DAEMON_SESSION_NOTICE_SYMBOL, modelSupportsAudioInput } from "./voice-audio-input.js";
 import { watchedValue } from "./durable-watch.js";
@@ -40,7 +41,8 @@ export function durableAudioStream({ executables, audioModels, video = false, ru
   } };
   function check(model) {
     const bridge = media();
-    if (video && (!bridge?.video || !model?.input?.includes("image"))) throw new Error("Watching needs a video-aware daemon and an image + audio model");
+    if (video && !(bridge?.video >= 2)) throw new Error("Watching needs a newer pi-daemon");
+    if (video && !supportsVideoInput(model)) throw new Error("Watching needs GPT-6.3 Astra: this model takes no video");
     if (!bridge?.put) throw new Error("Native audio requires pi-daemon session media");
     if (!(model && (bridge.supportsAudio?.(model) ?? modelSupportsAudioInput(model, audioModels)))) throw new Error("Select a native audio model such as gpt-6.3-astra first");
     return bridge;
@@ -63,12 +65,9 @@ export function durableAudioStream({ executables, audioModels, video = false, ru
     const abort = () => stop.abort();
     const info = (text) => { void notice()?.emit(sessionId, cid, { type: "notice", texts: [text] }).catch(() => {}); };
     const warn = (text) => info(`/${kind} ${task.input.label}: ${text}`);
-    let maxImages;
     const liveMedia = async () => {
       const model = (await runtime.snapshot(AGENT_DOC_READ, cid, context))?.model;
-      const selected = model && runtime.models.getModel(model.provider, model.modelId);
-      maxImages = selected?.inputLimits?.images?.maxPerRequest;
-      return check(selected);
+      return check(model && runtime.models.getModel(model.provider, model.modelId));
     };
     let watch, config, current, reason = "stopped";
     try {
@@ -88,10 +87,10 @@ export function durableAudioStream({ executables, audioModels, video = false, ru
         const conversation = await runtime.conversation(cid, context);
         let sent = current.sent;
         if (!stop.signal.aborted) await run(config, {
-          executables, warn, signal: stop.signal, position: current.position, maxImages,
+          executables, warn, signal: stop.signal, position: current.position,
           async put(bytes, mime) {
             const bridge = await liveMedia();
-            const { uri, size } = await bridge.put(sessionId, bytes, mime, mime === "image/jpeg" ? { temporaryVideo: true } : { temporaryAudio: true });
+            const { uri, size } = await bridge.put(sessionId, bytes, mime, mime.startsWith("audio/") ? { temporaryAudio: true } : { temporaryVideo: true });
             return { uri, size };
           },
           ready: (buffer) => running.set(config.owner, { cid, buffer }),

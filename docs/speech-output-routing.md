@@ -41,6 +41,8 @@ Configure an immutable startup overlay in `settings.json`:
 
 Supported focus fields are `backend`, `server`, `sink`/`device`, and `pan`—output routing, not model/voice controls. `sink` and `device` are aliases; if both are present they must agree. Omitted fields inherit the normal route; the default focus device is `vsink_focus`. Explicit `server: null` uses the local/default Pulse connection instead of inheriting `PULSE_SERVER`. `pan: null` omits stereo panning.
 
+A voice with a `pan` is sent as two channels, unless its server can place it: Pulse Server from bd-1fc192 is sent one channel with `pulse.place`, half the bytes over a phone's Wi-Fi, and puts the voice in the same place. Each process asks a server once in the background (`pactl send-message /pulse/place can`) and again every five minutes. Speech does not wait for the answer, so a process's first utterance is two channels.
+
 On focus activation, `pactl` checks the selected server and creates a missing named sink using `module-null-sink` (24 kHz stereo). Existing sinks are reused without modification. Concurrent creators reconcile the exact-name winner; if Pulse auto-suffixes our losing allocation, only that uniquely marked duplicate is rolled back. If another surface inherits a different server, its focused sink is checked on that server at playback admission. **Focus sinks are never unloaded**, including at focus-off, reload or shutdown: they may be shared. A solo sink deliberately reused as focus is likewise retained.
 
 These are routing destinations, not automatically connected speakers. You configure your phone's/Pulse graph to send `vsink_focus` to the desired speaker. Agent Utils creates no loopbacks and never issues `set-default-sink` or moves unrelated streams.

@@ -260,6 +260,27 @@ fn roster_keeps_every_agent_past_512_even_after_a_restart() {
 }
 
 #[test]
+fn a_view_opened_after_a_pause_shows_everyone_at_once() {
+    let fixture = Fixture::new(Fake::default());
+    let (_server, address) = dash(&fixture, &[]);
+    let views = [
+        ("/api/switchboard?fresh=1", "agents"),
+        ("/api/sessions?fresh=1", "sessions"),
+        ("/api/mail?fresh=1", "mailboxes"),
+    ];
+    let read = |(path, rows): (&str, &str)| {
+        let view = get_json(address, path);
+        assert_eq!(view["nodes"][0]["state"], "ok", "{path}: {view}");
+        view[rows].as_array().map(Vec::len)
+    };
+    let before = views.map(read);
+    assert_eq!(before[0], Some(5));
+    // Nobody watched for a while: pi-daemon closed the kept connections.
+    fixture.fake.lock().unwrap().hung_up += 1;
+    assert_eq!(views.map(read), before);
+}
+
+#[test]
 fn the_board_lists_sinks_microphones_and_each_live_sessions_routes() {
     let fixture = Fixture::new(Fake::default());
     let (code, listed) = fixture.json(&["switchboard"]);

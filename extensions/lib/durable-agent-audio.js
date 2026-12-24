@@ -17,6 +17,7 @@
 // Playback is tied to agent events on the host where the session runs. It is
 // never tied to whether a client is attached.
 
+import { createPlaces } from "./speech-place.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
@@ -297,7 +298,10 @@ export function createDurableAgentAudio({
     ? Number(replayGraceMs ?? env.PI_DURABLE_AUDIO_REPLAY_GRACE_MS)
     : DEFAULT_DURABLE_REPLAY_GRACE_MS;
   const audioProviders = createAudioProviders({});
-  const makePlayer = () => createInterruptiblePcmPlayer({ queue: true, ...(spawnImpl || Object.keys(executables).length ? { spawnImpl: spawnWithExecutables(spawnImpl || spawn, executables) } : {}) });
+  const playerSpawn = spawnImpl || Object.keys(executables).length ? spawnWithExecutables(spawnImpl || spawn, executables) : undefined;
+  // What is known of a server (speech-place.js) is every session's, not asked for each.
+  const places = playerSpawn && createPlaces({ spawnImpl: playerSpawn });
+  const makePlayer = () => createInterruptiblePcmPlayer({ queue: true, ...(playerSpawn ? { spawnImpl: playerSpawn, places } : {}) });
   // Each session routes its own speech (/tts focus, /tts solo): the worker's environment
   // (PULSE_SERVER, PULSE_SINK) is every session's default, and a session's routing overlays
   // the output of each of its utterances.

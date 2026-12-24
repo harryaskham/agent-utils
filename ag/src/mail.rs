@@ -809,12 +809,25 @@ impl MailFleet {
                 if link.retry_ms > now_ms {
                     return (host.name, link);
                 }
-                let outcome = tokio::time::timeout(
+                // A kept connection is dead once nobody has watched for half a
+                // minute, or its daemon restarted: one that fails is opened
+                // again at once, or every node would be gone for a minute.
+                let kept = link.chord.is_some();
+                let mut outcome = tokio::time::timeout(
                     NODE_TIMEOUT,
                     read_link(&mut link, &endpoint, now_ms, watched),
                 )
-                .await
-                .unwrap_or_else(|_| Err(Error::Transport("mail read timed out".into())));
+                .await;
+                if kept && matches!(outcome, Ok(Err(_))) {
+                    link.chord = None;
+                    outcome = tokio::time::timeout(
+                        NODE_TIMEOUT,
+                        read_link(&mut link, &endpoint, now_ms, watched),
+                    )
+                    .await;
+                }
+                let outcome =
+                    outcome.unwrap_or_else(|_| Err(Error::Transport("mail read timed out".into())));
                 match outcome {
                     Ok((mailboxes, skipped, unchecked)) => {
                         link.retry_ms = 0;
