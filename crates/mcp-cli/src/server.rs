@@ -1,6 +1,6 @@
 //! Typed tool, router, and minimal MCP stdio server façade.
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -193,7 +193,7 @@ impl<Ctx> McpServer<Ctx> {
     pub fn serve_stdio(&self, ctx: &Ctx) -> Result<(), McpCliError> {
         let stdin = io::stdin();
         let stdout = io::stdout();
-        let reader = BufReader::new(stdin.lock());
+        let reader = stdin.lock();
         let writer = stdout.lock();
         self.serve_transport(ctx, reader, writer)
     }
