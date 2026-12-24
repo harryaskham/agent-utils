@@ -8,6 +8,7 @@
 // /narrate activation based on the unrelated cascade auto-speech environment.
 
 import { isAutoStyle } from "./tts-style-auto.js";
+import { createPlaces, PLACE_PROPERTY } from "./speech-place.js";
 import { spawn } from "node:child_process";
 import { speechKind, withSpeechControl } from "./speech-control.js";
 import { sharedTtsQueueEnabled } from "./privacy.js";
@@ -360,6 +361,7 @@ export function buildPcmPlaybackSpec({
   device = DEFAULT_TTS_DEVICE,
   streamName = DEFAULT_TTS_STREAM_NAME,
   channels = 1,
+  place,
   env = process.env,
 } = {}) {
   let selected = String(backend || DEFAULT_TTS_BACKEND).trim().toLowerCase();
@@ -382,6 +384,8 @@ export function buildPcmPlaybackSpec({
     const args = ["--playback", "--raw", "--format=s16le", "--rate=24000", `--channels=${channels}`];
     if (server) args.push(`--server=${String(server)}`);
     if (device) args.push(`--device=${String(device)}`);
+    // One channel, placed between left and right by the server (speech-place.js).
+    if (place != null) args.push(`--property=${PLACE_PROPERTY}=${Number(place)}`);
     if (streamName) {
       args.push(`--client-name=${String(streamName)}`, `--stream-name=${String(streamName)}`);
     }
@@ -396,7 +400,11 @@ export function buildPcmPlaybackSpec({
   throw new Error(`tts playback: unsupported backend '${backend}'`);
 }
 
-export function createInterruptiblePcmPlayer({ spawnImpl = spawn, killDelayMs = 250, queue = false } = {}) {
+/** Processes share what is known of a server; a player with a spawn of its own asks through it. */
+const sharedPlaces = createPlaces();
+
+export function createInterruptiblePcmPlayer({ spawnImpl = spawn, killDelayMs = 250, queue = false,
+  places = spawnImpl === spawn ? sharedPlaces : createPlaces({ spawnImpl }) } = {}) {
   let current = null;
   let queued = null;
   let pendingControl = null;
@@ -454,12 +462,17 @@ export function createInterruptiblePcmPlayer({ spawnImpl = spawn, killDelayMs = 
     }
     let pcm = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer || []);
     const pan = Number(options.pan);
-    if (options.pan != null && Number.isFinite(pan)) {
-      pcm = panMonoPcm16le(pcm, pan);
-      options = { ...options, channels: 2 };
-    }
     if (pcm.length === 0) return Promise.resolve({ interrupted: false, empty: true });
-    const spec = buildPcmPlaybackSpec(options);
+    let spec;
+    if (options.pan != null && Number.isFinite(pan)) {
+      const place = Math.max(-1, Math.min(1, pan));
+      const placed = buildPcmPlaybackSpec({ ...options, channels: 1, place });
+      if (placed.command === "pacat" && places(options.server, placed.env)) spec = placed;
+      else {
+        pcm = panMonoPcm16le(pcm, pan);
+        spec = buildPcmPlaybackSpec({ ...options, channels: 2 });
+      }
+    } else spec = buildPcmPlaybackSpec(options);
     return new Promise((resolve, reject) => {
       let proc;
       try {
