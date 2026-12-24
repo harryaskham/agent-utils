@@ -143,7 +143,7 @@ test("a compiled Pi's version is read beside the program", async () => {
     await writeFile(path.join(root, "pi/package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version: "1.12.0" }));
     assert.equal(runningPi("tui", "/$bunfs/root/pi", path.join(root, "pi/pi")), "1.12.0");
     assert.equal(runningPi("durable", "/$bunfs/root/pi", path.join(root, "pi/pi")), undefined);
-    assert.equal(runningPi("tui", undefined, path.join(root, "elsewhere")), undefined);
+    assert.equal(runningPi("tui", "", path.join(root, "elsewhere")), undefined);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

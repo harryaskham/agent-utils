@@ -596,6 +596,24 @@ Environment overrides are `PI_TTS_PREFIX_WITH_SESSION_NAME` and
 `PI_NARRATE_PREFIX_WITH_SESSION_NAME`; runtime commands accept
 `prefix_with_session_name=true`.
 
+## A turn with nothing to say: `end_quietly`
+
+An agent that a loop, a timer or a watch woke for nothing ends its turn with the
+`end_quietly` tool ([`extensions/end-quietly.js`](../extensions/end-quietly.js))
+instead of a reply. The model is asked for no more, and nothing is spoken: not the
+call, not text in the same message, not a narration line still being made. The
+tool's row in the transcript keeps the reason: "Nothing to report: no new mail
+since 12:15." Text the agent wrote earlier in the turn is spoken as usual.
+
+- **Called alone.** Beside another call, or from a codemode script, the turn goes on.
+- **From the next Pi update,** in TUI Pi and pi-daemon, because a changed tool list
+  makes every open conversation send itself again. `AGENT_UTILS_NEXT_TOOLS=1` offers
+  every waiting tool change at once; in pi-daemon `AGENT_UTILS_DURABLE_TOOLS=+end-quietly`
+  offers this one alone.
+- **Off:** `PI_END_QUIETLY_TOOL=0`.
+- **Elsewhere:** AHP clients see a completed turn, an A2A sender gets an empty answer,
+  and `ag sessions stopped` does not list the agent.
+
 ## `/narrate`: tool batches
 
 ```text

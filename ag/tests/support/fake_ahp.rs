@@ -44,6 +44,9 @@ pub struct Fake {
     pub loops_docs: Vec<(String, Value)>,
     /// Each session's `pi-daemon.a2a` document (`session.document`), by session id.
     pub mail_docs: Vec<(String, Value)>,
+    /// Each time this grows, every connection open by then is dropped at its
+    /// next message, as pi-daemon drops one that answers no ping.
+    pub hung_up: usize,
     /// The `/chord` subprotocol each connection asked for.
     pub protocols: Vec<Option<String>>,
     /// Each session's saved `/tts` and `/narrate` settings (the `settings` of
@@ -801,7 +804,11 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
         return;
     };
     let mut seq = 100;
+    let hung_up = state.lock().unwrap().hung_up;
     while let Some(Ok(message)) = ws.next().await {
+        if state.lock().unwrap().hung_up != hung_up {
+            return;
+        }
         let Message::Text(text) = message else {
             continue;
         };

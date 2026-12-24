@@ -59,6 +59,9 @@ impl Board {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            // A terminal's Ctrl-C is for this program, which then gives the
+            // board back; Keygrid, stopped with it, would not say how it went.
+            .process_group(0)
             .spawn()
             .map_err(|e| Error::Transport(format!("{program}: {e}")))?;
         let mut board = Self {

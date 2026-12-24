@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { audioCommand, controlStreams, streamReceipt, streamStatus } from "./audio-stream-control.js";
 import { runVideo, localVideoPut, videoCommand } from "./video-watch.js";
+import { supportsVideoInput } from "./video.js";
 import { runAudioStream } from "./audio-stream.js";
 import { localAudioMarkerText, modelSupportsAudioInput } from "./voice-audio-input.js";
 
@@ -28,7 +29,7 @@ export function localAudioStream(pi, models, getStore, run = runAudioStream, vid
         }
         const config = (video ? videoCommand : audioCommand)(args, { cwd: ctx.cwd, agent: pi.getSessionName?.() || ctx.sessionManager?.getSessionId?.() });
         const check = () => {
-          if (video && !ctx.model?.input?.includes("image")) throw new Error("Watching needs an image + audio model");
+          if (video && !(ctx.model && supportsVideoInput(ctx.model))) throw new Error("Watching needs GPT-6.3 Astra: this model takes no video");
           if (!modelSupportsAudioInput(ctx.model, models)) throw new Error("Select a native audio model such as gpt-6.3-astra first");
         };
         if (["stream", "loop", "resume"].includes(config.action)) check();
@@ -42,7 +43,7 @@ export function localAudioStream(pi, models, getStore, run = runAudioStream, vid
         streams.add(state);
         const warn = (text) => notify(`/${kind} ${config.id}: ${text}`, "warning");
         state.done = (video ? runVideo : run)(config, {
-          ...(video ? { put: localVideoPut(getStore(ctx)), maxImages: ctx.model.inputLimits?.images?.maxPerRequest } : {}),
+          ...(video ? { put: localVideoPut(getStore(ctx)) } : {}),
           signal: state.controller.signal, warn,
           ready(buffer) { state.buffer = buffer; notify(streamStatus(config)); },
           settings: () => ({ ...config, monitor: state.monitor }),

@@ -1,6 +1,7 @@
 // Audio reel: explicit agent audio sharing with a terminal player.
 //
 //   audio_describe — independent listening notes; no playback or reel entry.
+//   video_describe — the same for a video, from the next Pi update on.
 //   audio_share  — agents share a clip (file path, base64 file bytes, or raw
 //                  base64 PCM). It joins this session's reel and, unless
 //                  disabled/incognito, is archived for `ag audio` / `ag sync`.
@@ -19,6 +20,8 @@ import os from "node:os";
 import path from "node:path";
 import { audioDescribeTool, describeAudio } from "./lib/audio-describe.js";
 import { snapshotAudio } from "./lib/audio-file.js";
+import { nextTools } from "./lib/next-tools.js";
+import { describeVideo, videoDescribeTool, withLocalVideo } from "./lib/video-describe.js";
 import { audioModelsFromSettings } from "./lib/voice-audio-input.js";
 import { agentSettingsPath, readAgentSettings } from "./pi-graphics/agent-io.js";
 import { ToolSchema as Type } from "./lib/tool-schema.js";
@@ -401,6 +404,18 @@ export function createAudioReelExtension({ env = process.env, spawnImpl, execFil
           registry: ctx.modelRegistry, signal,
           audioModels: audioModelsFromSettings(readAgentSettings(agentSettingsPath())?.agentUtils, env),
           read: (path, stop) => snapshotAudio(resolveUserPath(ctx.cwd, path, env), stop),
+        });
+      },
+    });
+
+    if (nextTools("tui", { env })) pi.registerTool({
+      ...videoDescribeTool,
+      label: "Describe Video",
+      execute(_id, args, signal, _update, ctx) {
+        return describeVideo(args, {
+          registry: ctx.modelRegistry, signal,
+          audioModels: audioModelsFromSettings(readAgentSettings(agentSettingsPath())?.agentUtils, env),
+          withFile: (path, use, stop) => withLocalVideo(resolveUserPath(ctx.cwd, path, env), use, stop),
         });
       },
     });

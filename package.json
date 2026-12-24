@@ -99,6 +99,7 @@
       "./extensions/after.js",
       "./extensions/cron.js",
       "./extensions/self-compact.js",
+      "./extensions/end-quietly.js",
       "./extensions/session-fork.js",
       "./extensions/fork-lane.js",
       "./extensions/scrub.js",

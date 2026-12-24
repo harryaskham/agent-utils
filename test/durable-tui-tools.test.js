@@ -95,8 +95,11 @@ test("the Durable tools module adapts agent-utils' TUI tools for pi-daemon sessi
 
 test("AGENT_UTILS_DURABLE_TOOLS adds and removes tool families", async () => {
   const { defaultToolFamilies, selectToolFamilies } = await import("../extensions/durable/tools.mjs");
-  assert.deepEqual(defaultToolFamilies("linux"), ["web-search", "android"]);
-  assert.deepEqual(defaultToolFamilies("darwin"), ["web-search", "android", "macos-native"]);
+  assert.deepEqual(defaultToolFamilies("linux", false), ["web-search", "android"]);
+  assert.deepEqual(defaultToolFamilies("darwin", false), ["web-search", "android", "macos-native"]);
+  // A new tool waits for the next Pi update; a host may name it before.
+  assert.deepEqual(defaultToolFamilies("linux", true), ["web-search", "android", "end-quietly"]);
+  assert.ok(selectToolFamilies("+end-quietly", "linux").families.includes("end-quietly"));
   assert.deepEqual(selectToolFamilies("", "linux"), { families: ["web-search", "android"], named: new Set(), unknown: [] });
   assert.deepEqual(selectToolFamilies("+macos-native, -android web-search,nope", "linux"), {
     families: ["web-search", "macos-native"],

@@ -14,12 +14,14 @@
 // default families: `+name` (or a bare name) adds one and `-name` removes one, comma- or
 // space-separated, e.g. `+macos-native,-android`. android is seldom used, so from the
 // next Pi update its tools are found with tool_search instead of declared (../lib/on-demand-tools.js);
-// naming it (`+android`) declares them.
+// naming it (`+android`) declares them. end_quietly is new, so it too is offered from the next Pi
+// update, or at once where the host names it (`+end-quietly`).
 //
 // Configuration comes from the worker's environment and the files each tool
 // already reads (e.g. Pi's auth.json for search_web's Copilot token).
 
 import { adaptTuiToolExtension } from "../lib/durable-tui-tools.js";
+import { nextTools } from "../lib/next-tools.js";
 import { defersModuleTools } from "../lib/on-demand-tools.js";
 
 /** Every family this module can adapt, by name; loaded only when selected. */
@@ -27,11 +29,12 @@ export const TOOL_FAMILIES = {
   "web-search": () => import("../web-search.js"),
   "android": () => import("../android.js"),
   "macos-native": () => import("../macos-native.js"),
+  "end-quietly": async () => ({ default: (await import("../end-quietly.js")).registerEndQuietly }),
 };
 
 /** The families pi-daemon sessions get without AGENT_UTILS_DURABLE_TOOLS. */
-export function defaultToolFamilies(platform = process.platform) {
-  return ["web-search", "android", ...(platform === "darwin" ? ["macos-native"] : [])];
+export function defaultToolFamilies(platform = process.platform, next = nextTools("durable")) {
+  return ["web-search", "android", ...(platform === "darwin" ? ["macos-native"] : []), ...(next ? ["end-quietly"] : [])];
 }
 
 /** Found with tool_search rather than declared, where the host can. */

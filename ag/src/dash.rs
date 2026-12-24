@@ -998,7 +998,14 @@ impl Drop for Watching {
 
 /// A watched view as `event` frames, again whenever what it says changes.
 /// While the stream is open the view is read every few seconds.
-fn live_events(dash: Shared, headers: &HeaderMap, pick: Pick, event: &'static str) -> Response {
+/// With `brief`, only what the keyboard's keys need, and only when that changes.
+fn live_events(
+    dash: Shared,
+    headers: &HeaderMap,
+    pick: Pick,
+    event: &'static str,
+    brief: bool,
+) -> Response {
     if let Err(response) = dash.authorized(headers) {
         return *response;
     }
@@ -1028,15 +1035,24 @@ fn live_events(dash: Shared, headers: &HeaderMap, pick: Pick, event: &'static st
     live.wake.notify_one();
     let rev = live.rev.subscribe();
     let stream = futures_util::stream::unfold(
-        (dash.clone(), rev, watching, None::<u64>),
-        move |(dash, mut rev, watching, sent)| async move {
+        (dash.clone(), rev, watching, None::<u64>, String::new()),
+        move |(dash, mut rev, watching, mut sent, mut said)| async move {
             loop {
                 if dash.shutdown.is_cancelled() {
                     return None;
                 }
                 let live = pick(&dash)?;
                 let now = *rev.borrow_and_update();
-                if let Some(json) = live.latest().filter(|_| sent != Some(now)) {
+                if let Some(mut json) = live.latest().filter(|_| sent != Some(now)) {
+                    let short = brief.then(|| crate::keys::brief(event, &json)).flatten();
+                    if let Some(short) = short {
+                        if short == said {
+                            sent = Some(now);
+                            continue;
+                        }
+                        json = short.as_str().into();
+                        said = short;
+                    }
                     let frame = Event::default()
                         .event(event)
                         .id(now.to_string())
@@ -1044,7 +1060,7 @@ fn live_events(dash: Shared, headers: &HeaderMap, pick: Pick, event: &'static st
                         .data(json.as_ref());
                     return Some((
                         Ok::<_, std::convert::Infallible>(frame),
-                        (dash.clone(), rev, watching, Some(now)),
+                        (dash.clone(), rev, watching, Some(now), said),
                     ));
                 }
                 tokio::select! {
@@ -1069,9 +1085,18 @@ fn live_events(dash: Shared, headers: &HeaderMap, pick: Pick, event: &'static st
     response
 }
 
+/// `?for=keys`: the short form that `ag keys` follows.
+fn for_keys(query: &HashMap<String, String>) -> bool {
+    query.get("for").is_some_and(|who| who == "keys")
+}
+
 /// The board, again whenever what it says changes.
-async fn switchboard_events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
-    live_events(dash, &headers, board_live, "board")
+async fn switchboard_events(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    live_events(dash, &headers, board_live, "board", for_keys(&query))
 }
 
 /// What a switchboard action did, with the board read after it.
@@ -1327,8 +1352,12 @@ async fn sessions_get(
 }
 
 /// The sessions' settings, again whenever what they say changes.
-async fn sessions_events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
-    live_events(dash, &headers, fleet_live, "sessions")
+async fn sessions_events(
+    State(dash): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    live_events(dash, &headers, fleet_live, "sessions", for_keys(&query))
 }
 
 /// The sessions `?rule=` picks of those on show, and how many it can't tell
@@ -1519,7 +1548,7 @@ async fn mail_get(
 
 /// The fleet's A2A mailboxes, again whenever what they say changes.
 async fn mail_events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
-    live_events(dash, &headers, mail_live, "mail")
+    live_events(dash, &headers, mail_live, "mail", false)
 }
 
 /// One full untruncated mail message (`?session=HOST/SESSION&id=TASK_ID`).
@@ -1980,7 +2009,7 @@ async fn answers_get(State(dash): State<Shared>, headers: HeaderMap) -> Response
     }
 }
 async fn answers_events(State(dash): State<Shared>, headers: HeaderMap) -> Response {
-    live_events(dash, &headers, answers_live, "answers")
+    live_events(dash, &headers, answers_live, "answers", false)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -9,6 +9,7 @@ just as they can in standalone Pi:
 | `image_share` | Shares an image file or base64 image with the operator. |
 | `audio_share` | Shares an audio file, base64 audio or raw PCM (wrapped as WAV), and can also play it on the host. |
 | `audio_describe` | Sends one or more clips and a question to Astra and returns its text without sharing or saving the audio. |
+| `video_describe` | The same for videos: Astra watches them, looks closer where the question needs it, and answers in text. From the next Pi update on. |
 | `tendril_capture` | Captures a Tendril window or display, returns it to the model to look at, shares it with the operator, or both. |
 
 Shared media is stored with the session and shown by every client: Culture, `/web` and
@@ -101,6 +102,35 @@ prompt. Subjective judgements are listening notes, not measurements.
   reel entry, media attachment, archive or later audio replay. This **does**
   send audio to the model provider. It requires access to Astra and enabled
   audio input; it never substitutes a text-only model or transcription.
+
+### `video_describe`
+
+Use this when the current model takes no video (every one but GPT-6.3 Astra), or for
+an independent opinion. Astra itself can `read` a video.
+
+```js
+video_describe({ paths: ["cut.mp4"], prompt: "Which cuts miss the beat? Give times." })
+video_describe({ paths: ["a.mp4", "b.mp4"], offset: 12, limit: 8, prompt: "Which move reads better?" })
+```
+
+Astra decides what to look at. It usually takes the whole range at 2 frames a second
+with its sound, then short stretches at up to 24 a second, cropped to what matters. On
+a 28 s tennis rally it found all 17 bounces in 9 requests and 80 s. A simple question
+takes a few seconds.
+
+- Videos are labelled A, B, … in path order. Astra gets no filenames and nothing of the
+  calling agent's conversation. Give any needed context in the prompt.
+- MP4, MOV, M4V, MKV, WebM, AVI or MPEG, up to 512 MiB each. `offset` and `limit` apply
+  to **each** file, in seconds. Reported times count from the start of the file.
+- The answer ends with a line for each video that says what was looked at and how much
+  of the sound was heard.
+- What it looks at has to fit one request (about 30 MB) and Astra's audio limit. When
+  something no longer fits, Astra is told so and answers from what it has seen. A viewing
+  ends after 40 requests, or fails after 10 minutes.
+- Only the arguments and the answer enter the conversation. This **does** send frames and
+  sound to the model provider. Needs ffmpeg and ffprobe with fd support.
+- A changed tool list makes every open conversation resend its prompt, so the tool is
+  offered once a newer Pi runs. `AGENT_UTILS_NEXT_TOOLS=1` offers it now.
 
 ### `audio_share`
 

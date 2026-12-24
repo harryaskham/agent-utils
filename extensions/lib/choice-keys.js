@@ -6,7 +6,7 @@
 
 import { hostname } from "node:os";
 
-const ASK_MS = 1_500;
+const ASK_MS = 2_300;
 /** A dash that couldn't be reached is not asked again for this long. */
 const AWAY_MS = 60_000;
 

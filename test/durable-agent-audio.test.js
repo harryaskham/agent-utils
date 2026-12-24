@@ -435,6 +435,36 @@ test("/narrate off silences tool narration and keeps /tts for final answers", as
   assert.deepEqual(host.spoken.map(({ kind, text }) => [kind, text]), [["tts", "Done."]]);
 });
 
+test("a turn ended with end_quietly says nothing: not its text, not the call, not a line still being made", async () => {
+  let line;
+  const modelRegistry = { find: () => ({ provider: "p", id: "m" }), complete: () => new Promise((resolve) => { line = resolve; }) };
+  for (const on of ["/tts on", "/narrate on"]) {
+    const host = fakeHost({ modelRegistry });
+    await host.command("s1", on);
+    const quiet = [toolCall("q1", "end_quietly", { why: "no new mail" })];
+    await host.emit("s1", assistantEnd([{ type: "text", text: "Nothing has changed." }, ...quiet]));
+    await host.emit("s1", toolStart("q1", "end_quietly"));
+    await host.emit("s1", toolEnd("q1", "end_quietly"));
+    assert.deepEqual(host.spoken, [], on);
+    // With another call beside it the turn goes on, and is spoken as any other.
+    await host.emit("s1", assistantEnd([{ type: "text", text: "The build failed." }, toolCall("b1", "bash"), toolCall("q2", "end_quietly")]));
+    await waitForSpeech(() => host.spoken.length === 1);
+    assert.match(host.spoken[0].text, /The build failed\./);
+  }
+  // A narration line asked for earlier in the turn is dropped when the turn ends quietly.
+  const host = fakeHost({ modelRegistry });
+  await host.command("s1", "/narrate on");
+  // Not emit(): it waits for the line, which is held open here.
+  const observe = (event) => host.audio.observe(event, host.ctx("s1"));
+  line = undefined;
+  await observe(assistantEnd([toolCall("b1", "bash")]));
+  await waitForSpeech(() => line !== undefined);
+  await observe(assistantEnd([toolCall("q1", "end_quietly")]));
+  line({ content: [{ type: "text", text: "Checking the inbox." }] });
+  await host.audio.idle();
+  assert.deepEqual(host.spoken, []);
+});
+
 test("ask_user start speaks the question and its choices once", async () => {
   const host = fakeHost();
   const args = { question: "Which branch should I merge?", choices: ["main", "release"] };

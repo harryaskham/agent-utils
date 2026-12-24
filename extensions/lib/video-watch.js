@@ -41,7 +41,7 @@ export function localVideoPut(store) {
 
 // One pending segment, no queue of model turns. Idle or generation hooks can
 // claim it exactly once. A busy agent slows a file watch, never skips ahead.
-export async function runVideo(config, { signal, settings, waitForIdle, ready, deliver, put, maxImages, executables = {}, position = 0, sample = videoRange }) {
+export async function runVideo(config, { signal, settings, waitForIdle, ready, deliver, put, executables = {}, position = 0, sample = videoRange }) {
   let cursor = position, pending, wake, revision = 0, failure, watcher;
   const notify = () => { wake?.(); wake = undefined; };
   const changed = () => new Promise((resolve) => { wake = resolve; if (signal.aborted) notify(); });
@@ -85,7 +85,7 @@ export async function runVideo(config, { signal, settings, waitForIdle, ready, d
       const now = Date.now();
       let clip;
       try {
-        clip = await sample(config.path, { ...executables, start: cursor, seconds: config.ms / 1000, stream: config.id, captured: now, maxImages, signal });
+        clip = await sample(config.path, { ...executables, start: cursor, seconds: config.ms / 1000, stream: config.id, captured: now, signal });
       } catch (error) {
         if (watcher && version !== revision) { cursor = 0; continue; }
         throw error;

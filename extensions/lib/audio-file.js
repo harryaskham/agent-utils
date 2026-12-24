@@ -1,6 +1,6 @@
 // Audio snapshots for standalone read and /audio loop. ffmpeg never gets a path or URL;
 // even a mislabelled playlist cannot make it open other files or a network connection.
-import { VIDEO_FILE } from "./video.js";
+import { supportsVideoInput, VIDEO_FILE } from "./video.js";
 import { videoRange, localVideoPut } from "./video-watch.js";
 import { spawn } from "node:child_process";
 import { open, realpath } from "node:fs/promises";
@@ -95,6 +95,23 @@ async function loadReadHost() {
   return import("@earendil-works/pi-coding-agent");
 }
 
+/** Tell a model that hears or watches that `read` lets it. Pi declares tools in the input for models that take them there; those wait for the next Pi, which resends every prompt anyway. */
+export function tellRead(payload, video, inInput) {
+  const isRead = (tool) => tool?.type === "function" && tool.name === "read";
+  const told = (tools) => Array.isArray(tools) && tools.some(isRead) ? tools.map((tool) => isRead(tool)
+    ? { ...tool, description: tool.description + " Also reads audio files (WAV, MP3, Ogg/Opus, FLAC, M4A, WebA, .pcm s16le mono 24 kHz) as native audio." +
+      (video ? " Video (MP4/MOV/MKV/WebM/AVI/MPEG): timed sampled frames and sound; offset and limit in seconds, default first 300s. Shorter excerpts give denser samples." : "") }
+    : tool) : tools;
+  if (!payload || typeof payload !== "object") return payload;
+  const tools = told(payload.tools);
+  const input = inInput && Array.isArray(payload.input) ? payload.input.map((item) => {
+    const declared = item?.type === "additional_tools" ? told(item.tools) : item?.tools;
+    return declared === item?.tools ? item : { ...item, tools: declared };
+  }) : payload.input;
+  if (tools === payload.tools && !input?.some?.((item, index) => item !== payload.input[index])) return payload;
+  return { ...payload, ...(tools === undefined ? {} : { tools }), input };
+}
+
 // Override only an enabled built-in. Keep Pi's schema, rendering and ordinary read path.
 export async function installAudioRead(pi, ctx, models, store, load = loadReadHost, videoStore = store) {
   if (ctx.chord || !pi.getActiveTools?.().includes("read")) return;
@@ -105,9 +122,10 @@ export async function installAudioRead(pi, ctx, models, store, load = loadReadHo
     ...createReadToolDefinition(ctx.cwd),
     async execute(id, args, signal, update, active) {
       const current = active ?? ctx;
-      if (VIDEO_FILE.test(args.path) && current.model?.input?.includes("image") && modelSupportsAudioInput(current.model, models)) {
+      if (VIDEO_FILE.test(args.path) && modelSupportsAudioInput(current.model, models)) {
+        if (!supportsVideoInput(current.model)) throw new Error("This model does not take video. GPT-6.3 Astra does.");
         const result = await videoRange(audioPath(args.path, current.cwd), {
-          start: args.offset, seconds: args.limit, signal, maxImages: current.model.inputLimits?.images?.maxPerRequest,
+          start: args.offset, seconds: args.limit, signal,
         });
         const text = await result.save(localVideoPut(videoStore(current)));
         return { content: [{ type: "text", text }] };

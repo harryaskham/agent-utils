@@ -17,6 +17,7 @@
 // Playback is tied to agent events on the host where the session runs. It is
 // never tied to whether a client is attached.
 
+import { createPlaces } from "./speech-place.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
@@ -55,6 +56,7 @@ import { ttsFeedEnabled } from "./privacy.js";
 import { artifactIdentity } from "./artifact-state.js";
 import { callOutput, callOutputFrom, callSpeechOverrides, describeCallOutput, isCallConversation, noteSpeechActivity, setCallOutput } from "./call-audio.js";
 import { sessionLabel, speechStreamName } from "./stream-names.js";
+import { END_QUIETLY_TOOL, endsQuietly } from "./quiet-turn.js";
 import { spokenSessionName } from "./tts-prefix.js";
 
 export const DURABLE_AUDIO_SETTINGS_KEY = "settings";
@@ -296,7 +298,10 @@ export function createDurableAgentAudio({
     ? Number(replayGraceMs ?? env.PI_DURABLE_AUDIO_REPLAY_GRACE_MS)
     : DEFAULT_DURABLE_REPLAY_GRACE_MS;
   const audioProviders = createAudioProviders({});
-  const makePlayer = () => createInterruptiblePcmPlayer({ queue: true, ...(spawnImpl || Object.keys(executables).length ? { spawnImpl: spawnWithExecutables(spawnImpl || spawn, executables) } : {}) });
+  const playerSpawn = spawnImpl || Object.keys(executables).length ? spawnWithExecutables(spawnImpl || spawn, executables) : undefined;
+  // What is known of a server (speech-place.js) is every session's, not asked for each.
+  const places = playerSpawn && createPlaces({ spawnImpl: playerSpawn });
+  const makePlayer = () => createInterruptiblePcmPlayer({ queue: true, ...(playerSpawn ? { spawnImpl: playerSpawn, places } : {}) });
   // Each session routes its own speech (/tts focus, /tts solo): the worker's environment
   // (PULSE_SERVER, PULSE_SINK) is every session's default, and a session's routing overlays
   // the output of each of its utterances.
@@ -778,6 +783,8 @@ export function createDurableAgentAudio({
     const message = eventAssistantMessage(event);
     if (!message) return;
     const calls = assistantToolCalls(message);
+    // Nothing to report: neither this reply nor a line still being made for the turn is spoken.
+    if (endsQuietly(calls)) return supersedeNarration(session);
     const text = assistantPlainText(message);
     const key = messageKey(event, message, text);
     const narratedCalls = calls.filter((call) => call.name !== ASK_USER_TOOL);
@@ -830,7 +837,7 @@ export function createDurableAgentAudio({
     }
     // A script can emit many nested starts at once. Its batch already
     // owns narration; children aren't missing top-level assistant turns.
-    if (event.parentToolCallId) return;
+    if (event.parentToolCallId || name === END_QUIETLY_TOOL) return;
     // A tool whose assistant message was coalesced away still gets a before line.
     if (!session.narrate.enabled || !phaseEnabled(session.narrate.phases, "before") || !id) return;
     if (session.batches.has(id) || session.ledger.has(`start:${id}`)) return;

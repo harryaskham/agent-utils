@@ -267,7 +267,7 @@ ag sessions leave -a tidy           # fine as it is: not listed until it next wo
 | `cut` | Its last run was stopped, in the last three days. Workers of a Cacophony flow are left out: their runner stops them. |
 | `asked` | Its last reply ends on a question to the operator, in the last three days. One asked with a question card is in **Choices** instead, and one in reply to another agent is for that agent. |
 
-`next` says what it needs: `continue`, `model` (its own isn't available: choose another) or `reply`. An agent that finished, or that will go on when something happens, is not listed.
+`next` says what it needs: `continue`, `model` (its own isn't available: choose another) or `reply`. An agent that finished, that ended its turn with `end_quietly`, or that will go on when something happens, is not listed.
 
 ag never sends "continue" by itself. A press sends it with `whenBusy: reject`, so an agent that is already working gets nothing more. **Leave** is pi-daemon's read mark (`session.mark`), which the agent's next run clears.
 
@@ -357,7 +357,7 @@ Then one row a session: title (a dot while it works), model, thinking level, wha
 - **Stop**, **Kill jobs** and **Archive** are pressed twice. The pencil beside a single session's title renames it.
 - What was refused is listed under the buttons, by session, and the change is kept so it can be corrected and applied again.
 
-The dash reads the fleet for this view only while a browser shows it (every 10 s over kept `/chord` connections) and pushes the list over SSE when what it says changes. `GET /api/sessions` returns it (`?fresh=1` reads now) and `GET /api/sessions/events` streams it (`sessions` events). `POST /api/sessions/set` (`{sessions, model?, thinking?, context?, compact?, thoughts?, thoughts_style?, cacophony?}`), `POST /api/sessions/act` (`{sessions, action: message|stop|jobs|archive|rename, text?, when_busy?, title?}`) and `POST /api/loops/send` (`{agent, number, action: stop|resume}`) change things; each answers with receipts (and the list read after it), needs the dash's custom header and a same-origin `Origin`, and is logged to the service journal without what a message said. `--no-sessions` (`sessions.enabled`) serves none of it.
+The dash reads the fleet for this view only while a browser shows it (every 10 s over kept `/chord` connections) and pushes the list over SSE when what it says changes. `GET /api/sessions` returns it (`?fresh=1` reads now) and `GET /api/sessions/events` streams it (`sessions` events; `?for=keys`, there and on `/api/switchboard/events`, is the short form `ag keys` follows, sent only when a key would change). `POST /api/sessions/set` (`{sessions, model?, thinking?, context?, compact?, thoughts?, thoughts_style?, cacophony?}`), `POST /api/sessions/act` (`{sessions, action: message|stop|jobs|archive|rename, text?, when_busy?, title?}`) and `POST /api/loops/send` (`{agent, number, action: stop|resume}`) change things; each answers with receipts (and the list read after it), needs the dash's custom header and a same-origin `Origin`, and is logged to the service journal without what a message said. `--no-sessions` (`sessions.enabled`) serves none of it.
 
 ```yaml
 sessions:
@@ -393,7 +393,7 @@ What is read, and from where:
 
 Each route says how it is known (`basis`): `reported` (the session's own `/tts status`), `set` (its saved settings), `call` (its live call's output carries its speech) or **`assumed`**. A session that never ran `/tts` or `/narrate` has nothing saved and follows its own node's settings, which this machine cannot read: it is assumed to do what the fleet's defaults say (on, to the default sinks; sessions of the `cacophony` profile off) and marked `?` (dashed in the dash) until it is asked. `ag switchboard probe` (the dash's **Probe**) sends those sessions `/tts status` and `/narrate status`; each shows as a notice in that session's clients.
 
-The **roster** gives every agent a slot (`#1`, `#2`, …): the live agents when it was pinned (on a call, then working, then most recently active), then whoever joined since, in arrival order. All present agents keep their slots alongside up to 512 departed entries, until `ag switchboard repin` (the dash's **Repin**) pins it again to the agents live then. It is kept in `~/.local/state/ag/switchboard-roster.json` (`$AG_STATE_DIR`), shared by the CLI and the dash, so a slot number means the same agent everywhere (a key grid can address them).
+The **roster** gives every agent a slot (`#1`, `#2`, …): the live agents when it was pinned (on a call, then working, then most recently active), then whoever joined since, in arrival order. All present agents keep their slots alongside up to 512 departed entries (one whose node does not answer has not departed), until `ag switchboard repin` (the dash's **Repin**) pins it again to the agents live then. It is kept in `~/.local/state/ag/switchboard-roster.json` (`$AG_STATE_DIR`), shared by the CLI and the dash, so a slot number means the same agent everywhere (a key grid can address them).
 
 Changes are the sessions' own commands, submitted over `/chord` as any client does (`conversation.submit`; a module command runs without a model turn): only `/tts`, `/narrate`, `/call`, `/stt` and `/ptt`, with one line of arguments.
 
@@ -515,6 +515,7 @@ keys:
 
 Keygrid refuses the board while its upper keys still type: `keygrid --device c100 keymap apply
 --profile deck60-type40 --backup FILE` makes them silent, and keeps the keys as they were in FILE.
+As a systemd unit it needs `KillMode=mixed`, so that `ag` is told to stop and gives the board back itself.
 
 ## Live dashboard (`ag dash`)
 
@@ -640,7 +641,8 @@ When an agent's question is about to be read aloud, its voice asks the dash firs
 
 - The keyboard is a Keychron C100 driven by [Keygrid](https://github.com/harryaskham/tools/tree/main/keygrid), through its pipe. Only the top 60 keys are heard, and they must not type as well: silence them once with `keygrid keymap`, or the voice reads as usual and the row says why.
 - The board is taken when a question is about to be read, and given back, with its own lighting, as soon as it is answered here or elsewhere, withdrawn or not heard, and after two minutes at most. The question then still waits in Choices.
-- If another program has the board, or it doesn't answer within 1.2 seconds, or there are more than six choices, nothing lights and the question is read as usual.
+- If another program has the board, or it doesn't answer within two seconds, or there are more than six choices, nothing lights and the question is read as usual.
+- A keyboard on another machine is reached over `ssh`, which can take a second just to connect. Keep one link open for it, with `ControlMaster=auto`, `ControlPersist=yes` and a `ControlPath` of its own: the keys then light in about half a second. After that link has dropped, the first question may be read as usual.
 - Unused keys are dark where the board can do that (`dark_keys` in `keygrid probe`), and white otherwise, for at most four choices.
 - One question at a time: a second one that comes meanwhile is read as usual.
 
