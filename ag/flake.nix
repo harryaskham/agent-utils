@@ -33,7 +33,7 @@
           };
         };
         nativeBuildInputs = [ pkgs.makeWrapper pkgs.installShellFiles ];
-        nativeCheckInputs = [ pkgs.rsync pkgs.python3 ];
+        nativeCheckInputs = [ pkgs.rsync pkgs.python3 pkgs.git ];
         postInstall = ''
           installShellCompletion --cmd ag \
             --bash <($out/bin/ag completions bash) \

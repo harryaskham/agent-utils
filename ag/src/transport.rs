@@ -3,7 +3,10 @@ use crate::{
     config::{Config, Host},
     model::{Cursor, MAX_RECORD_BYTES, MAX_RESPONSE_BYTES, TailEvent},
 };
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::Stdio,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader},
     process::{Child, Command},
@@ -40,10 +43,16 @@ pub fn remote_command(host: &Host, arguments: &[String]) -> String {
 
 /// How long a connection hears nothing before ssh asks whether the node is still there.
 const ALIVE_SECONDS: u64 = 10;
-/// The same for the feed of a phone or tablet ([`Host::mobile`]), which is silent while nothing
-/// is said: the node sends each line as it is written, so this only finds a feed whose node
-/// restarted without a word. The next follow reads on from its cursor, so no line is lost.
-pub const MOBILE_ALIVE_SECONDS: u64 = 900;
+/// What is regular goes to a phone or tablet ([`Host::mobile`]) at these quarters of the hour,
+/// UTC, as everyone's does (android-utils bd-117652): after any packet Tailscale keeps its radio
+/// up for most of a minute, so checks at times of their own would each cost that.
+pub const MOBILE_EVERY: Duration = Duration::from_secs(900);
+
+/// How long until the next of them.
+pub fn until_mobile_turn(now: SystemTime) -> Duration {
+    let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    MOBILE_EVERY - Duration::from_nanos((now.as_nanos() % MOBILE_EVERY.as_nanos()) as u64)
+}
 
 pub fn ssh_command(config: &Config, host: &Host, arguments: &[String]) -> Command {
     ssh_alive(config, host, arguments, ALIVE_SECONDS)
@@ -177,6 +186,8 @@ async fn line(reader: &mut (impl AsyncBufRead + Unpin)) -> Result<Option<Vec<u8>
 
 /// `ag dash` writes one byte to a node follower's stdin this often (bd-ae7e2b).
 pub const FOLLOW_HEARTBEAT_SECONDS: u64 = 15;
+/// What a phone is sent instead: no heartbeat, so its follower does not count on the next.
+pub const FOLLOW_CHECK: &[u8] = b".";
 /// A follower that has had heartbeats ends after this long without one: its reader is gone.
 pub const FOLLOW_SILENCE_MS: u16 = 60_000;
 
@@ -204,11 +215,8 @@ pub async fn stream(
     if let Some(cursor) = cursor {
         args.extend(["--cursor".into(), serde_json::to_string(cursor)?]);
     }
-    let alive = if host.mobile() {
-        MOBILE_ALIVE_SECONDS
-    } else {
-        ALIVE_SECONDS
-    };
+    // ssh counts from what it last heard, not by the clock: a phone is checked below instead.
+    let alive = if host.mobile() { 0 } else { ALIVE_SECONDS };
     let mut child = ssh_alive(config, host, &args, alive)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -217,16 +225,23 @@ pub async fn stream(
     let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
     let errors = tokio::spawn(drain_error(child.stderr.take().expect("piped stderr")));
     // Heartbeats to the follower's --watch-stdin: when they stop, it ends, even where the ssh
-    // session outlives this end of it. None to a phone: its follower then ends with the ssh
-    // session, which its sshd (OpenSSH) closes when this end has gone.
-    let silent = host.mobile();
+    // session outlives this end of it. A phone gets none: its follower ends with the ssh
+    // session, which its sshd (OpenSSH) closes when this end has gone. It sends each line as it
+    // is written, so all it needs is a byte now and then that fails when it has restarted
+    // without a word; the next follow reads on from the cursor.
+    let mobile = host.mobile();
     let heartbeat = child.stdin.take().map(|mut stdin| {
         tokio::spawn(async move {
-            if silent {
-                // Held open: its end would end the follow.
-                std::future::pending::<()>().await;
-            }
             use tokio::io::AsyncWriteExt;
+            if mobile {
+                loop {
+                    tokio::time::sleep(until_mobile_turn(SystemTime::now())).await;
+                    if stdin.write_all(FOLLOW_CHECK).await.is_err() || stdin.flush().await.is_err()
+                    {
+                        return;
+                    }
+                }
+            }
             let mut tick = tokio::time::interval(Duration::from_secs(FOLLOW_HEARTBEAT_SECONDS));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
@@ -331,11 +346,21 @@ mod tests {
         )
     }
 
+    #[test]
+    fn a_phones_turn_is_the_next_quarter_of_the_hour() {
+        let at = |seconds: u64| UNIX_EPOCH + Duration::from_secs(1_766_686_500 + seconds);
+        // 25 December 2025, 18:15:00 UTC.
+        assert_eq!(until_mobile_turn(at(0)), Duration::from_secs(900));
+        assert_eq!(until_mobile_turn(at(1)), Duration::from_secs(899));
+        assert_eq!(until_mobile_turn(at(899)), Duration::from_secs(1));
+        assert_eq!(until_mobile_turn(at(900)), Duration::from_secs(900));
+    }
+
     /// bd-e5e933: a phone's radio sleeps only when nothing is sent for a while.
     #[tokio::test]
     async fn an_idle_phones_feed_is_silent_and_a_servers_is_checked_often() {
         let (args, sent) = followed("nix-on-droid").await;
-        assert!(args.contains("ServerAliveInterval=900"), "{args}");
+        assert!(args.contains("ServerAliveInterval=0 "), "{args}");
         assert_eq!(sent, 0);
         let (args, sent) = followed("harry").await;
         assert!(args.contains("ServerAliveInterval=10 "), "{args}");

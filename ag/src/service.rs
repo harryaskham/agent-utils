@@ -358,6 +358,7 @@ pub async fn follow_hosts(
             let mut cursor = None;
             let mut delay = config.reconnect_seconds;
             loop {
+                let since = std::time::Instant::now();
                 let result = if host.local {
                     match host.paths.tts() {
                         Ok(path) => local_tail(path, lines, &mut cursor, config.poll_ms, &node_tx, &cancel).await,
@@ -366,11 +367,15 @@ pub async fn follow_hosts(
                 } else { transport::stream(&config, &host, lines, &mut cursor, &node_tx, &cancel).await };
                 if cancel.is_cancelled() { break; }
                 let message = result.err().map(|e| e.to_string()).unwrap_or_else(|| "stream ended".into());
+                // It had been connected: the first tries are soon again.
+                if since.elapsed() > Duration::from_secs(60) { delay = config.reconnect_seconds; }
+                // A phone that has not answered the first tries is asked at its next turn.
+                let wait = if host.mobile() && delay >= 60 { transport::until_mobile_turn(std::time::SystemTime::now()) } else { Duration::from_secs(delay) };
                 tokio::select! {
                     _ = cancel.cancelled() => break,
-                    _ = node_tx.send(TailEvent::Status { state: "offline".into(), message: format!("{}; retrying in {delay}s", message.chars().take(500).collect::<String>()) }) => (),
+                    _ = node_tx.send(TailEvent::Status { state: "offline".into(), message: format!("{}; retrying in {}s", message.chars().take(500).collect::<String>(), wait.as_secs()) }) => (),
                 }
-                tokio::select! { _ = cancel.cancelled() => break, _ = tokio::time::sleep(Duration::from_secs(delay)) => () }
+                tokio::select! { _ = cancel.cancelled() => break, _ = tokio::time::sleep(wait) => () }
                 delay = (delay * 2).min(60);
             }
             drop(node_tx);

@@ -726,6 +726,14 @@ fn peer_ends_when_heartbeats_stop_and_not_before_any() {
         child.0.try_wait().unwrap().is_none(),
         "no heartbeat yet: still following"
     );
+    // A phone's connection is only checked now and then: that is no heartbeat.
+    stdin.write_all(ag::transport::FOLLOW_CHECK).unwrap();
+    stdin.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "a check does not start the timeout"
+    );
     // Heartbeats keep it going past the timeout.
     let mut last = Instant::now();
     for _ in 0..8 {
