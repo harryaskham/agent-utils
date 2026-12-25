@@ -124,6 +124,8 @@ pub struct TailReader {
     partial: Vec<u8>,
     oversized: bool,
     state: String,
+    /// The cursor last told, so that a reread that found nothing new says nothing.
+    told: Option<Cursor>,
 }
 impl TailReader {
     pub fn new(path: PathBuf, lines: usize, cursor: Option<Cursor>) -> Result<Self> {
@@ -137,6 +139,7 @@ impl TailReader {
             partial: vec![],
             oversized: false,
             state: String::new(),
+            told: None,
         })
     }
     fn status(&mut self, state: &str, message: &str, events: &mut Vec<TailEvent>) {
@@ -242,7 +245,11 @@ impl TailReader {
                 }
             }
         }
-        if let Some(cursor) = self.cursor {
+        // Every event is a packet to whoever follows, and wakes a phone's radio.
+        if let Some(cursor) = self.cursor
+            && self.told != self.cursor
+        {
+            self.told = self.cursor;
             events.push(TailEvent::Checkpoint { cursor });
         }
         Ok(events)

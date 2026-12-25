@@ -38,7 +38,17 @@ pub fn remote_command(host: &Host, arguments: &[String]) -> String {
     format!("exec \"$SHELL\" -lc {} 3>&1 1>&2", shell_quote(&login))
 }
 
+/// How long a connection hears nothing before ssh asks whether the node is still there.
+const ALIVE_SECONDS: u64 = 10;
+/// The same for the feed of a phone or tablet ([`Host::mobile`]), which is silent while nothing
+/// is said: the node sends each line as it is written, so this only finds a feed whose node
+/// restarted without a word. The next follow reads on from its cursor, so no line is lost.
+pub const MOBILE_ALIVE_SECONDS: u64 = 900;
+
 pub fn ssh_command(config: &Config, host: &Host, arguments: &[String]) -> Command {
+    ssh_alive(config, host, arguments, ALIVE_SECONDS)
+}
+fn ssh_alive(config: &Config, host: &Host, arguments: &[String], alive: u64) -> Command {
     let mut command = Command::new(&config.ssh_command);
     command.args([
         "-T",
@@ -49,11 +59,10 @@ pub fn ssh_command(config: &Config, host: &Host, arguments: &[String]) -> Comman
         "-o",
         "ClearAllForwardings=yes",
         "-o",
-        "ServerAliveInterval=10",
-        "-o",
-        "ServerAliveCountMax=2",
     ]);
     command
+        .arg(format!("ServerAliveInterval={alive}"))
+        .args(["-o", "ServerAliveCountMax=2"])
         .arg("-o")
         .arg(format!("ConnectTimeout={}", config.connect_timeout_seconds));
     command.arg("-p").arg(host.port.to_string());
@@ -195,7 +204,12 @@ pub async fn stream(
     if let Some(cursor) = cursor {
         args.extend(["--cursor".into(), serde_json::to_string(cursor)?]);
     }
-    let mut child = ssh_command(config, host, &args)
+    let alive = if host.mobile() {
+        MOBILE_ALIVE_SECONDS
+    } else {
+        ALIVE_SECONDS
+    };
+    let mut child = ssh_alive(config, host, &args, alive)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -203,9 +217,15 @@ pub async fn stream(
     let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
     let errors = tokio::spawn(drain_error(child.stderr.take().expect("piped stderr")));
     // Heartbeats to the follower's --watch-stdin: when they stop, it ends, even where the ssh
-    // session outlives this end of it.
+    // session outlives this end of it. None to a phone: its follower then ends with the ssh
+    // session, which its sshd (OpenSSH) closes when this end has gone.
+    let silent = host.mobile();
     let heartbeat = child.stdin.take().map(|mut stdin| {
         tokio::spawn(async move {
+            if silent {
+                // Held open: its end would end the follow.
+                std::future::pending::<()>().await;
+            }
             use tokio::io::AsyncWriteExt;
             let mut tick = tokio::time::interval(Duration::from_secs(FOLLOW_HEARTBEAT_SECONDS));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -260,4 +280,65 @@ pub async fn stream(
             ))
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// What following `host` for a moment asks of ssh, and what it sends down the connection.
+    async fn followed(username: &str) -> (String, usize) {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = dir.path().join("ssh");
+        let script = format!(
+            "#!/bin/sh\ncd '{}'\necho \"$*\" > args\necho '{}'\ncat > sent\n",
+            dir.path().display(),
+            serde_json::to_string(&TailEvent::Status {
+                state: "connected".into(),
+                message: String::new()
+            })
+            .unwrap(),
+        );
+        std::fs::write(&ssh, script).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = Config {
+            ssh_command: ssh.display().to_string(),
+            ..Config::default()
+        };
+        let host = Host {
+            name: "node".into(),
+            address: "node".into(),
+            username: Some(username.into()),
+            local: false,
+            ..Host::default()
+        };
+        let (tx, mut rx) = mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let done = cancel.clone();
+        let watch = async {
+            rx.recv().await.expect("the node answers");
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            done.cancel();
+        };
+        let mut cursor = None;
+        let (result, ()) =
+            tokio::join!(stream(&config, &host, 0, &mut cursor, &tx, &cancel), watch);
+        result.unwrap();
+        (
+            std::fs::read_to_string(dir.path().join("args")).unwrap(),
+            std::fs::read(dir.path().join("sent")).unwrap().len(),
+        )
+    }
+
+    /// bd-e5e933: a phone's radio sleeps only when nothing is sent for a while.
+    #[tokio::test]
+    async fn an_idle_phones_feed_is_silent_and_a_servers_is_checked_often() {
+        let (args, sent) = followed("nix-on-droid").await;
+        assert!(args.contains("ServerAliveInterval=900"), "{args}");
+        assert_eq!(sent, 0);
+        let (args, sent) = followed("harry").await;
+        assert!(args.contains("ServerAliveInterval=10 "), "{args}");
+        assert!(sent > 0, "a heartbeat");
+    }
 }

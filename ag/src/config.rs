@@ -358,6 +358,11 @@ impl Default for Host {
     }
 }
 impl Host {
+    /// A phone or tablet: Nix-on-Droid's one user is always called this. Its radio sleeps only
+    /// when nothing is sent for a while, so an idle connection to it has to be silent.
+    pub fn mobile(&self) -> bool {
+        !self.local && self.username.as_deref() == Some("nix-on-droid")
+    }
     pub fn local() -> Self {
         Self {
             local: true,
