@@ -348,6 +348,30 @@ fn live_speech_flushes_complete_blocks_and_keeps_jsonl_unchanged() {
     }
 }
 
+/// bd-e5e933: every event is a packet to whoever follows, so a reread that found nothing new (the
+/// backstop, or a touched file) says nothing.
+#[test]
+fn a_reread_with_nothing_new_says_nothing() {
+    let f = Fixture::new();
+    f.append("one");
+    let mut reader = store::TailReader::new(f.feed.clone(), 1, None).unwrap();
+    assert!(matches!(
+        reader.poll().unwrap()[..],
+        [
+            TailEvent::Status { .. },
+            TailEvent::Speech { .. },
+            TailEvent::Checkpoint { .. }
+        ]
+    ));
+    assert!(reader.poll().unwrap().is_empty());
+    f.append("two");
+    assert!(matches!(
+        reader.poll().unwrap()[..],
+        [TailEvent::Speech { .. }, TailEvent::Checkpoint { .. }]
+    ));
+    assert!(reader.poll().unwrap().is_empty());
+}
+
 #[test]
 fn incremental_tail_handles_partial_lines_rotation_truncation_and_restart_cursor() {
     let f = Fixture::new();
@@ -701,6 +725,14 @@ fn peer_ends_when_heartbeats_stop_and_not_before_any() {
     assert!(
         child.0.try_wait().unwrap().is_none(),
         "no heartbeat yet: still following"
+    );
+    // A phone's connection is only checked now and then: that is no heartbeat.
+    stdin.write_all(ag::transport::FOLLOW_CHECK).unwrap();
+    stdin.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "a check does not start the timeout"
     );
     // Heartbeats keep it going past the timeout.
     let mut last = Instant::now();

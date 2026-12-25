@@ -523,6 +523,7 @@ As a systemd unit it needs `KillMode=mixed`, so that `ag` is told to stop and gi
 
 - choices are re-read from each node's pi-daemon, bridge and Paratenic whenever the page is open and the cached view is older than 20 s, after every answer (that node only), and every `dash.refresh_seconds` (default 300);
 - health runs every `dash.refresh_seconds` and after each image pull;
+- while no page has asked for a minute, the rounds in this list that are due wait for the next :00, :15, :30 or :45 UTC, or for a page to open, so that phones and tablets can sleep;
 - [fleet mail](#fleet-mail-ag-mail) is read on the status tick (for the Mail tab's held badge) and every 10 s while a browser watches `#mail`, pushed over SSE as it changes; `--no-mail` (`mail.enabled`) turns the view off;
 - loops (as `ag loops`) are read on the same tick but at most every two minutes, a rough overview; the Loops tab's **Refresh** (or `r` there) reads them now, and its countdowns tick between reads;
 - the [sessions' settings](#sessions-ag-sessions) are read only while a browser shows their tab, every 10 s, and pushed over SSE as they change; `--no-sessions` (`sessions.enabled`) turns the view off;
@@ -874,6 +875,8 @@ poll_ms: 500
 ```
 
 `poll_ms` is how often a follower rereads a TTS feed it cannot watch. On Linux a follower watches the feed's directory with inotify instead and sleeps until the feed changes, rereading it at most every 30 s as a backstop. `ag dash` sends each node follower a heartbeat on stdin every 15 s, and a follower that has had heartbeats ends after 60 s without one, so one whose collector has gone does not keep running even while the ssh session holds its stdin open.
+
+A phone or tablet (a host whose `username` is `nix-on-droid`) is left alone while nothing is said, so its mobile radio can sleep. It sends each line as it is written. `ag` sends no heartbeat and no ssh keepalive, only one byte at :00, :15, :30 and :45 UTC, when everything else that is regular goes to a phone too; a phone that stops answering is tried a few times and then at those times. If one restarted without closing the connection, its feed is picked up again within 15 minutes, from where it had got to.
 
 Without a config, only the local machine is selected. With one, all enabled nodes are selected unless `--host NAME` is supplied. `--local` bypasses SSH/fleet selection. `--tts-feed` / `--image-dir` / `--audio-dir` override selected reader paths. `~/` resolves on the **target** machine, never on the collector. A remote node must have `ag` installed (or set its absolute `command`). SSH initializes the **remote account's login shell** (`$SHELL -lc`) before resolving that executable; the collector's PATH is never copied onto another node. Login-profile output is diverted to bounded SSH stderr so JSON and binary stdout stay clean. PATH configured only in interactive shell files should be moved to the login environment, or use an absolute `command`.
 

@@ -1305,7 +1305,8 @@ fn node(command: NodeCommand) -> Result<u8> {
                                     Ok(0) => if heartbeats { stdin_cancel.cancel(); break; },
                                     Ok(_) => match stdin.read(&mut buffer) {
                                         Ok(0) | Err(_) => { stdin_cancel.cancel(); break; }
-                                        Ok(_) => heartbeats = true,
+                                        // Anything else only checks the connection (a phone's).
+                                        Ok(n) => heartbeats |= buffer[..n].contains(&b'\n'),
                                     },
                                     Err(nix::errno::Errno::EINTR) => (),
                                     Err(_) => { stdin_cancel.cancel(); break; }

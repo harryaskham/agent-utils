@@ -17,7 +17,7 @@
     packages = each (system: let pkgs = nixpkgs.legacyPackages.${system}; in rec {
       ag = pkgs.rustPlatform.buildRustPackage {
         pname = "ag";
-        version = "0.23.4";
+        version = "0.23.5";
         src = source;
         cargoDeps = (pkgs.rustPlatform.importCargoLock.override {
           fetchurl = attrs: pkgs.fetchurl (attrs // {
@@ -33,7 +33,7 @@
           };
         };
         nativeBuildInputs = [ pkgs.makeWrapper pkgs.installShellFiles ];
-        nativeCheckInputs = [ pkgs.rsync pkgs.python3 ];
+        nativeCheckInputs = [ pkgs.rsync pkgs.python3 pkgs.git ];
         postInstall = ''
           installShellCompletion --cmd ag \
             --bash <($out/bin/ag completions bash) \
