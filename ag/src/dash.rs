@@ -215,6 +215,43 @@ pub struct Snapshot {
     pub mail: MailStatus,
 }
 
+/// Whether somebody looks at the dash: an open page asks for its state every few
+/// seconds. While nobody does, a round of the fleet that is due waits, so that a
+/// phone is not woken for it (bd-e5e933).
+struct Looked {
+    ms: AtomicU64,
+    again: tokio::sync::Notify,
+}
+/// A page not heard from for this long is closed, or hidden.
+const LOOKED_MS: u64 = 60_000;
+impl Looked {
+    /// Just started: the first rounds are read at once.
+    fn new(now: u64) -> Self {
+        Self {
+            ms: AtomicU64::new(now),
+            again: tokio::sync::Notify::new(),
+        }
+    }
+    /// The state was asked for; the first time in a while, what is due is read now.
+    fn look(&self, now: u64) {
+        let before = self.ms.swap(now, Ordering::AcqRel);
+        if now.saturating_sub(before) >= LOOKED_MS {
+            self.again.notify_one();
+        }
+    }
+    fn recently(&self, now: u64) -> bool {
+        now.saturating_sub(self.ms.load(Ordering::Acquire)) < LOOKED_MS
+    }
+}
+
+/// The rounds that are due: choices, health, loops and mail; media; canvases.
+#[derive(Default)]
+struct Due {
+    status: bool,
+    media: bool,
+    canvases: bool,
+}
+
 /// A view of the fleet that is read only while a browser watches it: what was
 /// last published, and who watches.
 struct Live {
@@ -298,6 +335,7 @@ struct AnswersState {
 
 struct Dash {
     config: Config,
+    looked: Looked,
     /// One per node with its Paratenic, pi-daemon and bridge: doctor and speech.
     targets: Vec<(Host, NodeEndpoints)>,
     /// Nodes plus their pi-daemons: choices and answers.
@@ -1750,6 +1788,7 @@ async fn index(
 
 /// The state as a client sees it: a watched dash keeps its questions fresh.
 fn current(dash: &Shared) -> Snapshot {
+    dash.looked.look(now_ms());
     let stale = lock(dash)
         .choices_ms
         .is_none_or(|ms| now_ms().saturating_sub(ms) > CHOICES_STALE_MS);
@@ -2966,6 +3005,7 @@ pub async fn run(
     ));
     let dash: Shared = Arc::new(Dash {
         config,
+        looked: Looked::new(now_ms()),
         targets,
         choice_targets,
         endpoints,
@@ -3080,11 +3120,32 @@ pub async fn run(
             let mut status = tokio::time::interval(options.refresh);
             let mut images = tokio::time::interval(options.image_refresh);
             let mut canvases = tokio::time::interval(options.canvas_refresh);
+            let mut due = Due::default();
             loop {
+                let turn = crate::transport::until_mobile_turn(std::time::SystemTime::now());
+                let mut go = false;
                 tokio::select! {
-                    _ = status.tick() => { refresh_choices(&dash); refresh_doctor(&dash); refresh_loops(&dash, false); refresh_mail(&dash); }
-                    _ = images.tick() => refresh_media(&dash, true, true),
-                    _ = canvases.tick() => refresh_canvases(&dash),
+                    _ = status.tick() => due.status = true,
+                    _ = images.tick() => due.media = true,
+                    _ = canvases.tick() => due.canvases = true,
+                    _ = dash.looked.again.notified() => go = true,
+                    _ = tokio::time::sleep(turn) => go = true,
+                }
+                if !go && !dash.looked.recently(now_ms()) {
+                    continue;
+                }
+                let due = std::mem::take(&mut due);
+                if due.status {
+                    refresh_choices(&dash);
+                    refresh_doctor(&dash);
+                    refresh_loops(&dash, false);
+                    refresh_mail(&dash);
+                }
+                if due.media {
+                    refresh_media(&dash, true, true);
+                }
+                if due.canvases {
+                    refresh_canvases(&dash);
                 }
             }
         })
@@ -3150,4 +3211,27 @@ pub async fn run(
         let _ = collector.await;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// bd-e5e933: rounds wait while nobody looks, and run at once when somebody does again.
+    #[tokio::test]
+    async fn a_page_opened_after_a_pause_is_told_from_one_that_is_still_open() {
+        let woken = |looked: &Looked| {
+            futures_util::FutureExt::now_or_never(looked.again.notified()).is_some()
+        };
+        let looked = Looked::new(0);
+        assert!(looked.recently(LOOKED_MS - 1), "just started");
+        assert!(!looked.recently(LOOKED_MS));
+        looked.look(LOOKED_MS);
+        assert!(woken(&looked) && looked.recently(LOOKED_MS + 1));
+        looked.look(LOOKED_MS + 4_000);
+        assert!(
+            !woken(&looked),
+            "the page polls on: its rounds keep their own time"
+        );
+    }
 }
