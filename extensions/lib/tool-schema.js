@@ -13,7 +13,7 @@
 // Two naming surfaces are provided (bd-aacc0c):
 //   - lowercase (`object`/`string`/`optional`/...): the original shim contract.
 //     `object()` marks a property required ONLY when it appears in
-//     `options.required`. Existing call sites (android.js, xvfb.js,
+//     `options.required`. Existing call sites (android.js,
 //     realtime-agent.js, self-compact.js, pi-self-update.js) depend on this
 //     exact behavior, so it is preserved byte-for-byte.
 //   - Uppercase (`Object`/`String`/`Optional`/...): TypeBox-compatible aliases

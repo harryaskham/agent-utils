@@ -1,5 +1,5 @@
 // Fewer tools in every request, from the next Pi update (bd-238139): one blocking question tool,
-// and xvfb_* and android_* found with tool_search instead of declared.
+// and android_* found with tool_search instead of declared.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -129,10 +129,10 @@ test("pi-daemon: deferred only where its tool_search finds a module's tools", ()
   const load = (env, host) =>
     JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `${host ? 'globalThis[Symbol.for("pi-daemon.moduleToolSearch")] = true;' : ""} const { extension } = await import(${JSON.stringify(module)}); console.log(JSON.stringify(Object.fromEntries(extension.tools.map((tool) => [tool.name, tool.deferred === true]))));`], { encoding: "utf8", env: { ...process.env, AGENT_UTILS_DURABLE_TOOLS: "", ...env } }));
   const next = load({ AGENT_UTILS_NEXT_TOOLS: "1" }, true);
-  assert.deepEqual(Object.keys(next).filter((name) => next[name]).sort(), ["android_cli_doctor", "android_cli_help", "android_cli_install", "android_cli_update", "android_emulator_screenshot", "android_emulator_stream", "xvfb_ensure", "xvfb_status", "xvfb_stop"]);
+  assert.deepEqual(Object.keys(next).filter((name) => next[name]).sort(), ["android_cli_doctor", "android_cli_help", "android_cli_install", "android_cli_update", "android_emulator_screenshot", "android_emulator_stream"]);
   assert.equal(next.search_web, false);
   const named = load({ AGENT_UTILS_NEXT_TOOLS: "1", AGENT_UTILS_DURABLE_TOOLS: "+android" }, true);
-  assert.deepEqual([named.android_cli_doctor, named.xvfb_ensure], [false, true], "naming a family declares it");
+  assert.equal(named.android_cli_doctor, false, "naming a family declares it");
   for (const [env, host] of [[{ AGENT_UTILS_NEXT_TOOLS: "1" }, false], [{ AGENT_UTILS_NEXT_TOOLS: "0" }, true]]) assert.ok(Object.values(load(env, host)).every((deferred) => !deferred));
 });
 
