@@ -1,5 +1,5 @@
-// Durable media core: image_share, audio_share, audio_describe and tendril_capture
-// as pi-daemon Durable tools.
+// Durable media core: image_share, audio_share and audio_describe as pi-daemon
+// Durable tools. (Agents take pictures of a screen with Tendril's own MCP tools.)
 //
 // A Durable tool shares media with the operator by returning
 // `details.media: [{ path?, data?, mimeType, title?, description? }]`. pi-daemon
@@ -9,9 +9,8 @@
 //
 // The archive receipts are the ones the TUI tools write: images through
 // lib/shared-images.js, audio through lib/shared-audio.js, so `ag gallery`,
-// `ag audio` and `ag sync` see Durable shares too. Capture goes through the same
-// Tendril core as the TUI `tendril_pi_*` tools (lib/tendril-capture.js), and
-// optional host playback through the audio reel's playback engine.
+// `ag audio` and `ag sync` see Durable shares too. Optional host playback goes
+// through the audio reel's playback engine.
 //
 // This module never imports a Pi TUI API. Tools receive pi-daemon's
 // `(args, api, context)`: `api.callId`, `api.conversationId` and `api.env`
@@ -32,16 +31,9 @@ import {
   archiveSharedAudio, decodeInlineAudio, materializeAudio, parseWavHeader, sniffAudio,
   MAX_SHARED_AUDIO_BYTES, PCM_ENCODINGS,
 } from "./shared-audio.js";
-import {
-  PNG_MIME, captureTendrilPngWith, createNodeExec, firstCaptureDisplayWith,
-  resolveTendrilTargetWith, sanitizeFilenamePart,
-} from "./tendril-capture.js";
 import { AUDIO_BACKENDS, AudioPlayback, describeAudioOutput, normalizeOutputPatch, resolveAudioOutput } from "../audio-reel/playback.js";
 
 export const DURABLE_MEDIA_EXTENSION_NAME = "agent-utils-media";
-export const CAPTURE_MODES = Object.freeze(["look", "share", "both"]);
-/** Captures default to this width so a shared screenshot stays under pi-daemon's 2 MiB item limit. */
-export const DEFAULT_CAPTURE_MAX_WIDTH = 1600;
 
 const MAX_TITLE = 512;
 const MAX_DESCRIPTION = 4096;
@@ -94,25 +86,6 @@ async function readPrefix(file, limit, maxBytes, kind) {
   } finally { await handle.close(); }
 }
 
-/**
- * `exec(command, args, { signal, timeout })` → `{ code, stdout, stderr }` over a
- * Durable ExecutionEnv, so Tendril runs with the session's environment (profile
- * and session env files) in its cwd. Without an env, falls back to Node.
- */
-export function durableEnvExec(executionEnv, context, fallback = createNodeExec()) {
-  if (!executionEnv || typeof executionEnv.exec !== "function") return fallback;
-  return async (command, args, { timeout } = {}) => {
-    let stdout = "", stderr = "";
-    const result = await executionEnv.exec([command, ...args], {
-      ...(executionEnv.cwd ? { cwd: executionEnv.cwd } : {}),
-      ...(timeout ? { timeout: Math.max(1, Math.ceil(timeout / 1000)) } : {}),
-      onOutput: (chunk, _context, info) => { if (info?.stream === "stderr") stderr += chunk; else stdout += chunk; },
-    }, context);
-    if (!result?.ok) return { code: 127, stdout, stderr: stderr || errorText(result?.error || "command failed") };
-    return { code: result.value.exitCode, stdout, stderr };
-  };
-}
-
 function receiptsFor(root) {
   return { root, count: 0, stored: [], errors: [] };
 }
@@ -144,14 +117,12 @@ function sessionRegistry({ models }) {
 }
 
 /**
- * The Durable media tools over injected effects. `exec` overrides the Tendril
- * runner (default: the session's ExecutionEnv); `playback` is an AudioPlayback-like
+ * The Durable media tools over injected effects. `playback` is an AudioPlayback-like
  * `{ play(item, options), dispose() }`; `executables` maps playback program
  * names (pacat, play, ffplay, ffmpeg) to absolute paths.
  */
 export function createDurableMedia({
   env = process.env,
-  exec,
   archiveImage = archiveSharedImage,
   archiveAudio = archiveSharedAudio,
   playback,
@@ -169,8 +140,7 @@ export function createDurableMedia({
   };
 
   function call(api = {}, context) {
-    const executionEnv = api.env;
-    const cwd = executionEnv?.cwd || process.cwd();
+    const cwd = api.env?.cwd || process.cwd();
     const conversation = String(api.conversationId || "conversation");
     // pi-daemon does not tell a tool its session; every session's root chat is
     // conversation "1". Name the session by its directory and conversation, and
@@ -187,8 +157,7 @@ export function createDurableMedia({
       signal: context?.abortSignal,
       // Tools are not told their session, so the session's cwd and conversation
       // keep one session's scratch files apart from another's.
-      scratch: path.join(scratchRoot, `${createHash("sha256").update(cwd).digest("hex").slice(0, 12)}-${sanitizeFilenamePart(conversation)}`),
-      exec: exec || durableEnvExec(executionEnv, context, createNodeExec({ env })),
+      scratch: path.join(scratchRoot, `${createHash("sha256").update(cwd).digest("hex").slice(0, 12)}-${conversation.replace(/[^A-Za-z0-9._-]+/g, "-").slice(0, 80)}`),
     };
   }
 
@@ -304,62 +273,6 @@ export function createDurableMedia({
     };
   }
 
-  // ---- tendril_capture ------------------------------------------------------
-  async function capture(params = {}, api, context) {
-    const at = call(api, context);
-    const mode = params.mode === undefined ? "look" : String(params.mode);
-    if (!CAPTURE_MODES.includes(mode)) throw new Error(`mode must be one of ${CAPTURE_MODES.join(", ")}`);
-    const rawKind = String(params.kind || (params.target ? "window" : "display")).toLowerCase();
-    const kind = rawKind === "screen" ? "display" : rawKind;
-    if (kind !== "window" && kind !== "display") throw new Error(`Unsupported Tendril target kind: ${params.kind}. Use window, display, or screen.`);
-    const override = {};
-    if (params.remote !== undefined) override.remote = params.remote;
-    if (params.wslTunnel !== undefined) override.wslTunnel = params.wslTunnel;
-    const bridge = Object.keys(override).length ? override : undefined;
-    let target;
-    if (params.target) target = await resolveTendrilTargetWith(at.exec, { kind, target: params.target, override: bridge, env }, at.signal);
-    else if (kind === "display") target = await firstCaptureDisplayWith(at.exec, { override: bridge, env }, at.signal);
-    else throw new Error("A window capture needs a target (id or unique name/title/app substring).");
-    const dir = env.TENDRIL_SHARE_SCREENSHOT_DIR ? path.resolve(at.cwd, env.TENDRIL_SHARE_SCREENSHOT_DIR) : path.join(at.scratch, "captures");
-    const captured = await captureTendrilPngWith(at.exec, {
-      dir, kind, target, override: bridge, env,
-      maxWidth: params.maxWidth ?? DEFAULT_CAPTURE_MAX_WIDTH,
-      ...(params.maxHeight !== undefined ? { maxHeight: params.maxHeight } : {}),
-    }, at.signal);
-    const label = captured.target.label && captured.target.label !== captured.target.id ? ` (${captured.target.label})` : "";
-    const title = optionalText(params.title, MAX_TITLE) || `Tendril ${kind} ${captured.target.label || captured.target.id}`;
-    const description = optionalText(params.description, MAX_DESCRIPTION);
-    const receipts = receiptsFor(sharedImagesEnabled(env) ? sharedImagesRoot(env) : null);
-    if (receipts.root !== null) {
-      await storeReceipt(receipts, () => archiveImage({ path: captured.outputPath, label: title }, {
-        ...at.identity, kind: "tool", tool: "tendril_capture", eventId: at.eventId, index: 0, sourcePath: captured.outputPath,
-      }, { env }));
-    }
-    const look = mode !== "share", share = mode !== "look";
-    const lines = [
-      `Captured Tendril ${kind} ${captured.target.id}${label}.`,
-      optionalText(params.prompt, 2000) ? `Focus: ${optionalText(params.prompt, 2000)}` : "",
-      `Saved screenshot: ${captured.outputPath}`,
-      captured.sourceMachine?.remote ? `Source machine: ${captured.sourceMachine.host}` : "",
-      share ? `Shared it with the operator as ${JSON.stringify(title)}.` : "",
-      look ? "" : "Image content omitted (mode=share); use mode=look or both to see it.",
-    ];
-    const output = [...text(lines), ...(look ? [{ type: "image", data: captured.data, mimeType: PNG_MIME }] : [])];
-    return {
-      // `output` for pi-durable 1.2 and later (it renamed `content`), `content` for earlier hosts.
-      output,
-      content: output,
-      details: {
-        mode,
-        outputPath: captured.outputPath,
-        target: { kind, id: captured.target.id, label: captured.target.label || captured.target.id },
-        sourceMachine: captured.sourceMachine,
-        sharedImages: receipts,
-        ...(share ? { media: [{ path: captured.outputPath, mimeType: PNG_MIME, title, ...(description ? { description } : {}) }] } : {}),
-      },
-    };
-  }
-
   const tools = [
     {
       name: "image_share",
@@ -428,27 +341,6 @@ export function createDurableMedia({
           signal: context?.abortSignal,
         });
       },
-    },
-    {
-      name: "tendril_capture",
-      description: "Capture a screenshot of a Tendril window or display. mode=look (default) returns the image to you to inspect; mode=share shows it to the operator in the session without adding it to your context; mode=both does both. With no target it captures the first capture-capable display. Captures are limited to 1600 px wide unless maxWidth is set.",
-      parameters: {
-        type: "object",
-        properties: {
-          kind: { type: "string", enum: ["window", "display", "screen"], description: "Target kind; screen is an alias for display. Defaults to window with a target, display without." },
-          target: { type: "string", description: "Tendril target id or unique case-insensitive name/title/app substring." },
-          mode: { type: "string", enum: [...CAPTURE_MODES], description: "look: image to you. share: image to the operator. both. Defaults to look." },
-          prompt: { type: "string", description: "Optional focus note included in the result text." },
-          title: { type: "string", description: "Title shown to the operator for a shared capture." },
-          description: { type: "string", description: "Optional context shown to the operator with a shared capture." },
-          maxWidth: { type: "number", description: `Maximum screenshot width in pixels. Defaults to ${DEFAULT_CAPTURE_MAX_WIDTH}.` },
-          maxHeight: { type: "number", description: "Optional maximum screenshot height in pixels." },
-          remote: { type: "string", description: "Per-call Tendril --remote host. Empty string forces the local bridge." },
-          wslTunnel: { type: "boolean", description: "Per-call --wsl-tunnel override for this remote host." },
-        },
-        additionalProperties: false,
-      },
-      execute: capture,
     },
   ];
 

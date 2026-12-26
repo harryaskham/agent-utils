@@ -1,6 +1,5 @@
-// Tendril screenshot capture core shared by the TUI `tendril_pi_*` tools
-// (extensions/tendril-share.js) and the Durable media adaptor
-// (extensions/lib/durable-media.js). Host-neutral: every Tendril invocation goes
+// Tendril screenshot capture core of the TUI `tendril_pi_*` tools
+// (extensions/tendril-share.js). Host-neutral: every Tendril invocation goes
 // through an injected `exec(command, args, { signal, timeout })` returning
 // `{ code, stdout, stderr }` (Pi's `pi.exec` shape), and nothing here touches a
 // Pi TUI API.
