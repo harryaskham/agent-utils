@@ -1282,18 +1282,24 @@ pub async fn fleet_choices(
             nodes.push(node);
         }
     }
-    // A node's Paratenic and pi-daemon sit together.
-    nodes.sort_by(|a, b| a.node.cmp(&b.node).then(a.source.cmp(&b.source)));
     dedupe(&mut nodes);
-    FleetChoices {
-        observed_at: now_rfc3339(),
-        actionable: nodes
-            .iter()
-            .flat_map(|n| &n.agents)
-            .flat_map(|a| &a.choices)
-            .filter(|c| c.actionable)
-            .count(),
-        nodes,
+    FleetChoices::of(nodes)
+}
+
+impl FleetChoices {
+    /// The fleet as its nodes were read; a node's Paratenic and pi-daemon sit together.
+    pub(crate) fn of(mut nodes: Vec<NodeChoices>) -> Self {
+        nodes.sort_by(|a, b| a.node.cmp(&b.node).then(a.source.cmp(&b.source)));
+        Self {
+            observed_at: now_rfc3339(),
+            actionable: nodes
+                .iter()
+                .flat_map(|n| &n.agents)
+                .flat_map(|a| &a.choices)
+                .filter(|c| c.actionable)
+                .count(),
+            nodes,
+        }
     }
 }
 

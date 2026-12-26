@@ -117,6 +117,32 @@ pub struct SyncInput {
     pub offline: bool,
     pub checksum: bool,
     pub confirmed: bool,
+    /// Phones and tablets from the cache (the dash's rounds between their turns).
+    #[serde(skip)]
+    pub phones_cached: bool,
+}
+/// Whose media comes from the cache, without asking the node.
+#[derive(Clone, Copy)]
+enum Cached {
+    Nobody,
+    Phones,
+    Everybody,
+}
+impl Cached {
+    fn when(offline: bool) -> Self {
+        if offline {
+            Self::Everybody
+        } else {
+            Self::Nobody
+        }
+    }
+    fn covers(self, host: &Host) -> bool {
+        match self {
+            Self::Nobody => false,
+            Self::Phones => host.mobile(),
+            Self::Everybody => true,
+        }
+    }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SyncReceipt {
@@ -597,7 +623,7 @@ async fn pull(
     hosts: Vec<Host>,
     kind: MediaKind,
     cache_dir: Option<String>,
-    offline: bool,
+    cached: Cached,
     checksum: bool,
     gate: Arc<Semaphore>,
 ) -> Result<Pull> {
@@ -618,6 +644,7 @@ async fn pull(
         let config = config.clone();
         let root = root.clone();
         let gate = gate.clone();
+        let offline = cached.covers(&host);
         jobs.spawn(async move {
             let _permit = gate
                 .acquire()
@@ -805,7 +832,7 @@ impl Service {
             hosts,
             MediaKind::Image,
             input.cache_dir,
-            input.offline,
+            Cached::when(input.offline),
             input.checksum,
             gate,
         ))?;
@@ -824,7 +851,7 @@ impl Service {
             hosts,
             MediaKind::Audio,
             input.cache_dir,
-            input.offline,
+            Cached::when(input.offline),
             input.checksum,
             gate,
         ))?;
@@ -859,7 +886,10 @@ impl Service {
                 hosts.clone(),
                 kind,
                 cache_dir,
-                input.offline,
+                match (input.offline, input.phones_cached) {
+                    (false, true) => Cached::Phones,
+                    (offline, _) => Cached::when(offline),
+                },
                 input.checksum,
                 gate.clone(),
             );

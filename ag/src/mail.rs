@@ -773,9 +773,10 @@ impl MailFleet {
     }
 
     pub async fn refresh(&self) -> Arc<MailBoard> {
-        self.read(false).await
+        self.read(false, true).await
     }
-    pub(crate) async fn read(&self, watched: bool) -> Arc<MailBoard> {
+    /// With `phones` false they are left alone, and said to be as they were last read.
+    pub(crate) async fn read(&self, watched: bool, phones: bool) -> Arc<MailBoard> {
         let now_ms = crate::doctor::now_ms();
         let mut links = self.links.lock().await;
         let mut active: Vec<(Host, Option<Endpoint>, Link)> =
@@ -806,7 +807,7 @@ impl MailFleet {
                     };
                     return (host.name, link);
                 };
-                if link.retry_ms > now_ms {
+                if link.retry_ms > now_ms || (host.mobile() && !phones) {
                     return (host.name, link);
                 }
                 // A kept connection is dead once nobody has watched for half a

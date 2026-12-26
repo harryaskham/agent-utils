@@ -396,7 +396,7 @@ pub(crate) async fn watched(targets: &[(Host, NodeEndpoints)], caches: &mut Cach
         .collect();
     assemble(nodes)
 }
-fn assemble(nodes: Vec<NodeLoops>) -> FleetLoops {
+pub(crate) fn assemble(nodes: Vec<NodeLoops>) -> FleetLoops {
     let all = nodes
         .iter()
         .flat_map(|n| &n.sessions)

@@ -67,6 +67,9 @@ pub struct NodeHealth {
     pub host: String,
     pub status: Status,
     pub checks: Vec<Check>,
+    /// Its sessions that wait for an answer, as the fleet's count adds them up.
+    #[serde(skip)]
+    waiting: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -710,45 +713,52 @@ pub async fn report(config: &Config, targets: Vec<(Host, NodeEndpoints)>) -> Doc
             } else {
                 daemon_waiting + bridge_waiting.max(paratenic_waiting)
             };
-            (
-                NodeHealth {
-                    host: host.name,
-                    status,
-                    checks,
-                },
+            NodeHealth {
+                host: host.name,
+                status,
+                checks,
                 waiting,
-            )
+            }
         });
     }
     let mut nodes = vec![];
-    let mut counts = DoctorCounts::default();
-    while let Some(Ok((node, waiting))) = jobs.join_next().await {
-        counts.input_needed_sessions += waiting;
-        match node.status {
-            Status::Error => counts.error += 1,
-            Status::Warn => counts.warn += 1,
-            Status::Offline => counts.offline += 1,
-            _ => counts.ok += 1,
-        }
+    while let Some(Ok(node)) = jobs.join_next().await {
         nodes.push(node);
     }
-    nodes.sort_by(|a, b| a.host.cmp(&b.host));
-    DoctorReport {
-        observed_at: paratenic::now_rfc3339(),
-        // Offline nodes are reported, but do not make the fleet unhealthy.
-        status: nodes
-            .iter()
-            .map(|n| {
-                if n.status == Status::Offline {
-                    Status::Ok
-                } else {
-                    n.status
-                }
-            })
-            .max()
-            .unwrap_or(Status::Ok),
-        nodes,
-        counts,
+    DoctorReport::of(nodes)
+}
+
+impl DoctorReport {
+    /// The fleet's health, from its nodes' as they were read.
+    pub(crate) fn of(mut nodes: Vec<NodeHealth>) -> Self {
+        nodes.sort_by(|a, b| a.host.cmp(&b.host));
+        let mut counts = DoctorCounts::default();
+        for node in &nodes {
+            counts.input_needed_sessions += node.waiting;
+            match node.status {
+                Status::Error => counts.error += 1,
+                Status::Warn => counts.warn += 1,
+                Status::Offline => counts.offline += 1,
+                _ => counts.ok += 1,
+            }
+        }
+        Self {
+            observed_at: paratenic::now_rfc3339(),
+            // Offline nodes are reported, but do not make the fleet unhealthy.
+            status: nodes
+                .iter()
+                .map(|n| {
+                    if n.status == Status::Offline {
+                        Status::Ok
+                    } else {
+                        n.status
+                    }
+                })
+                .max()
+                .unwrap_or(Status::Ok),
+            nodes,
+            counts,
+        }
     }
 }
 

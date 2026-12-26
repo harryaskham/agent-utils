@@ -523,7 +523,8 @@ As a systemd unit it needs `KillMode=mixed`, so that `ag` is told to stop and gi
 
 - choices are re-read from each node's pi-daemon, bridge and Paratenic whenever the page is open and the cached view is older than 20 s, after every answer (that node only), and every `dash.refresh_seconds` (default 300);
 - health runs every `dash.refresh_seconds` and after each image pull;
-- while no page has asked for a minute, the rounds in this list that are due wait for the next :00, :15, :30 or :45 UTC, or for a page to open, so that phones and tablets can sleep;
+- while no page is open, the rounds in this list that are due wait for the next :00, :15, :30 or :45 UTC, or for a page to open;
+- **phones and tablets** (`username: nix-on-droid`) sleep while a page stays open elsewhere: they are read as somebody opens the page, on **Refresh**, after an answer and at those four times, and shown as last read in between. The Sessions and Switchboard tabs read them for as long as a browser shows one;
 - [fleet mail](#fleet-mail-ag-mail) is read on the status tick (for the Mail tab's held badge) and every 10 s while a browser watches `#mail`, pushed over SSE as it changes; `--no-mail` (`mail.enabled`) turns the view off;
 - loops (as `ag loops`) are read on the same tick but at most every two minutes, a rough overview; the Loops tab's **Refresh** (or `r` there) reads them now, and its countdowns tick between reads;
 - the [sessions' settings](#sessions-ag-sessions) are read only while a browser shows their tab, every 10 s, and pushed over SSE as they change; `--no-sessions` (`sessions.enabled`) turns the view off;

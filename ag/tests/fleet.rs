@@ -1590,6 +1590,80 @@ fn dash_state_is_cheap_to_poll_and_events_push_what_changed() {
     }
 }
 
+/// bd-100189: a page left open refreshes the computers; a phone is read when the page is
+/// opened, when somebody asks and at the quarters of the hour, so that it can sleep.
+#[test]
+fn dash_leaves_a_phone_alone_while_a_page_stays_open() {
+    let ((phone, phone_state), (desk, desk_state)) = (fake_host(), fake_host());
+    let fixture = Fixture::new(&[("desk", url(desk)), ("phone", url(phone))]);
+    let mut config = ag::config::manager()
+        .load(Some(&fixture.config))
+        .unwrap()
+        .config;
+    for host in config.hosts.iter_mut().filter(|h| h.name == "phone") {
+        host.username = Some("nix-on-droid".into());
+    }
+    ag::config::manager()
+        .save(&fixture.config, &config)
+        .unwrap();
+    let quarter = || {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        900 - now.unwrap().as_secs() % 900
+    };
+    // At a quarter the phone is read, as it should be: not during this test.
+    if quarter() < 60 {
+        std::thread::sleep(Duration::from_secs(quarter() + 1));
+    }
+    let (_dash, url, bind) = start_dash(&fixture, &[]);
+    let cookie = session_cookie(&bind, &url);
+    let auth = [("Cookie", cookie.as_str())];
+    let read = |state: &Mutex<fake_ahp::Fake>| state.lock().unwrap().auth.len();
+    let names = || {
+        let (_, _, body) = http(&bind, "GET", "/api/state", &auth, None);
+        let state: Value = serde_json::from_str(&body).unwrap();
+        let nodes = state["choices"]["nodes"].as_array().cloned();
+        let ok =
+            |n: &Value| n["state"] == "ok" && n["agents"].as_array().is_some_and(|a| !a.is_empty());
+        nodes.unwrap_or_default().iter().filter(|n| ok(n)).count()
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    until("both are read as the dash starts", &|| names() == 2);
+    // The health and loops of the first round finish too.
+    std::thread::sleep(Duration::from_secs(2));
+    let (phone_before, desk_before) = (read(&phone_state), read(&desk_state));
+    until("the open page refreshes the desk", &|| {
+        names() == 2 && read(&desk_state) > desk_before
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(read(&phone_state), phone_before, "the phone sleeps on");
+    assert_eq!(names(), 2, "and is shown as it was last known");
+
+    let (code, _, _) = http(&bind, "GET", "/", &auth, None);
+    assert_eq!(code, 200);
+    until("opening the page reads the phone", &|| {
+        read(&phone_state) > phone_before
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    let opened = read(&phone_state);
+    let origin = format!("http://{bind}");
+    let asked = [auth[0], ("X-Ag-Dash", "1"), ("Origin", origin.as_str())];
+    let (code, _, body) = http(
+        &bind,
+        "POST",
+        "/api/refresh",
+        &asked,
+        Some(r#"{"what":["choices"]}"#),
+    );
+    assert_eq!(code, 202, "{body}");
+    until("Refresh reads the phone", &|| read(&phone_state) > opened);
+}
+
 #[test]
 fn dash_lists_speech_under_what_each_session_is_called_now() {
     // A pi-daemon session's speech is recorded under a name made from its

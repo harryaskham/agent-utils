@@ -804,6 +804,8 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
         return;
     };
     let mut seq = 100;
+    // Whose connection this is: others read the host at the same time.
+    let mut client = String::new();
     let hung_up = state.lock().unwrap().hung_up;
     while let Some(Ok(message)) = ws.next().await {
         if state.lock().unwrap().hung_up != hung_up {
@@ -830,8 +832,8 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
         let result = match method.as_str() {
             "initialize" => {
                 let mut fake = state.lock().unwrap();
-                fake.clients
-                    .push(params["clientId"].as_str().unwrap_or_default().into());
+                client = params["clientId"].as_str().unwrap_or_default().to_owned();
+                fake.clients.push(client.clone());
                 let offered: Vec<String> = params["protocolVersions"]
                     .as_array()
                     .into_iter()
@@ -1236,13 +1238,6 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                     }
                     reject
                 };
-                let client = state
-                    .lock()
-                    .unwrap()
-                    .clients
-                    .last()
-                    .cloned()
-                    .unwrap_or_default();
                 let mut envelope = json!({"channel": params["channel"], "action": params["action"], "serverSeq": seq, "origin": {"clientId": client, "clientSeq": params["clientSeq"]}});
                 if let Some(reason) = reject {
                     envelope["rejectionReason"] = reason.into();

@@ -222,8 +222,8 @@ struct Looked {
     ms: AtomicU64,
     again: tokio::sync::Notify,
 }
-/// A page not heard from for this long is closed, or hidden.
-const LOOKED_MS: u64 = 60_000;
+/// A page not heard from for this long is closed (a hidden one asks once a minute).
+const LOOKED_MS: u64 = 150_000;
 impl Looked {
     /// Just started: the first rounds are read at once.
     fn new(now: u64) -> Self {
@@ -239,6 +239,11 @@ impl Looked {
             self.again.notify_one();
         }
     }
+    /// The page itself was asked for: somebody opened it, whoever else has one open.
+    fn open(&self, now: u64) {
+        self.ms.store(now, Ordering::Release);
+        self.again.notify_one();
+    }
     fn recently(&self, now: u64) -> bool {
         now.saturating_sub(self.ms.load(Ordering::Acquire)) < LOOKED_MS
     }
@@ -250,6 +255,48 @@ struct Due {
     status: bool,
     media: bool,
     canvases: bool,
+}
+
+/// Which reads are to ask the phones and tablets ([`Host::mobile`]) too, the next time they run.
+/// The others keep what was last known of them: a page left open on a computer would otherwise
+/// wake every phone each time it is refreshed (bd-100189). A flag set while its read runs has
+/// that read run again.
+struct Phones {
+    choices: AtomicBool,
+    doctor: AtomicBool,
+    loops: AtomicBool,
+    mail: AtomicBool,
+    images: AtomicBool,
+    audio: AtomicBool,
+}
+impl Phones {
+    fn new() -> Self {
+        let first = || AtomicBool::new(true);
+        Self {
+            choices: first(),
+            doctor: first(),
+            loops: first(),
+            mail: first(),
+            images: first(),
+            audio: first(),
+        }
+    }
+    fn ask(&self, due: &Due) {
+        for flag in [&self.choices, &self.doctor, &self.loops, &self.mail] {
+            flag.fetch_or(due.status, Ordering::AcqRel);
+        }
+        for flag in [&self.images, &self.audio] {
+            flag.fetch_or(due.media, Ordering::AcqRel);
+        }
+    }
+}
+/// The nodes a read asks: all, or without the phones, with the names of those left alone.
+fn asked<E: Clone>(targets: &[(Host, E)], phones: bool) -> (Vec<(Host, E)>, HashSet<String>) {
+    let (rest, ask): (Vec<_>, Vec<_>) = targets
+        .iter()
+        .cloned()
+        .partition(|(host, _)| !phones && host.mobile());
+    (ask, rest.into_iter().map(|(host, _)| host.name).collect())
 }
 
 /// A view of the fleet that is read only while a browser watches it: what was
@@ -336,6 +383,7 @@ struct AnswersState {
 struct Dash {
     config: Config,
     looked: Looked,
+    phones: Phones,
     /// One per node with its Paratenic, pi-daemon and bridge: doctor and speech.
     targets: Vec<(Host, NodeEndpoints)>,
     /// Nodes plus their pi-daemons: choices and answers.
@@ -548,15 +596,23 @@ fn refresh_choices(dash: &Shared) {
     lock(dash).choices_refreshing = true;
     let dash = dash.clone();
     tokio::spawn(async move {
-        let fleet =
-            paratenic::fleet_choices(&dash.config, dash.choice_targets.clone(), false).await;
+        let phones = dash.phones.choices.swap(false, Ordering::AcqRel);
+        let (ask, rest) = asked(&dash.choice_targets, phones);
+        let mut nodes = paratenic::fleet_choices(&dash.config, ask, false)
+            .await
+            .nodes;
         {
             let mut snapshot = lock(&dash);
-            snapshot.choices = Some(fleet);
+            let before = snapshot.choices.take().into_iter().flat_map(|c| c.nodes);
+            nodes.extend(before.filter(|n| rest.contains(&n.host)));
+            snapshot.choices = Some(paratenic::FleetChoices::of(nodes));
             snapshot.choices_ms = Some(now_ms());
             snapshot.choices_refreshing = false;
         }
         dash.choices_busy.store(false, Ordering::Release);
+        if dash.phones.choices.load(Ordering::Acquire) {
+            refresh_choices(&dash);
+        }
     });
 }
 
@@ -575,14 +631,7 @@ async fn refresh_node(dash: &Shared, host: &str) {
         if let Some(slot) = fleet.nodes.iter_mut().find(|n| n.host == node.host) {
             *slot = node;
         }
-        fleet.actionable = fleet
-            .nodes
-            .iter()
-            .flat_map(|n| &n.agents)
-            .flat_map(|a| &a.choices)
-            .filter(|c| c.actionable)
-            .count();
-        fleet.observed_at = paratenic::now_rfc3339();
+        *fleet = paratenic::FleetChoices::of(std::mem::take(&mut fleet.nodes));
     }
 }
 
@@ -593,14 +642,21 @@ fn refresh_doctor(dash: &Shared) {
     lock(dash).doctor_refreshing = true;
     let dash = dash.clone();
     tokio::spawn(async move {
-        let report = doctor::report(&dash.config, dash.targets.clone()).await;
+        let phones = dash.phones.doctor.swap(false, Ordering::AcqRel);
+        let (ask, rest) = asked(&dash.targets, phones);
+        let mut nodes = doctor::report(&dash.config, ask).await.nodes;
         {
             let mut snapshot = lock(&dash);
-            snapshot.doctor = Some(report);
+            let before = snapshot.doctor.take().into_iter().flat_map(|d| d.nodes);
+            nodes.extend(before.filter(|n| rest.contains(&n.host)));
+            snapshot.doctor = Some(doctor::DoctorReport::of(nodes));
             snapshot.doctor_ms = Some(now_ms());
             snapshot.doctor_refreshing = false;
         }
         dash.doctor_busy.store(false, Ordering::Release);
+        if dash.phones.doctor.load(Ordering::Acquire) {
+            refresh_doctor(&dash);
+        }
     });
 }
 
@@ -610,14 +666,16 @@ fn refresh_loops(dash: &Shared, force: bool) {
     let fresh = lock(dash)
         .loops_ms
         .is_some_and(|ms| now_ms().saturating_sub(ms) < LOOPS_EVERY_MS);
-    if (fresh && !force) || dash.loops_busy.swap(true, Ordering::AcqRel) {
+    let phones = dash.phones.loops.load(Ordering::Acquire);
+    if (fresh && !force && !phones) || dash.loops_busy.swap(true, Ordering::AcqRel) {
         return;
     }
     lock(dash).loops_refreshing = true;
     let dash = dash.clone();
     tokio::spawn(async move {
-        let mut fleet =
-            crate::loops::watched(&dash.targets, &mut *dash.loop_caches.lock().await).await;
+        let phones = dash.phones.loops.swap(false, Ordering::AcqRel);
+        let (ask, rest) = asked(&dash.targets, phones);
+        let mut fleet = crate::loops::watched(&ask, &mut *dash.loop_caches.lock().await).await;
         // The catalogues just listed say what each session is called now:
         // speech is shown under that name, not the one it was recorded with.
         for node in &mut fleet.nodes {
@@ -628,11 +686,18 @@ fn refresh_loops(dash: &Shared, force: bool) {
         }
         {
             let mut snapshot = lock(&dash);
-            snapshot.loops = Some(fleet);
+            let mut nodes = fleet.nodes;
+            let before = snapshot.loops.take().into_iter().flat_map(|l| l.nodes);
+            nodes.extend(before.filter(|n| rest.contains(&n.host)));
+            nodes.sort_by(|a, b| a.host.cmp(&b.host));
+            snapshot.loops = Some(crate::loops::assemble(nodes));
             snapshot.loops_ms = Some(now_ms());
             snapshot.loops_refreshing = false;
         }
         dash.loops_busy.store(false, Ordering::Release);
+        if dash.phones.loops.load(Ordering::Acquire) {
+            refresh_loops(&dash, true);
+        }
     });
 }
 
@@ -650,6 +715,9 @@ fn refresh_media(dash: &Shared, images: bool, audio: bool) {
         snapshot.audio.running |= audio;
     }
     let dash = dash.clone();
+    // Both flags are taken: `|`, not `||`.
+    let phones = (images && dash.phones.images.swap(false, Ordering::AcqRel))
+        | (audio && dash.phones.audio.swap(false, Ordering::AcqRel));
     let runtime = tokio::runtime::Handle::current();
     // Pulls own their own runtime (rsync children, Ctrl-C handling); a
     // dedicated thread keeps them off the server's runtime.
@@ -668,6 +736,7 @@ fn refresh_media(dash: &Shared, images: bool, audio: bool) {
                     offline: false,
                     checksum: false,
                     confirmed: true,
+                    phones_cached: !phones,
                 })
             });
         {
@@ -716,7 +785,13 @@ fn refresh_media(dash: &Shared, images: bool, audio: bool) {
             dash.audio_busy.store(false, Ordering::Release);
         }
         // Media freshness is part of node health.
-        runtime.spawn(async move { refresh_doctor(&dash) });
+        runtime.spawn(async move {
+            refresh_doctor(&dash);
+            let phones = &dash.phones;
+            let images = images && phones.images.load(Ordering::Acquire);
+            let audio = audio && phones.audio.load(Ordering::Acquire);
+            refresh_media(&dash, images, audio);
+        });
     });
 }
 
@@ -905,9 +980,9 @@ async fn follow_sessions(dash: Shared) {
 }
 
 /// Read the fleet's A2A mailboxes now; publish them when what they say changed.
-async fn read_mail(dash: &Dash, state: &MailState) -> Arc<MailBoard> {
+async fn read_mail(dash: &Dash, state: &MailState, phones: bool) -> Arc<MailBoard> {
     let _reading = state.live.reading.lock().await;
-    let read = state.fleet.read(true).await;
+    let read = state.fleet.read(true, phones).await;
     lock(dash).mail = MailStatus {
         enabled: true,
         mailboxes: read.mailboxes.len(),
@@ -930,7 +1005,8 @@ fn refresh_mail(dash: &Shared) {
     let dash = dash.clone();
     tokio::spawn(async move {
         if let Some(state) = &dash.mail {
-            let _ = read_mail(&dash, state).await;
+            let phones = dash.phones.mail.swap(false, Ordering::AcqRel);
+            let _ = read_mail(&dash, state, phones).await;
         }
     });
 }
@@ -938,11 +1014,15 @@ fn refresh_mail(dash: &Shared) {
 /// Keep the fleet's mailboxes current while a browser watches the Mail tab.
 async fn follow_mail(dash: Shared) {
     let Some(state) = &dash.mail else { return };
+    let mut before = false;
     loop {
         let watched = state.live.watched();
         if watched {
-            read_mail(&dash, state).await;
+            // The phones as the tab is opened, then at their turns.
+            let phones = dash.phones.mail.swap(false, Ordering::AcqRel) || !before;
+            read_mail(&dash, state, phones).await;
         }
+        before = watched;
         tokio::select! {
             _ = dash.shutdown.cancelled() => return,
             _ = state.live.wake.notified() => {}
@@ -1580,7 +1660,7 @@ async fn mail_get(
             state.live.wake.notify_one();
             board_json(json)
         }
-        None => no_store(Json(&*read_mail(&dash, state).await).into_response()),
+        None => no_store(Json(&*read_mail(&dash, state, true).await).into_response()),
     }
 }
 
@@ -1658,7 +1738,7 @@ async fn mail_act(
             }
         );
     }
-    let read = read_mail(&dash, state).await;
+    let read = read_mail(&dash, state, true).await;
     no_store(
         Json(serde_json::json!({
             "receipts": receipt.receipts,
@@ -1770,6 +1850,7 @@ async fn index(
     if let Err(response) = dash.authorized(&headers) {
         return *response;
     }
+    dash.looked.open(now_ms());
     let mut response = (
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
         PAGE.as_str(),
@@ -2249,27 +2330,33 @@ async fn refresh(
         return *response;
     }
     let all = request.what.is_empty();
+    // A person asked: what they asked for is read from the phones too.
+    let phones = &dash.phones;
     if all || request.what.iter().any(|w| w == "choices") {
+        phones.choices.store(true, Ordering::Release);
         refresh_choices(&dash);
     }
     if all || request.what.iter().any(|w| w == "doctor") {
+        phones.doctor.store(true, Ordering::Release);
         refresh_doctor(&dash);
     }
     if all || request.what.iter().any(|w| w == "loops") {
+        phones.loops.store(true, Ordering::Release);
         refresh_loops(&dash, true);
     }
     if all || request.what.iter().any(|w| w == "mail") {
+        phones.mail.store(true, Ordering::Release);
         refresh_mail(&dash);
     }
     if request.what.iter().any(|w| w == "canvases") {
         refresh_canvases(&dash);
     }
     let media = request.what.iter().any(|w| w == "media" || w == "sync");
-    refresh_media(
-        &dash,
-        media || request.what.iter().any(|w| w == "images"),
-        media || request.what.iter().any(|w| w == "audio"),
-    );
+    let images = media || request.what.iter().any(|w| w == "images");
+    let audio = media || request.what.iter().any(|w| w == "audio");
+    phones.images.fetch_or(images, Ordering::AcqRel);
+    phones.audio.fetch_or(audio, Ordering::AcqRel);
+    refresh_media(&dash, images, audio);
     StatusCode::ACCEPTED.into_response()
 }
 
@@ -3006,6 +3093,7 @@ pub async fn run(
     let dash: Shared = Arc::new(Dash {
         config,
         looked: Looked::new(now_ms()),
+        phones: Phones::new(),
         targets,
         choice_targets,
         endpoints,
@@ -3120,18 +3208,27 @@ pub async fn run(
             let mut status = tokio::time::interval(options.refresh);
             let mut images = tokio::time::interval(options.image_refresh);
             let mut canvases = tokio::time::interval(options.canvas_refresh);
-            let mut due = Due::default();
+            // What came due since it last ran, and since it last asked the phones.
+            let (mut due, mut phones) = (Due::default(), Due::default());
+            let next = || {
+                let wait = crate::transport::until_mobile_turn(std::time::SystemTime::now());
+                tokio::time::Instant::now() + wait
+            };
+            let mut turn = next();
             loop {
-                let turn = crate::transport::until_mobile_turn(std::time::SystemTime::now());
                 let mut go = false;
                 tokio::select! {
-                    _ = status.tick() => due.status = true,
-                    _ = images.tick() => due.media = true,
-                    _ = canvases.tick() => due.canvases = true,
-                    _ = dash.looked.again.notified() => go = true,
-                    _ = tokio::time::sleep(turn) => go = true,
+                    _ = status.tick() => (due.status, phones.status) = (true, true),
+                    _ = images.tick() => (due.media, phones.media) = (true, true),
+                    _ = canvases.tick() => (due.canvases, phones.canvases) = (true, true),
+                    // Whoever opens the page sees the phones as they are now.
+                    _ = dash.looked.again.notified() => (go, phones.status) = (true, true),
+                    _ = tokio::time::sleep_until(turn) => (go, turn) = (true, next()),
                 }
-                if !go && !dash.looked.recently(now_ms()) {
+                if go {
+                    due = std::mem::take(&mut phones);
+                    dash.phones.ask(&due);
+                } else if !dash.looked.recently(now_ms()) {
                     continue;
                 }
                 let due = std::mem::take(&mut due);
