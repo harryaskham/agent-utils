@@ -2909,6 +2909,7 @@ fn execute(cli: Cli) -> Result<u8> {
                 .filter_map(|(selected, kind)| selected.then_some(kind))
                 .collect();
             let receipt = service.sync(ag::gallery::SyncInput {
+                phones_cached: false,
                 selection,
                 kinds,
                 image_cache_dir,
