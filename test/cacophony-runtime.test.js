@@ -414,10 +414,62 @@ test("auto-registration waits for the session's first run: starting, switching a
   assert.equal(calls.length, 3, "one preview");
   assert.equal(h.notifications.length, before, "silent");
   assert.equal(getCacophonyRuntimeIdentity({}, h.ctx).agentId, "");
+  // However long it runs there (bd-a84b19).
+  for (let i = 0; i < 5; i++) {
+    clock += 31 * 60_000;
+    await h.emit("agent_start");
+    await settle(); await settle();
+  }
+  assert.equal(calls.length, 3, "not asked again in that directory");
+  // The operator's command still asks; a new directory is asked about once.
+  await h.commands.get("caco-agent-register").handler("", h.ctx);
+  assert.equal(calls.length, 4);
+  assert.match(h.notifications.at(-1).message, /registration failed: no configured Cacophony project matches the git remotes of/);
+  h.ctx.cwd = "/projects/another";
+  await h.emit("agent_start");
+  await settle(); await settle();
   clock += 31 * 60_000;
   await h.emit("agent_start");
   await settle(); await settle();
-  assert.equal(calls.length, 4, "asked again after the backoff");
+  assert.equal(calls.length, 5);
+  assert.equal(calls.at(-1)[calls.at(-1).indexOf("--checkout-root") + 1], "/projects/another");
+  await h.emit("session_shutdown");
+});
+
+test("a refusal that will not change is asked for once per directory; a daemon that cannot be reached, again after 30 minutes (bd-a84b19)", async () => {
+  clearCacophonyRuntimeIdentity();
+  const h = harness({ sessionId: "pi-offline" });
+  let clock = 0;
+  let registers = 0;
+  let refusal = "error: the local daemon at http://127.0.0.1:11100 is unreachable (operation timed out); start it with `caco up` and retry";
+  createCacophonyRuntimeExtension({
+    env: { CACO_PROJECT: "collective" }, settings: { agentUtils: { cacophony: { autoRegister: true } } }, now: () => clock,
+    execFileImpl(_command, args, _options, callback) {
+      setImmediate(() => {
+        assert.ok(!args.includes("--preview"), "the project is known");
+        registers += 1;
+        callback(new Error("exit 2"), "", refusal);
+      });
+    },
+  })(h.pi);
+  const runAt = async (minutes) => {
+    clock = minutes * 60_000;
+    await h.emit("agent_start");
+    await settle(); await settle();
+    return registers;
+  };
+  assert.equal(await runAt(0), 1);
+  assert.equal(await runAt(29), 1);
+  assert.equal(await runAt(30), 2);
+  assert.match(h.notifications.at(-1).message, /registration failed: error: the local daemon at .* is unreachable/);
+  // A home directory with managed checkouts inside, as caco 1.2.2060 refuses it.
+  refusal = "error: daemon error: visiting checkout collision with managed agent 0646bb9ba8726c6e (state: running, project: agent-utils, node: ms-dev-1); its checkout /home/u/.cacophony/agents/a/checkout is inside the visiting root /home/u; no custody transferred.";
+  assert.equal(await runAt(60), 3);
+  for (const minutes of [95, 130, 1_000]) assert.equal(await runAt(minutes), 3);
+  await h.commands.get("caco-agent-register").handler("", h.ctx);
+  assert.equal(registers, 4, "the operator's command still asks");
+  h.ctx.cwd = "/projects/another";
+  assert.equal(await runAt(1_001), 5, "another directory");
   await h.emit("session_shutdown");
 });
 

@@ -20,7 +20,7 @@ import { join } from "node:path";
 
 import { agentFromVariables } from "./agent-chip.js";
 import { explicitCacophonyIdentity, isPiCacoDisabled } from "./cacophony-runtime.js";
-import { deregisterVisitor, inferVisitingProject, registerInferringProject } from "./cacophony-project.js";
+import { deregisterVisitor, inferVisitingProject, isSettledRefusal, registerInferringProject } from "./cacophony-project.js";
 
 /** This module's name in pi-daemon (its file name), which keys its session state. */
 export const MODULE = "cacophony";
@@ -164,9 +164,11 @@ export function createCacophonyModule({ env = process.env, settings, execFileImp
   // When each session's host binding was last attempted in this process: an older caco cannot
   // bind, so the attempt is repeated after HOST_BIND_RETRY_MS (a caco update needs no restart).
   const rebound = new Map();
-  // When automatic registration last failed, per session and directory: retried after
-  // HOST_BIND_RETRY_MS, not on every run.
+  // When an automatic request last failed, per session, directory and project: retried after
+  // HOST_BIND_RETRY_MS, not on every run (Infinity: never, a refusal that will not change).
   const autoFailed = new Map();
+  const askKey = (info, project) => [info.sessionId, info.cwd, project].join("\0");
+  const noteFailure = (key, error) => autoFailed.set(key, isSettledRefusal(error) ? Infinity : now());
 
   /**
    * Bind a visitor this module registered before Cacophony routed by host (cacophony
@@ -296,11 +298,12 @@ export function createCacophonyModule({ env = process.env, settings, execFileImp
     }
     // A visitor this module registered before Cacophony routed by host gets its host bound
     // (cacophony bd-6cf22b), so its messages reach this session. An older caco cannot bind:
-    // the attempt is repeated at most every HOST_BIND_RETRY_MS.
+    // the attempt is repeated at most every HOST_BIND_RETRY_MS, unless caco refused it for good.
     if (unbound(identity, info.sessionId)) {
+      const key = askKey(info, identity.project);
       const last = rebound.get(info.sessionId);
-      if (info.cwd && (last === undefined || now() - last >= HOST_BIND_RETRY_MS)) {
-        await bindHost(info, identity).catch(() => undefined);
+      if (info.cwd && autoFailed.get(key) !== Infinity && (last === undefined || now() - last >= HOST_BIND_RETRY_MS)) {
+        await bindHost(info, identity).catch((error) => noteFailure(key, error));
       }
       return;
     }
@@ -308,15 +311,16 @@ export function createCacophonyModule({ env = process.env, settings, execFileImp
     // without a turn never registers): in the configured project (the worker's CACO_PROJECT or
     // CACOPHONY_PROJECT, agentUtils.cacophony.project, or the session's own variables), else the
     // one the checkout's git remotes match, as /caco-agent-register. A checkout no project
-    // claims stays unregistered, and a failure is retried after HOST_BIND_RETRY_MS.
+    // claims stays unregistered, and a refusal that will not change is not asked for again;
+    // another failure is retried after HOST_BIND_RETRY_MS.
     if (!config.autoRegister) return;
     if (registered || (await preset(info.env))) return;
     const project = config.project || String(vars.CACO_PROJECT || vars.CACOPHONY_PROJECT || "").trim();
     if (!project && !info.cwd) return;
-    const key = `${info.sessionId}\0${info.cwd ?? ""}`;
+    const key = askKey(info, project);
     const failed = autoFailed.get(key);
     if (failed !== undefined && now() - failed < HOST_BIND_RETRY_MS) return;
-    await register(info, project || undefined, { infer: true }).catch(() => { autoFailed.set(key, now()); });
+    await register(info, project || undefined, { infer: true }).catch((error) => noteFailure(key, error));
   });
 
   return {

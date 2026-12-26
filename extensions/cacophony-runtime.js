@@ -10,7 +10,7 @@ import {
   ownCacophonyRuntimeSession,
   setCacophonyRuntimeIdentity,
 } from "./lib/cacophony-runtime.js";
-import { deregisterVisitor, inferVisitingProject, registerInferringProject } from "./lib/cacophony-project.js";
+import { deregisterVisitor, inferVisitingProject, isSettledRefusal, registerInferringProject } from "./lib/cacophony-project.js";
 
 export const CACO_VISITOR_ENTRY_TYPE = "agent-utils-cacophony-visitor";
 export const CACO_VISITOR_MESSAGE_TYPE = "agent-utils-cacophony-registration";
@@ -80,7 +80,8 @@ export function createCacophonyRuntimeExtension({ env = process.env, settings, s
     const config = resolveCacophonyRuntimeConfig(env, startupSettings);
     let active = null;
     let registration = null;
-    // When an automatic registration last failed, per session and directory: not every run again.
+    // When an automatic registration last failed, per session, directory and project: not every
+    // run again (Infinity: never, a refusal that will not change).
     const autoFailed = new Map();
     const reset = () => {
       if (active) clearCacophonyRuntimeIdentity(active.sessionId, active);
@@ -182,10 +183,11 @@ export function createCacophonyRuntimeExtension({ env = process.env, settings, s
       if (restoreOnly) return;
       // Without a configured project, both infer the one the checkout's git remotes match
       // (registerInferringProject); automatically, a checkout matching none stays unregistered,
-      // silently, and a failure waits AUTO_RETRY_MS before this session tries again.
+      // silently. A refusal that will not change is not asked for again; another failure waits
+      // AUTO_RETRY_MS before this session tries again.
       // The operator deregistered this session: only /caco-agent-register registers it again.
       if (!manual && (!config.autoRegister || deregistered)) return;
-      const failureKey = `${sessionId}\0${ctx.cwd ?? ""}`;
+      const failureKey = [sessionId, ctx.cwd, project].join("\0");
       if (!manual) {
         const failed = autoFailed.get(failureKey);
         if (failed !== undefined && now() - failed < AUTO_RETRY_MS) return;
@@ -213,10 +215,9 @@ export function createCacophonyRuntimeExtension({ env = process.env, settings, s
       };
       const run = (args) => execJson(execFileImpl, config.command, args, ctx.cwd);
       const attempt = (chosen) => run(argsFor(chosen));
-      let inferring = false;
       pending.promise = registerInferringProject({
         requested: project,
-        infer: () => { inferring = true; return inferVisitingProject({ run, cwd: ctx.cwd, sessionId }); },
+        infer: () => inferVisitingProject({ run, cwd: ctx.cwd, sessionId }),
         attempt,
       })
         .then(({ result: response, project: chosen, note }) => {
@@ -236,10 +237,9 @@ export function createCacophonyRuntimeExtension({ env = process.env, settings, s
           return identity;
         })
         .catch((error) => {
-          if (!manual) autoFailed.set(failureKey, now());
           // A checkout no project claims is simply not a visitor, unless asked.
-          const unclaimed = inferring && /no configured Cacophony project matches|no project can be inferred/.test(String(error?.message || error));
-          if (current() && (manual || !unclaimed)) {
+          if (!manual) autoFailed.set(failureKey, isSettledRefusal(error) ? Infinity : now());
+          if (current() && (manual || !error?.unclaimed)) {
             try { ctx.ui?.notify?.(`Cacophony visiting-agent registration failed: ${error?.message || String(error)}`, "warning"); } catch {}
           }
           return null;

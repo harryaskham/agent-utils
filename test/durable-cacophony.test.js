@@ -18,7 +18,7 @@ function fakeCaco({ id = "visiting-abc", guidance = "Visiting agents coordinate 
     const project = args.includes("--project") ? args[args.indexOf("--project") + 1] : undefined;
     const sessionId = args[args.indexOf("--session-id") + 1];
     setImmediate(() => {
-      if (fail) return callback(new Error("exit 1"), "", "caco: daemon unavailable\nmore");
+      if (fail) return callback(new Error("exit 1"), "", typeof fail === "string" ? fail : "caco: daemon unavailable\nmore");
       // `caco agent deregister --json`: a refusal is `{ ok: false }` with a zero exit.
       if (args[1] === "deregister") {
         const agentId = args[args.indexOf("--id") + 1];
@@ -403,9 +403,60 @@ test("auto-registration infers the checkout's project on the first run, uses a s
   assert.equal(none.calls.length, 1, "one preview");
   assert.deepEqual(scratch.env, {});
   assert.deepEqual(scratch.notices, []);
+  // However long it runs there (bd-a84b19); a new directory is asked about once.
+  for (let i = 0; i < 5; i++) {
+    clock += 31 * 60_000;
+    await quiet.observe({ type: "agent_start" }, scratch.ctx);
+  }
+  assert.equal(none.calls.length, 1, "not asked again in that directory");
+  await quiet.commands["caco-agent-register"].run("", scratch.ctx);
+  assert.equal(none.calls.length, 2, "the operator's command still asks");
+  scratch.ctx.cwd = "/tmp/another";
+  await quiet.observe({ type: "agent_start" }, scratch.ctx);
   clock += 31 * 60_000;
   await quiet.observe({ type: "agent_start" }, scratch.ctx);
-  assert.equal(none.calls.length, 2, "asked again after the backoff");
+  assert.equal(none.calls.length, 3);
+  assert.equal(none.cwds.at(-1), "/tmp/another");
+
+  // A daemon that cannot be reached is asked again after 30 minutes.
+  const down = fakeCaco({ fail: true });
+  const offline = createCacophonyModule({ env: { HOME: "/nonexistent" }, settings: { autoRegister: true, project: "p" }, execFileImpl: down.execFileImpl, now: () => clock });
+  const waiting = sessionContext("pd-offline", {}, "/work/p");
+  await offline.observe({ type: "agent_start" }, waiting.ctx);
+  clock += 29 * 60_000;
+  await offline.observe({ type: "agent_start" }, waiting.ctx);
+  assert.equal(down.calls.length, 1);
+  clock += 60_000;
+  await offline.observe({ type: "agent_start" }, waiting.ctx);
+  assert.equal(down.calls.length, 2);
+});
+
+test("a refusal that will not change is asked for once per directory and project, registering or binding (bd-a84b19)", async () => {
+  // A home directory with managed checkouts inside, as caco 1.2.2060 refuses it.
+  const collision = "error: daemon error: visiting checkout collision with managed agent 0646bb9ba8726c6e (state: running, project: agent-utils, node: ms-dev-1); its checkout /home/u/.cacophony/agents/a/checkout is inside the visiting root /home/u; no custody transferred.";
+  const caco = fakeCaco({ fail: collision });
+  let clock = 1;
+  const module = createCacophonyModule({ env: { HOME: "/nonexistent", CACO_PROJECT: "collective" }, settings: { autoRegister: true }, execFileImpl: caco.execFileImpl, now: () => clock });
+  const runs = async (ctx, count = 4) => {
+    for (let i = 0; i < count; i++) {
+      await module.observe({ type: "agent_start" }, ctx);
+      clock += 35 * 60_000;
+    }
+    return caco.calls.length;
+  };
+  const home = sessionContext("pd-home", {}, "/home/u");
+  assert.equal(await runs(home.ctx), 1);
+  await module.commands["caco-agent-register"].run("", home.ctx);
+  assert.match(home.notices.at(-1), /registration failed: error: daemon error: visiting checkout collision/);
+  assert.equal(caco.calls.length, 2, "the operator's command still asks");
+  home.ctx.cwd = "/work/another";
+  assert.equal(await runs(home.ctx), 3, "another directory");
+
+  // A visitor from before host routing, whose binding caco refuses the same way.
+  const old = sessionContext("pd-unbound", {}, "/home/u");
+  await old.ctx.state.set("identity", { agentId: "visiting-old", project: "collective", sessionId: "pd-unbound", registeredAt: 1, guidance: "" });
+  assert.equal(await runs(old.ctx), 4);
+  assert.equal((await old.ctx.state.get("identity")).agentId, "visiting-old");
 });
 
 test("archive removes only the visitor, and unarchive restores its saved project after a restart (bd-dd7e73)", async () => {

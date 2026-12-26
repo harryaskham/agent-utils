@@ -17,21 +17,36 @@ export function soleConflictCandidate(message) {
   return names.length === 1 ? names[0] : null;
 }
 
+const unclaimed = (message) => Object.assign(new Error(message), { unclaimed: true });
+
 /**
  * Ask caco which configured project the checkout at `cwd` belongs to, by its git remotes.
  * `--preview` registers nothing and issues no credentials; an explicit `--checkout-root`
  * never inherits a project from the environment. `run(args)` executes caco and resolves its
- * JSON (rejecting with caco's message, which lists candidates when several match).
+ * JSON (rejecting with caco's message, which lists candidates when several match). An error
+ * with `unclaimed` says that no project is this directory's: asking again there changes nothing.
  */
 export async function inferVisitingProject({ run, cwd, sessionId }) {
-  if (!cwd) throw new Error("the session's directory is unknown, so no project can be inferred; use /caco-agent-register project=<name>");
+  if (!cwd) throw unclaimed("the session's directory is unknown, so no project can be inferred; use /caco-agent-register project=<name>");
   const response = await run(["agent", "register", "--preview", "--checkout-root", cwd, "--session-id", sessionId, "--json"]);
   const data = response?.data || response;
   const project = String(data?.project || "").trim();
   if (!project || data?.project_source !== "cwd git remote") {
-    throw new Error(`no configured Cacophony project matches the git remotes of ${cwd}; use /caco-agent-register project=<name>`);
+    throw unclaimed(`no configured Cacophony project matches the git remotes of ${cwd}; use /caco-agent-register project=<name>`);
   }
   return project;
+}
+
+/** caco's refusals of this very session, directory and project (it prints no status, only these). */
+const SETTLED = /visiting checkout collision|invalid visiting checkout root|conflicts with caller checkout git remotes|project '[^']*' is not configured|registration id collision|session marker already registered/;
+
+/**
+ * Whether the same request would be refused again: no project claims the directory, or caco
+ * refuses it for this session, directory and project. Such a request is not repeated
+ * automatically; one that failed otherwise (a daemon that is down, a timeout) is.
+ */
+export function isSettledRefusal(error) {
+  return Boolean(error?.unclaimed) || SETTLED.test(String(error?.message || error));
 }
 
 /**

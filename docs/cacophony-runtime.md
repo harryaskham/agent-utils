@@ -56,7 +56,7 @@ Registration runs on the session's **first agent run**, never merely because a s
 3. auto-registration is enabled;
 4. a project is known: a project environment variable (`CACO_PROJECT` or `CACOPHONY_PROJECT`), or else the configured project that the checkout's git remotes match, as `/caco-agent-register` infers it (`caco agent register --preview --checkout-root <cwd>`). A checkout that no project claims stays unregistered, without a warning.
 
-A failed automatic registration is retried after 30 minutes, not on every run.
+A failed automatic registration is retried after 30 minutes, not on every run. A refusal that will not change is not asked for again: no project claims the checkout, or Cacophony refuses this session, directory and project (for example a home directory with managed agents' checkouts inside it: "visiting checkout collision"). The session asks by itself again only from another directory or for another project; `/caco-agent-register` always tries.
 
 Registration supports Herdr and other hosts supported by the Caco CLI; the plugin does not require tmux. The CLI runs with Pi's session `ctx.cwd` as its working directory, not the MCP daemon's directory.
 
@@ -118,7 +118,7 @@ already archived, or on older hosts.
 The Durable module registers with `--ahp-host pi-daemon` (cacophony bd-6cf22b), so Cacophony delivers the visitor's messages into its session, as it does for a native pi-daemon agent. A caco older than 1.2.1911 refuses the flag. The session then registers without it, and its messages wait in `caco msg inbox`.
 
 A visitor registered before host delivery is bound later with the same identity:
-- automatically on a later run, at most every 30 minutes, until a caco that can bind is installed;
+- automatically on a later run, at most every 30 minutes, until a caco that can bind is installed (not again after a refusal that will not change);
 - at once with `/caco-agent-register`, which reports the result.
 
 `/caco-runtime` shows where the session's messages go. `/caco-agent-deregister` works as above; it also removes the visiting identity a session migrated from TUI Pi carries in its variables.
