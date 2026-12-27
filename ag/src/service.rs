@@ -661,6 +661,12 @@ impl Service {
         self.runtime
             .block_on(crate::paratenic::answer(&self.config, &endpoint, input))
     }
+    /// A picture shown with a question of `ag choices list`.
+    pub fn choice_media(&self, host: &str, session: &str, uri: &str) -> Result<(Vec<u8>, String)> {
+        let endpoint = self.endpoint_for(host)?;
+        self.runtime
+            .block_on(crate::paratenic::media(&endpoint, session, uri))
+    }
     pub fn endpoint_for(&self, host: &str) -> Result<crate::paratenic::Endpoint> {
         // A choice's host is a node name, `<node>-pi-daemon` (that node's
         // pi-daemon) or `<node>-pi-bridge` (its TUI Pis, through the bridge);
