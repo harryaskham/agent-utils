@@ -834,9 +834,61 @@ pub struct Choice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     pub questions: Vec<Question>,
+    /// What the agent shows with the question: pictures, links, diffs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
+    /// There when an answer may carry files (`ag choices answer --file`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<FilesOffer>,
     pub actionable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_reason: Option<String>,
+}
+
+/// One thing an agent shows with a question or with one of its options
+/// (pi-daemon's `pi-daemon/cards`). A picture is read with `ag choices media`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Attachment {
+    /// image | link | diff
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The session's own media (an image).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(alias = "mimeType", skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A diff's lines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// The files an answer may carry.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct FilesOffer {
+    pub id: String,
+    #[serde(alias = "maxCount", skip_serializing_if = "Option::is_none")]
+    pub max_count: Option<usize>,
+    #[serde(alias = "maxSize", skip_serializing_if = "Option::is_none")]
+    pub max_size: Option<u64>,
+    #[serde(alias = "maxTotalSize", skip_serializing_if = "Option::is_none")]
+    pub max_total_size: Option<u64>,
+}
+
+/// One that cannot be read is left out: the question is whole without it.
+fn attachments(list: Option<&Value>) -> Vec<Attachment> {
+    list.and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|a| serde_json::from_value(a.clone()).ok())
+        .collect()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -859,6 +911,9 @@ pub struct QuestionOption {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub recommended: bool,
+    /// What the agent shows with this option.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 fn bounded(text: &str) -> String {
@@ -900,6 +955,7 @@ fn question_view(question: &ChatInputQuestion) -> Question {
                 label: bounded(&o.label),
                 description: o.description.as_deref().map(bounded),
                 recommended: o.recommended == Some(true),
+                attachments: vec![],
             })
             .collect()
     };
@@ -1002,7 +1058,7 @@ pub fn choices_for(
                     .map(bounded)
                     .unwrap_or_else(|| fallback.into())
             };
-            let (id, chat, kind, title, message, url, questions, request_id) = match entry {
+            let (id, chat, kind, title, message, url, mut questions, request_id) = match entry {
                 SessionInputRequest::ChatInput(e) => {
                     let questions: Vec<Question> = e
                         .request
@@ -1083,7 +1139,22 @@ pub fn choices_for(
             if reason.is_none() && questions.iter().any(|q: &Question| q.kind == "unknown") {
                 reason = Some("request contains an unsupported question kind".into());
             }
+            // Beside AHP's request, by its id: what is shown with it and the
+            // files an answer may have. An option's are keyed by its words.
+            let card = state
+                .meta
+                .as_ref()
+                .and_then(|m| m.get("pi-daemon/cards"))
+                .and_then(|m| m.get("cards")?.get(&request_id));
+            let shown = card.and_then(|c| c.get("choiceAttachments"));
+            for option in questions.iter_mut().flat_map(|q| &mut q.options) {
+                option.attachments = attachments(shown.and_then(|s| s.get(&option.id)));
+            }
             Choice {
+                attachments: attachments(card.and_then(|c| c.get("attachments"))),
+                files: card
+                    .and_then(|c| c.get("files"))
+                    .and_then(|f| serde_json::from_value(f.clone()).ok()),
                 host: host.into(),
                 session: session.into(),
                 chat,
@@ -1364,6 +1435,10 @@ pub struct AnswerInput {
     pub revision: Option<String>,
     /// Required for MCP/automation: answering mutates the remote agent.
     pub confirmed: bool,
+    /// Files of this machine to give with the answer. Only the command line
+    /// names them: a page or an MCP client could otherwise have any file sent.
+    #[serde(skip)]
+    pub files: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -1590,6 +1665,195 @@ pub fn response_kind(input: &AnswerInput) -> Result<ChatInputResponseKind> {
     }
 }
 
+/// A session's id on `/chord` from its AHP URI (`ahp-session:/chord-…`).
+fn chord_session(uri: &str) -> &str {
+    uri.trim_start_matches("ahp-session:/")
+}
+
+/// An answer in `/chord`'s words: one question's as text (empty beside files
+/// alone), a form's by field.
+fn plain_answer(choice: &Choice, input: &AnswerInput) -> Result<(&'static str, Value)> {
+    let single = matches!(choice.questions.as_slice(), [q] if q.id == "answer");
+    if single && input.option.is_none() && input.text.is_none() && input.answers.is_empty() {
+        return Ok(("answer", Value::String(String::new())));
+    }
+    let plain = |answer: ChatInputAnswer| {
+        let ChatInputAnswer::Submitted(ChatInputAnswered { value }) = answer else {
+            return Value::Null;
+        };
+        let words = |value: String, freeform: Option<Vec<String>>| {
+            let mut all = vec![];
+            for part in std::iter::once(value).chain(freeform.into_iter().flatten()) {
+                if !part.is_empty() && !all.contains(&part) {
+                    all.push(part);
+                }
+            }
+            all
+        };
+        match value {
+            ChatInputAnswerValue::Selected(v) => {
+                Value::String(words(v.value, v.freeform_values).join("\n"))
+            }
+            ChatInputAnswerValue::SelectedMany(v) => serde_json::json!(
+                v.value
+                    .into_iter()
+                    .chain(v.freeform_values.into_iter().flatten())
+                    .collect::<Vec<_>>()
+            ),
+            ChatInputAnswerValue::Boolean(v) => Value::Bool(v.value),
+            ChatInputAnswerValue::Number(v) => serde_json::json!(v.value),
+            ChatInputAnswerValue::Text(v) => Value::String(v.value),
+            _ => Value::Null,
+        }
+    };
+    let mut built = build_answers(choice, input)?;
+    if single {
+        let answer = built.remove("answer").map(plain).unwrap_or_default();
+        return Ok(("answer", answer));
+    }
+    let fields: serde_json::Map<_, _> = built.into_iter().map(|(id, a)| (id, plain(a))).collect();
+    Ok(("answers", Value::Object(fields)))
+}
+
+/// What a file is: a picture by its first bytes, the rest by its name.
+fn content_type(path: &std::path::Path, bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => return "image/png",
+        [0xff, 0xd8, 0xff, ..] => return "image/jpeg",
+        [b'G', b'I', b'F', b'8', ..] => return "image/gif",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => return "image/webp",
+        _ => {}
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    match ext.to_ascii_lowercase().as_str() {
+        "heic" | "heif" => "image/heic",
+        "pdf" => "application/pdf",
+        "json" => "application/json",
+        "csv" => "text/csv",
+        "md" => "text/markdown",
+        "txt" | "log" => "text/plain",
+        "mp4" => "video/mp4",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+/// An answer with files goes over pi-daemon's `/chord`: each is stored in the
+/// session's media, then the answer names them. (AHP would carry them all in
+/// one message, about 3 MB of them.)
+async fn answer_with_files(
+    endpoint: &Endpoint,
+    choice: &Choice,
+    input: &AnswerInput,
+) -> Result<(AnswerState, Option<String>)> {
+    let Some(offer) = &choice.files else {
+        return Err(Error::Invalid("this question takes no files".into()));
+    };
+    if offer.max_count.is_some_and(|most| input.files.len() > most) {
+        return Err(Error::Invalid(format!(
+            "at most {} files go with this answer",
+            offer.max_count.unwrap_or_default()
+        )));
+    }
+    let (field, answer) = plain_answer(choice, input)?;
+    let mut files = vec![];
+    let mut total = 0;
+    for path in &input.files {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let bytes =
+            std::fs::read(path).map_err(|e| Error::Invalid(format!("{}: {e}", path.display())))?;
+        let size = bytes.len() as u64;
+        total += size;
+        if offer.max_size.is_some_and(|most| size > most)
+            || offer.max_total_size.is_some_and(|most| total > most)
+        {
+            return Err(Error::Invalid(format!("{name}: too large for this answer")));
+        }
+        files.push((name, content_type(path, &bytes), bytes));
+    }
+    let session = chord_session(&choice.session);
+    let mut chord = crate::chord::Chord::connect(endpoint).await?;
+    let outcome = async {
+        let mut given = vec![];
+        for (name, mime, bytes) in files {
+            let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+            let stored = chord
+                .call(
+                    "session.putMedia",
+                    serde_json::json!({"sessionId": session, "data": data, "mimeType": mime}),
+                )
+                .await?;
+            let uri = stored["uri"]
+                .as_str()
+                .ok_or_else(|| Error::Transport("session.putMedia gave no uri".into()))?;
+            given.push(serde_json::json!({"uri": uri, "name": name}));
+        }
+        let method = "session.answerQuestion";
+        let params = serde_json::json!({
+            "sessionId": session, "questionId": choice.request_id, field: answer, "files": given,
+        });
+        match chord.call(method, params).await {
+            Ok(said) if said["answered"] == false => Ok((
+                AnswerState::Gone,
+                Some("request is no longer pending".into()),
+            )),
+            Ok(_) => Ok((AnswerState::Accepted, None)),
+            // `session.answerQuestion: CODE: …`: the daemon said no.
+            Err(error) if error.to_string().contains(&format!("{method}: ")) => {
+                Ok((AnswerState::Rejected, Some(bounded(&error.to_string()))))
+            }
+            Err(error) => Ok((
+                AnswerState::Indeterminate,
+                Some(format!(
+                    "{error}; it may still apply, re-list before retrying"
+                )),
+            )),
+        }
+    }
+    .await;
+    chord.close().await;
+    outcome
+}
+
+/// A picture an agent shows with a question: its bytes and content type.
+pub async fn media(endpoint: &Endpoint, session: &str, uri: &str) -> Result<(Vec<u8>, String)> {
+    let mut chord = crate::chord::Chord::connect(endpoint).await?;
+    let read = chord
+        .call(
+            "session.media",
+            serde_json::json!({"sessionId": chord_session(session), "uri": uri}),
+        )
+        .await;
+    chord.close().await;
+    let read = read?;
+    let data = read["data"].as_str().unwrap_or_default();
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data)
+        .map_err(|e| Error::Transport(format!("session.media: {e}")))?;
+    Ok((
+        bytes,
+        read["mimeType"].as_str().unwrap_or_default().to_owned(),
+    ))
+}
+
 pub async fn answer(
     config: &Config,
     endpoint: &Endpoint,
@@ -1624,6 +1888,13 @@ pub async fn answer(
             .expect("entry exists");
         if let Some(reason) = choice.stale_reason.clone() {
             return Ok(receipt(AnswerState::Unavailable, Some(reason), None));
+        }
+        if !input.files.is_empty() {
+            if response != ChatInputResponseKind::Accept {
+                return Err(Error::Invalid("files go with an answer, not with a refusal".into()));
+            }
+            let (state, reason) = answer_with_files(endpoint, &choice, &input).await?;
+            return Ok(receipt(state, reason, None));
         }
         let answers = if response == ChatInputResponseKind::Accept {
             Some(build_answers(&choice, &input)?)
@@ -1767,6 +2038,15 @@ mod tests {
         );
         assert!(not_found("HTTP error: 404 Not Found"));
         assert!(!not_found("HTTP error: 401 Unauthorized"));
+    }
+
+    #[test]
+    fn a_picture_is_known_by_its_first_bytes_and_a_file_by_its_name() {
+        let of = |name: &str, bytes: &[u8]| content_type(std::path::Path::new(name), bytes);
+        assert_eq!(of("shot", b"\x89PNG\r\n"), "image/png");
+        assert_eq!(of("shot.png", b"\xff\xd8\xff\xe0"), "image/jpeg");
+        assert_eq!(of("NOTES.TXT", b"hello"), "text/plain");
+        assert_eq!(of("thing", b"hello"), "application/octet-stream");
     }
 
     #[test]

@@ -294,6 +294,21 @@ enum ChoicesCommand {
         /// Refuse when the request changed since this revision was listed.
         #[arg(long)]
         revision: Option<String>,
+        /// A picture or file to give with the answer. Repeatable; alone, it is the answer.
+        #[arg(long = "file")]
+        files: Vec<std::path::PathBuf>,
+    },
+    /// Save a picture an agent shows with its question (its `uri` in `ag choices list --json`).
+    Media {
+        #[arg(long = "node")]
+        node: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        uri: String,
+        /// Where to write it.
+        #[arg(short, long)]
+        out: std::path::PathBuf,
     },
 }
 #[derive(Subcommand)]
@@ -1409,6 +1424,17 @@ fn print_choices(fleet: &ag::paratenic::FleetChoices, color: bool) -> Result<u8>
                     ),
                 ));
                 out.push('\n');
+                let shown = |list: &[ag::paratenic::Attachment]| -> String {
+                    list.iter()
+                        .map(|a| {
+                            let name = a.title.as_deref().unwrap_or_default();
+                            let place = a.uri.as_deref().or(a.url.as_deref()).unwrap_or_default();
+                            let line = format!("    {}: {name} {place}", a.kind);
+                            format!("{}\n", paint(color, "2", line.trim_end()))
+                        })
+                        .collect()
+                };
+                out.push_str(&shown(&choice.attachments));
                 for question in &choice.questions {
                     if choice.questions.len() > 1 {
                         out.push_str(&format!(
@@ -1428,6 +1454,7 @@ fn print_choices(fleet: &ag::paratenic::FleetChoices, color: bool) -> Result<u8>
                                 String::new()
                             }
                         ));
+                        out.push_str(&shown(&option.attachments));
                     }
                     if choice.questions.len() == 1
                         && (question.allow_freeform || question.kind == "text")
@@ -3007,6 +3034,7 @@ fn execute(cli: Cli) -> Result<u8> {
                     answers,
                     response,
                     revision,
+                    files,
                 }) => {
                     let answers = answers
                         .map(|a| {
@@ -3026,6 +3054,7 @@ fn execute(cli: Cli) -> Result<u8> {
                         text: reply,
                         revision,
                         confirmed: true,
+                        files,
                     })?;
                     let accepted = matches!(receipt.state, ag::paratenic::AnswerState::Accepted);
                     if cli.json {
@@ -3045,6 +3074,22 @@ fn execute(cli: Cli) -> Result<u8> {
                         ))?;
                     }
                     Ok(if accepted { 0 } else { 3 })
+                }
+                Some(ChoicesCommand::Media {
+                    node,
+                    session,
+                    uri,
+                    out,
+                }) => {
+                    let (bytes, mime) = service.choice_media(&node, &session, &uri)?;
+                    std::fs::write(&out, &bytes)?;
+                    let (path, size) = (out.display().to_string(), bytes.len());
+                    if cli.json {
+                        json(serde_json::json!({"path": path, "mime_type": mime, "size": size}))?;
+                    } else {
+                        text(&terminal_text(&format!("{path} ({mime}, {size} bytes)")))?;
+                    }
+                    Ok(0)
                 }
             };
         }

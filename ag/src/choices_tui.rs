@@ -75,7 +75,7 @@ pub enum Focus {
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Refresh,
-    Submit(AnswerInput),
+    Submit(Box<AnswerInput>),
     Quit,
 }
 
@@ -318,7 +318,7 @@ impl App {
         }
         self.sending = Some(key_of(&choice));
         self.status = Some((format!("sending to {}…", choice.host), Color::Cyan));
-        Some(Action::Submit(AnswerInput {
+        Some(Action::Submit(Box::new(AnswerInput {
             host: choice.host.clone(),
             session: choice.session.clone(),
             request_id: choice.request_id.clone(),
@@ -328,7 +328,8 @@ impl App {
             text: None,
             revision: Some(choice.revision.clone()),
             confirmed: true,
-        }))
+            files: vec![],
+        })))
     }
 
     /// Record the current question's answer (None = skip an optional one);
@@ -1275,7 +1276,7 @@ pub async fn run(
                 let config = config.clone();
                 let tx = tx.clone();
                 tokio::spawn(async move {
-                    let message = match paratenic::answer(&config, &endpoint, input).await {
+                    let message = match paratenic::answer(&config, &endpoint, *input).await {
                         Ok(receipt) => Message::Receipt(receipt),
                         Err(error) => Message::Failed(error.to_string()),
                     };
@@ -1311,6 +1312,7 @@ mod tests {
                     label: (*l).into(),
                     description: (i == 1).then(|| "the long way".into()),
                     recommended: i == 1,
+                    attachments: vec![],
                 })
                 .collect(),
         }
@@ -1328,6 +1330,8 @@ mod tests {
             message: None,
             url: None,
             questions: vec![question(kind, true)],
+            attachments: vec![],
+            files: None,
             actionable,
             stale_reason: (!actionable).then(|| "request chat is read-only or unavailable".into()),
         }

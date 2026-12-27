@@ -31,6 +31,9 @@ pub struct Fake {
     /// With `pi_daemon`: serve only the Durable session (`Some(false)`, the
     /// daemon's :7463) or only the TUI Pi (`Some(true)`, the bridge's :7464).
     pub bridge: Option<bool>,
+    /// pi-daemon's `pi-daemon/cards` for the Durable session's question: what
+    /// is shown with it and the files its answer may have.
+    pub cards: Option<Value>,
     /// Refuse the WebSocket upgrade with this HTTP status (a bridge before
     /// pi-daemon 1.11 answers 404 on /ahp).
     pub refuse: Option<u16>,
@@ -822,9 +825,15 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
             let s = state.lock().unwrap();
             (s.answered.clone(), s.demo, s.pi_daemon, s.bridge)
         };
+        let cards = state.lock().unwrap().cards.clone();
         let sessions = |answered: &[String]| {
             if pi_daemon {
-                pi_daemon_sessions(answered, bridge)
+                let mut rows = pi_daemon_sessions(answered, bridge);
+                if let (Some(cards), Some((_, first))) = (&cards, rows.first_mut()) {
+                    first["_meta"] =
+                        json!({"pi-daemon/cards": {"version": 1, "cards": {"12": cards}}});
+                }
+                rows
             } else {
                 fixture_sessions(demo, answered)
             }
@@ -1127,6 +1136,18 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                     usage["context"] = json!({"state": "compacted"});
                 }
                 Some(json!({"taskId": 7}))
+            }
+            "session.media" => Some(json!({"data": "UE5H", "mimeType": "image/png", "size": 3})),
+            "session.putMedia" => {
+                let mut s = state.lock().unwrap();
+                s.calls.push((method.to_owned(), params.clone()));
+                let n = s.calls.len();
+                Some(json!({"id": n, "uri": format!("media:/durable-1/{n}")}))
+            }
+            "session.answerQuestion" => {
+                let mut s = state.lock().unwrap();
+                s.calls.push((method.to_owned(), params.clone()));
+                Some(json!({"answered": true}))
             }
             "session.document" => {
                 let mut s = state.lock().unwrap();

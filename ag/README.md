@@ -85,6 +85,8 @@ Mouse: click a question; click an option once to highlight, again to answer; the
 
 `ag choices list [--all] [--json]` prints the same data. Each entry shows the exact `--node/--session/--request/--revision` for `ag choices answer`, which accepts `--option` (id, label or 1-based index), `--text`, `--answers '{"question-id": …}'` for forms, and `--response decline|cancel`.
 
+What an agent shows with a question or an option (pictures, links, diffs) is in its `attachments`; save a picture with `ag choices media --node … --session … --uri … -o FILE`. A question that has `files` takes files with its answer: `--file PATH`, repeatable, alone or beside `--option` or `--text`. They go over pi-daemon's `/chord`, and only the command line names them (not the dash, nor MCP).
+
 Answers use the standard `chat/inputCompleted` action. Before dispatch, `ag` re-reads the authoritative session and refuses:
 
 - **gone** — already answered elsewhere or withdrawn;

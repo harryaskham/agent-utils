@@ -2104,3 +2104,124 @@ fn loops_list_every_live_loop_schedule_and_goal_from_each_pi_daemon_over_chord()
     );
     assert!(out.contains("3 loops · 1 goals"), "{out}");
 }
+
+#[test]
+fn a_questions_pictures_are_listed_and_an_answer_carries_files() {
+    let (daemon, fake) = fake_ahp::fake_host_with(fake_ahp::Fake {
+        pi_daemon: true,
+        bridge: Some(false),
+        current: true,
+        cards: Some(json!({
+            "attachments": [
+                {"type": "image", "uri": "media:/durable-1/7", "mimeType": "image/png", "size": 3, "title": "The chart"},
+                {"type": "link", "url": "https://example.com/chart"},
+            ],
+            "choiceAttachments": {"Keep": [{"type": "image", "uri": "media:/durable-1/8", "mimeType": "image/png"}]},
+            "files": {"id": "files", "maxCount": 2, "maxSize": 20, "maxTotalSize": 30},
+        })),
+        ..Default::default()
+    });
+    let fixture = Fixture::new(&[("alpha", None)]);
+    let token = fixture.temp.path().join("token");
+    let pi_settings = fixture.temp.path().join("pi-settings.json");
+    std::fs::write(
+        &pi_settings,
+        json!({"client": {"tokenFile": token.display().to_string(), "hosts": [
+            {"name": "alpha", "url": format!("ws://{daemon}")},
+        ]}})
+        .to_string(),
+    )
+    .unwrap();
+    let manager = ag::config::manager();
+    let mut config = ag::config::load(Some(&fixture.config)).unwrap();
+    config.paratenic.enabled = false;
+    config.pi_daemon.settings = Some(pi_settings.display().to_string());
+    manager.save(&fixture.config, &config).unwrap();
+
+    let (code, listed) = fixture.json(&["--json", "choices", "list"]);
+    assert_eq!(code, 0, "{listed}");
+    let nodes = listed["data"]["nodes"].as_array().unwrap();
+    let node = nodes
+        .iter()
+        .find(|n| n["host"] == "alpha-pi-daemon")
+        .unwrap();
+    let choice = &node["agents"][0]["choices"][0];
+    let shown = &choice["attachments"];
+    assert_eq!(shown[0]["type"], "image");
+    assert_eq!(shown[0]["uri"], "media:/durable-1/7");
+    assert_eq!(shown[0]["mime_type"], "image/png");
+    assert_eq!(shown[1]["url"], "https://example.com/chart");
+    let options = &choice["questions"][0]["options"];
+    assert_eq!(options[0]["attachments"][0]["uri"], "media:/durable-1/8");
+    assert_eq!(options[1]["attachments"], Value::Null);
+    assert_eq!(choice["files"]["max_count"], 2);
+
+    let at = [
+        "--node",
+        "alpha-pi-daemon",
+        "--session",
+        "ahp-session:/durable-1",
+    ];
+    let run = |head: &[&str], tail: &[&str]| {
+        let args: Vec<&str> = ["--json", "choices"]
+            .iter()
+            .chain(head)
+            .chain(&at)
+            .chain(tail)
+            .copied()
+            .collect();
+        fixture.json(&args)
+    };
+    let saved = fixture.temp.path().join("chart.png");
+    let (code, got) = run(
+        &["media"],
+        &["--uri", "media:/durable-1/7", "-o", saved.to_str().unwrap()],
+    );
+    assert_eq!((code, &got["data"]["size"]), (0, &json!(3)), "{got}");
+    assert_eq!(std::fs::read(&saved).unwrap(), b"PNG");
+
+    let photo = fixture.temp.path().join("photo.png");
+    std::fs::write(&photo, b"\x89PNG photo").unwrap();
+    let big = fixture.temp.path().join("big.png");
+    std::fs::write(&big, [0u8; 21]).unwrap();
+    let (photo, big) = (photo.to_str().unwrap(), big.to_str().unwrap());
+    // Too large for the question: refused here, nothing sent.
+    let (code, _) = run(&["answer"], &["--request", "12", "--file", big]);
+    assert_ne!(code, 0);
+    assert!(fake.lock().unwrap().calls.is_empty());
+
+    let (code, receipt) = run(
+        &["answer"],
+        &["--request", "12", "--option", "Keep", "--file", photo],
+    );
+    assert_eq!(
+        (code, &receipt["data"]["state"]),
+        (0, &json!("accepted")),
+        "{receipt}"
+    );
+    // A photo alone is an answer too.
+    let (code, receipt) = run(&["answer"], &["--request", "12", "--file", photo]);
+    assert_eq!(code, 0, "{receipt}");
+    let calls = fake.lock().unwrap().calls.clone();
+    assert_eq!(calls[0].0, "session.putMedia");
+    assert_eq!(calls[0].1["sessionId"], "durable-1");
+    assert_eq!(calls[0].1["mimeType"], "image/png");
+    assert_eq!(calls[1].0, "session.answerQuestion");
+    assert_eq!(
+        calls[1].1,
+        json!({"sessionId": "durable-1", "questionId": "12", "answer": "Keep",
+               "files": [{"uri": "media:/durable-1/1", "name": "photo.png"}]})
+    );
+    assert_eq!(calls[3].1["answer"], "");
+    assert!(
+        fake.lock().unwrap().dispatches.is_empty(),
+        "one road, never both"
+    );
+
+    // A question of a host that takes none: said plainly, nothing sent.
+    fake.lock().unwrap().cards = None;
+    let (code, refused) = run(&["answer"], &["--request", "12", "--file", photo]);
+    assert_ne!(code, 0);
+    assert!(refused.to_string().contains("takes no files"), "{refused}");
+    assert_eq!(fake.lock().unwrap().calls.len(), 4);
+}
