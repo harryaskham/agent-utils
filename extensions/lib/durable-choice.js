@@ -18,7 +18,7 @@
 // TUI's async choices are, from its task in the worker, so it needs no client open. `caco` runs
 // through the session's execution environment, with the session's Cacophony identity (a managed
 // agent's, or a visiting registration's overrides). The first answer wins, from either side.
-import { attachmentsParameter, readAttachments, storeAttachments } from "./card-attachments.js";
+import { attachmentsParameter, readAttachments, sessionOf, storeAttachments } from "./card-attachments.js";
 import { createCacophonyChoiceBridge } from "./cacophony-choice.js";
 import { createCacophonyDecisionBridge } from "./cacophony-decision.js";
 import { watchedValue } from "./durable-watch.js";
@@ -155,11 +155,17 @@ export async function questionCard(item, choices, execEnv, context, { media } = 
   return { fields, left };
 }
 
+/** The files a question was answered with (pi-daemon bd-35312d): `[{ label, uri, mimeType, size }]`. */
+const filesOf = (state) => (Array.isArray(state?.files) ? state.files : []);
+
+/** What is said where files are the whole answer. */
+export const FILES_ONLY = "the files given with it, without words";
+
 /** What a settled question means: the choice picked (by its shown label), or nothing. */
 export function choiceResult(choices, state) {
   if (state?.status === "answered") {
     const index = choices.findIndex((choice) => choice.shown === state.answer);
-    if (index < 0) return { status: "freeform", text: String(state.answer ?? "") };
+    if (index < 0) return { status: "freeform", text: String(state.answer ?? "") || (filesOf(state).length > 0 ? FILES_ONLY : "") };
     const choice = choices[index];
     return { status: "selected", index, id: choice.id, label: choice.label, ...(choice.value !== undefined ? { value: choice.value } : {}) };
   }
@@ -188,8 +194,16 @@ async function recordQuestion(tx, taskId, { question, choices, context, blocking
     Object.assign(doc, questionSummaries(context, choices), card);
     if (blocking === false) doc.blocking = false;
   }
-  return { status: doc.status, question: doc.question, ...(doc.answer === undefined ? {} : { answer: doc.answer }) };
+  return settledOf(doc);
 }
+
+/** A question's document as {@link choiceResult} reads it, apart from its transaction. */
+const settledOf = (doc) => ({
+  status: doc.status,
+  question: doc.question,
+  ...(doc.answer === undefined ? {} : { answer: doc.answer }),
+  ...(filesOf(doc).length === 0 ? {} : { files: filesOf(doc).map((file) => ({ ...file })) }),
+});
 
 /** Wait until a task's question is answered or cancelled (or `timeoutMs`, then cancel it). */
 async function waitForAnswer(watchable, commit, taskId, context, { timeoutMs, signal } = {}) {
@@ -210,7 +224,7 @@ async function waitForAnswer(watchable, commit, taskId, context, { timeoutMs, si
           void commit(async (tx) => {
             const doc = await tx.doc(INPUT_DOC, taskId);
             if (doc.status === "pending") doc.status = "cancelled";
-            return { status: doc.status, question: doc.question, ...(doc.answer === undefined ? {} : { answer: doc.answer }) };
+            return settledOf(doc);
           }).then((state) => resolve(state.status === "cancelled" ? { ...state, status: "timeout" } : state), reject);
         }, timeoutMs);
       }
@@ -246,7 +260,10 @@ const cardParameters = (next) => (next
     }
   : {});
 
-/** Node's `execFile`, through a Durable execution environment: the command runs with the session's environment. */
+/**
+ * Node's `execFile`, through a Durable execution environment: the command runs with the session's
+ * environment. Its timeout is in milliseconds, as execFile's; Durable's is in seconds.
+ */
 export function execFileVia(execEnv, context) {
   return (command, args, options, callback) => {
     let stdout = "";
@@ -255,7 +272,7 @@ export function execFileVia(execEnv, context) {
       if (info?.stream === "stderr") stderr += text;
       else stdout += text;
     };
-    void Promise.resolve(execEnv.exec([command, ...args], { timeout: options?.timeout ?? 30_000, onOutput }, context)).then(
+    void Promise.resolve(execEnv.exec([command, ...args], { timeout: Math.max(1, Math.ceil((options?.timeout ?? 30_000) / 1000)), onOutput }, context)).then(
       (result) => {
         if (!result?.ok) return callback(new Error(String(result?.error?.message ?? result?.error ?? "exec failed")), stdout, stderr);
         if (result.value.exitCode !== 0) return callback(Object.assign(new Error(stderr.trim() || `${command} exited ${result.value.exitCode}`), { code: result.value.exitCode }), stdout, stderr);
@@ -377,6 +394,34 @@ const pause = (ms, signal) =>
         signal?.addEventListener?.("abort", stop, { once: true });
       });
 
+/**
+ * A batch of answers as the agent gets it: their lines, and after an answer's line its files,
+ * pictures fitted to the conversation's model by pi-daemon. A batch without files is plain text.
+ * An answer waits for nothing: files that cannot be read are named.
+ */
+async function answerContent(batch, runtime, context, bridge = globalThis[Symbol.for("pi-daemon.sessionMedia")]) {
+  const entries = batch.map((entry) => (typeof entry === "string" ? { line: entry, files: [] } : entry));
+  if (entries.every((entry) => entry.files.length === 0)) return entries.map((entry) => entry.line).join("\n");
+  const session = await Promise.resolve(runtime.env?.(context)).then((env) => sessionOf(env, context)).catch(() => "");
+  const chosen = await Promise.resolve(runtime.agent?.(context)).then((agent) => agent?.model).catch(() => undefined);
+  const model = chosen && runtime.models?.getModel?.(chosen.provider, chosen.modelId);
+  const content = [];
+  const say = (words) => {
+    if (content.at(-1)?.type === "text") content.at(-1).text += `\n${words}`;
+    else content.push({ type: "text", text: words });
+  };
+  for (const { line, files } of entries) {
+    say(line);
+    if (files.length === 0) continue;
+    const blocks = await Promise.resolve(session && bridge?.answerFiles?.(session, files, model)).catch(() => undefined);
+    for (const block of blocks || files.map((file) => ({ type: "text", text: `[Attachment ${JSON.stringify(file.label)}: ${file.uri}]` }))) {
+      if (block.type === "text") say(block.text);
+      else content.push(block);
+    }
+  }
+  return content;
+}
+
 /** The async question task (a Durable task definition as a plain object). */
 export function createAsyncChoiceTask({ batchMs = ASYNC_BATCH_MS } = {}) {
   const finish = (runtime, task, context, record) =>
@@ -414,36 +459,38 @@ export function createAsyncChoiceTask({ batchMs = ASYNC_BATCH_MS } = {}) {
             const id = String(runtime.taskId);
             const answer = result.status === "selected" ? `${result.label}${result.value !== undefined ? ` (${JSON.stringify(result.value)})` : ""}` : result.text;
             const line = `[async_choice answer] ${key ? `${key}: ` : ""}"${question}" → ${answer} (id ${runtime.taskId})`;
+            const files = filesOf(settled).map((file) => ({ ...file }));
+            const entry = files.length === 0 ? line : { line, files };
             // Recorded as answered and not yet delivered, for whichever task delivers first.
             await runtime.commit(async (tx) => {
               const record = (await tx.doc(ASYNC_DOC)).records[id];
-              if (record && record.delivered !== true && typeof record.line !== "string") record.line = line;
+              if (record && record.delivered !== true && typeof record.line !== "string") Object.assign(record, { line }, files.length === 0 ? {} : { files });
               return undefined;
             }, context);
             await pause(batchMs, runtime.signal);
             // The batch this task delivers, once: a restarted task sends the same one again (the
             // same request id, so the conversation takes it once).
-            let lines = await runtime.memo?.("delivery", context)?.catch?.(() => undefined);
-            if (!Array.isArray(lines)) {
-              let batch = [line];
+            let answers = await runtime.memo?.("delivery", context)?.catch?.(() => undefined);
+            if (!Array.isArray(answers)) {
+              let batch = [entry];
               await runtime.commit(async (tx) => {
                 const records = (await tx.doc(ASYNC_DOC)).records;
                 if (records[id] === undefined) {
-                  batch = [line];
+                  batch = [entry];
                   return undefined;
                 }
                 const waiting = Object.values(records).filter((record) => typeof record.line === "string" && record.delivered !== true);
                 for (const record of waiting) record.delivered = true;
-                batch = waiting.map((record) => record.line);
+                batch = waiting.map((record) => (filesOf(record).length === 0 ? record.line : { line: record.line, files: filesOf(record).map((file) => ({ ...file })) }));
                 return undefined;
               }, context);
-              lines = (await runtime.memo?.("delivery", batch, context)?.catch?.(() => undefined)) ?? batch;
+              answers = (await runtime.memo?.("delivery", batch, context)?.catch?.(() => undefined)) ?? batch;
             }
-            if (lines.length > 0) {
+            if (answers.length > 0) {
               const conversation = await runtime.conversation(runtime.conversationId, context);
               // The answer was given elsewhere and is told to the agent here: a notification, not typing.
               if (conversation) await submitBackground(runtime, conversation,
-                { type: "input", content: lines.join("\n"), whenBusy: "steer", requestId: `async-choice:${runtime.taskId}`, entry: inputOrigin("systemNotification") },
+                { type: "input", content: await answerContent(answers, runtime, context), whenBusy: "steer", requestId: `async-choice:${runtime.taskId}`, entry: inputOrigin("systemNotification") },
                 context,
               );
             }

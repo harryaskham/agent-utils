@@ -54,6 +54,13 @@ that waits alike:
   than 1.10.0, as a changed tool list makes every live conversation send itself again in full.
   `AGENT_UTILS_NEXT_TOOLS=1` offers them at once.
 
+### Pictures and files in an answer
+
+An answer can bring files, such as a screenshot, on a pi-daemon that takes them (its bd-35312d). They
+reach the agent with the answer: in the tool's own result where it waited, and for `async_choice` in
+the message with the answer, each answer's files after its line. Pictures are fitted to the
+conversation's model first. Files alone are an answer too. Agents are offered nothing new.
+
 `/answer`, which pi-client's `/choices` sends for an answer picked, is not kept as a chat entry
 on a host that keeps idle command runs (pi-daemon #598): the answer reaches the chat on its own.
 The same goes for the commands other client parts send for a person: `/ptt talk`, `send` and

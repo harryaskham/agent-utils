@@ -152,13 +152,83 @@ test("answers given together reach the agent as one message; a restarted task se
   assert.equal(submitted.at(-1).content, '[async_choice answer] "Later?" → yes (id 23)');
 });
 
-/** A Durable execution environment running commands with `vars` as its environment. */
+test("an async answer's files reach the agent after its line, fitted to its model; a batch keeps each with its own answer", async (t) => {
+  const bridgeKey = Symbol.for("pi-daemon.sessionMedia");
+  const before = globalThis[bridgeKey];
+  t.after(() => { globalThis[bridgeKey] = before; });
+  const asked = [];
+  globalThis[bridgeKey] = {
+    async answerFiles(session, files, model) {
+      asked.push([session, files.map((file) => file.label), model]);
+      return files.map((file) => (file.mimeType === "image/png" ? { type: "image", data: file.label, mimeType: "image/png" } : { type: "text", text: `[Attachment "${file.label}"]` }));
+    },
+  };
+  const file = (label, mimeType = "image/png") => ({ label, uri: `ahp-session:/s1/content/${label}`, mimeType, size: 3 });
+  const store = durable();
+  const records = (await store.tx.doc(ASYNC_DOC)).records;
+  const answers = {
+    31: { question: "Which bar?", answer: "yes", files: [file("bar.png"), file("notes.txt", "text/plain")] },
+    32: { question: "Rename?", answer: "no" },
+    33: { question: "Look right?", answer: "", files: [file("shot.png")] },
+  };
+  for (const [id, state] of Object.entries(answers)) {
+    records[id] = { id, status: "pending", question: state.question };
+    Object.assign(await store.tx.doc(INPUT_DOC, Number(id)), { choices: ["yes", "no"], blocking: false, status: "answered", ...state });
+  }
+  const submitted = [];
+  const memos = new Map();
+  const run = (taskId, runtime = {}) => createAsyncChoiceTask({ batchMs: 30 }).definition.phases.wait(
+    { input: { question: answers[taskId].question, choices: normalizeChoices([{ label: "yes" }, { label: "no" }]) } },
+    {
+      taskId,
+      conversationId: 1,
+      signal: new AbortController().signal,
+      env: async () => execEnvWith({ PI_DAEMON_SESSION_ID: "s1" }),
+      agent: async () => ({ model: { provider: "p", modelId: "m" } }),
+      models: { getModel: (provider, id) => ({ provider, id }) },
+      watchDoc: async (_doc, id) => ({ value: { ...store.question(id) }, start() {}, stop: async () => undefined }),
+      conversation: async () => ({ submit: async (submission) => submitted.push(submission) }),
+      commit: async (change) => change(store.tx),
+      memo: async (name, ...rest) => {
+        const key = `${taskId}:${name}`;
+        if (rest.length === 2 && !memos.has(key)) memos.set(key, JSON.parse(JSON.stringify(rest[0])));
+        return memos.get(key);
+      },
+      ...runtime,
+    },
+    {},
+  );
+  await Promise.all([run(31), run(32), run(33)]);
+  const sent = [
+    { type: "text", text: '[async_choice answer] "Which bar?" → yes (id 31)' },
+    { type: "image", data: "bar.png", mimeType: "image/png" },
+    { type: "text", text: '[Attachment "notes.txt"]\n[async_choice answer] "Rename?" → no (id 32)\n[async_choice answer] "Look right?" → the files given with it, without words (id 33)' },
+    { type: "image", data: "shot.png", mimeType: "image/png" },
+  ];
+  assert.deepEqual(submitted.map((each) => each.content), [sent]);
+  assert.deepEqual(asked, [["s1", ["bar.png", "notes.txt"], { provider: "p", id: "m" }], ["s1", ["shot.png"], { provider: "p", id: "m" }]]);
+
+  // Restarted after it: the same again, under the same request id.
+  const { requestId } = submitted[0];
+  await run(Number(requestId.split(":")[1]));
+  assert.deepEqual([submitted[1].content, submitted[1].requestId], [sent, requestId]);
+
+  // A host that cannot read them: the answer comes all the same, its files named.
+  answers[34] = { question: "Now?", answer: "yes" };
+  records["34"] = { id: "34", status: "pending", question: "Now?" };
+  Object.assign(await store.tx.doc(INPUT_DOC, 34), { question: "Now?", choices: ["yes", "no"], blocking: false, status: "answered", answer: "yes", files: [file("late.png")] });
+  globalThis[bridgeKey] = undefined;
+  await run(34);
+  assert.deepEqual(submitted.at(-1).content, [{ type: "text", text: '[async_choice answer] "Now?" → yes (id 34)\n[Attachment "late.png": ahp-session:/s1/content/late.png]' }]);
+});
+
+/** A Durable execution environment running commands with `vars` as its environment; its timeouts are seconds. */
 function execEnvWith(vars) {
   return {
     async exec(command, options, context) {
       const { execFile } = await import("node:child_process");
       return new Promise((resolve) =>
-        execFile(command[0], command.slice(1), { env: { PATH: process.env.PATH, ...vars }, timeout: options?.timeout }, (error, stdout, stderr) => {
+        execFile(command[0], command.slice(1), { env: { PATH: process.env.PATH, ...vars }, timeout: (options?.timeout ?? 0) * 1000 }, (error, stdout, stderr) => {
           if (stdout) options?.onOutput?.(stdout, context, { stream: "stdout" });
           if (stderr) options?.onOutput?.(stderr, context, { stream: "stderr" });
           resolve({ ok: true, value: { exitCode: error ? (typeof error.code === "number" ? error.code : 1) : 0 } });
@@ -179,6 +249,11 @@ test("the Cacophony mirror takes the session's identity and caco, never the work
   const run = (command, args) => new Promise((resolve) => execFileVia(execEnvWith({ GREETING: "hi" }), {})(command, args, {}, (error, stdout) => resolve({ error: error?.message, stdout })));
   assert.deepEqual(await run("sh", ["-c", "printf %s \"$GREETING\""]), { error: undefined, stdout: "hi" });
   assert.match((await run("sh", ["-c", "echo nope >&2; exit 3"])).error, /nope/);
+  // Durable's timeouts are seconds, execFile's milliseconds: a caco that hangs is stopped after its 30 s.
+  const limits = [];
+  const noting = { exec: async (_command, options) => { limits.push(options.timeout); return { ok: true, value: { exitCode: 0 } }; } };
+  for (const options of [{ timeout: 30_000 }, { timeout: 200 }, undefined]) await new Promise((resolve) => execFileVia(noting, {})("caco", [], options, resolve));
+  assert.deepEqual(limits, [30, 1, 30]);
 });
 
 test("/answer ID TEXT answers a choice question in words; one that takes its choices only, or is settled, is refused", async () => {
