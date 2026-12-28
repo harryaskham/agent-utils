@@ -128,9 +128,38 @@
             '';
             meta.mainProgram = "pi-fleet";
           };
+          # Pages an agent makes for a person, live in the chat (bd-b26e10): an MCP server over stdio.
+          widgetsMcp = pkgs.stdenvNoCC.mkDerivation {
+            pname = "widgets-mcp";
+            version = "1.0.0";
+            src = ./.;
+            nativeBuildInputs = [ pkgs.nodejs_22 pkgs.makeWrapper ];
+            dontBuild = true;
+            doCheck = true;
+            checkPhase = ''
+              runHook preCheck
+              export HOME=$(mktemp -d)
+              node --test test/widgets.test.js
+              runHook postCheck
+            '';
+            installPhase = ''
+              mkdir -p $out/lib/widgets $out/bin
+              cp widgets/* $out/lib/widgets/
+              makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/widgets-mcp \
+                --add-flags "--disable-warning=ExperimentalWarning $out/lib/widgets/server.mjs"
+            '';
+            # The installed command has every file it reads.
+            doInstallCheck = true;
+            installCheckPhase = ''
+              echo '{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://widgets/page"}}' \
+                | WIDGETS_DIR=$(mktemp -d) $out/bin/widgets-mcp | grep -q 'text/html;profile=mcp-app'
+            '';
+            meta.mainProgram = "widgets-mcp";
+          };
           allPackages = [
             piSession
             piFleet
+            widgetsMcp
             web-search.packages.${system}.web-search-mcp
             linear-extra.packages.${system}.linear-extra-mcp
             skillServer
@@ -146,6 +175,7 @@
           uncheckedPackages = [
             (withoutChecks piSession)
             (withoutChecks piFleet)
+            (withoutChecks widgetsMcp)
             webSearchUnchecked
             linearExtraUnchecked
             skillServerUnchecked
@@ -252,6 +282,8 @@
           };
           pi-session = piSession;
           pi-session-unchecked = withoutChecks piSession;
+          widgets-mcp = widgetsMcp;
+          widgets-mcp-unchecked = withoutChecks widgetsMcp;
           pi-fleet = piFleet;
           pi-fleet-unchecked = withoutChecks piFleet;
           ag = ag.packages.${system}.ag;
@@ -283,6 +315,7 @@
         agent-utils = packages.unchecked;
         pi-session = packages.pi-session-unchecked;
         pi-fleet = packages.pi-fleet-unchecked;
+        widgets-mcp = packages.widgets-mcp-unchecked;
         ag = packages.ag-unchecked;
         web-search-mcp = packages.web-search-mcp-unchecked;
         linear-extra-mcp = packages.linear-extra-mcp-unchecked;
@@ -303,6 +336,10 @@
         pi-session = {
           type = "app";
           program = "${self.packages.${system}.pi-session}/bin/pi-session";
+        };
+        widgets-mcp = {
+          type = "app";
+          program = "${self.packages.${system}.widgets-mcp}/bin/widgets-mcp";
         };
         pi-fleet = {
           type = "app";
@@ -330,6 +367,7 @@
       checks = forAllSystems (system: {
         pi-session = self.packages.${system}.pi-session;
         pi-fleet = self.packages.${system}.pi-fleet;
+        widgets-mcp = self.packages.${system}.widgets-mcp;
         ag = ag.packages.${system}.ag;
         ag-dash-module = ag.checks.${system}.ag-dash-module;
       });

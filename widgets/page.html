@@ -1,0 +1,136 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; }
+  iframe { display: block; width: 100%; height: 100%; border: 0; }
+  p { margin: 0; padding: 16px 18px; font: 14px/1.5 var(--font-sans, system-ui, sans-serif); color: var(--color-text-secondary, #777); }
+</style>
+<script type="application/json" id="inside">/*INSIDE*/</script>
+<script>
+// The page of every widget (MCP Apps): it shows the widget in a frame of its own, so that a new
+// version starts afresh, and passes on between it, the client and the server.
+(() => {
+  /*DOCUMENT*/
+  const inside = JSON.parse(document.getElementById("inside").textContent);
+  const waiting = new Map();
+  let last = 0;
+  let host = {};
+  let context = {};
+  let widget;
+  let frame;
+  let timer;
+
+  const send = (message) => parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
+  const ask = (method, params = {}) => new Promise((resolve, reject) => {
+    waiting.set((last += 1), { resolve, reject });
+    send({ id: last, method, params });
+  });
+  const call = async (name, args) => {
+    const result = await ask("tools/call", { name, arguments: args });
+    if (result.isError) throw new Error(result.content?.map((part) => part.text ?? "").join("\n") || "It did not work.");
+    return result.structuredContent;
+  };
+  const tell = (message) => frame?.contentWindow?.postMessage({ widget: message }, "*");
+  const say = (text) => {
+    frame?.remove();
+    frame = undefined;
+    const line = document.body.querySelector("p") ?? document.body.appendChild(document.createElement("p"));
+    line.textContent = text;
+    size(line.offsetHeight);
+  };
+  const size = (height) => send({ method: "ui/notifications/size-changed", params: { width: innerWidth, height } });
+  const theme = () => ({ scheme: context.theme, variables: context.styles?.variables ?? {}, full: context.displayMode === "fullscreen" });
+
+  function show() {
+    document.body.querySelector("p")?.remove();
+    frame?.remove();
+    frame = document.createElement("iframe");
+    frame.srcdoc = documentOf(widget.html, inside, { state: widget.state, revision: widget.revision, height: widget.height, theme: theme() });
+    document.body.append(frame);
+    if (widget.height !== undefined) size(widget.height);
+  }
+
+  // The state, and new versions, as long as it is looked at.
+  async function follow() {
+    let wait = 500;
+    for (;;) {
+      if (document.hidden) await new Promise((resolve) => document.addEventListener("visibilitychange", resolve, { once: true }));
+      try {
+        const news = await call("watch", { id: widget.id, version: widget.version, revision: widget.revision });
+        wait = 500;
+        if (news.version !== widget.version) {
+          Object.assign(widget, await call("open", { id: widget.id }));
+          show();
+          continue;
+        }
+        if (news.revision === widget.revision) continue;
+        widget.revision = news.revision;
+        tell({ news });
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, wait));
+        wait = Math.min(wait * 2, 30_000);
+      }
+    }
+  }
+
+  const can = (capability, what) => {
+    if (host[capability] === undefined) throw new Error(`This app cannot ${what}.`);
+  };
+  // What a widget's own script asks for.
+  const asked = {
+    change: ({ patch }) => call("change", { id: widget.id, patch }),
+    send: ({ text }) => ask("ui/message", { role: "user", content: { type: "text", text } }),
+    open: ({ url }) => (can("openLinks", "open links"), ask("ui/open-link", { url })),
+    save: ({ name, type, data }) => (can("downloadFile", "save files"), ask("ui/download-file", { contents: [{ type: "resource", resource: { uri: `file:///${encodeURIComponent(name)}`, mimeType: type, blob: data } }] })),
+    full: ({ on }) => ask("ui/request-display-mode", { mode: on ? "fullscreen" : "inline" }),
+  };
+
+  async function start(result) {
+    if (widget !== undefined || typeof result?.id !== "string") return;
+    try {
+      widget = { id: result.id, ...(await call("open", { id: result.id })) };
+    } catch (error) {
+      return say(error.message);
+    }
+    show();
+    void follow();
+  }
+
+  addEventListener("message", ({ source, data }) => {
+    if (source !== null && source === frame?.contentWindow) {
+      const { widget: message } = data ?? {};
+      if (message === undefined) return;
+      if (message.height !== undefined && widget.height === undefined) size(message.height);
+      if (message.error !== undefined) void call("report", { id: widget.id, version: widget.version, text: message.error }).catch(() => undefined);
+      if (Object.hasOwn(asked, message.ask)) {
+        const from = frame;
+        const reply = (body) => from === frame && tell({ reply: message.id, ...body });
+        new Promise((resolve) => resolve(asked[message.ask](message))).then((value) => reply({ value }), (error) => reply({ failed: error.message }));
+      }
+      return;
+    }
+    if (source !== parent || data?.jsonrpc !== "2.0") return;
+    if (data.method === undefined) {
+      const { resolve, reject } = waiting.get(data.id) ?? {};
+      waiting.delete(data.id);
+      if (data.error) reject?.(new Error(data.error.message));
+      else resolve?.(data.result);
+    } else if (data.method === "ui/notifications/tool-result") void start(data.params?.structuredContent);
+    else if (data.method === "ui/notifications/host-context-changed") {
+      context = { ...context, ...data.params };
+      paint();
+      tell({ theme: theme() });
+    } else if (data.id !== undefined) send({ id: data.id, result: {} });
+  });
+  const paint = () => {
+    for (const [name, value] of Object.entries(context.styles?.variables ?? {})) document.documentElement.style.setProperty(name, value);
+  };
+  addEventListener("DOMContentLoaded", async () => {
+    const answer = await ask("ui/initialize", { appInfo: { name: "widgets", version: "1" }, appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] }, protocolVersion: "2026-01-26" });
+    host = answer.hostCapabilities ?? {};
+    context = answer.hostContext ?? {};
+    paint();
+    send({ method: "ui/notifications/initialized" });
+  });
+})();
+</script>
