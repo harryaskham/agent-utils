@@ -270,6 +270,7 @@ export function fleetHosts({ env = process.env, settings = readClientSettings(ag
       url: isLocal ? env.PI_DAEMON_URL || "http://127.0.0.1:7463" : host.url,
       ...(isLocal ? { bridge: env.PI_DAEMON_BRIDGE_URL || "ws://127.0.0.1:7464" } : host.bridge ? { bridge: host.bridge } : {}),
       tokenFile: host.tokenFile || tokenFile,
+      ...(host.search === false ? { search: false } : {}),
       local: isLocal,
     });
   }
