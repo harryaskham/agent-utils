@@ -109,16 +109,22 @@
             checkPhase = ''
               runHook preCheck
               export HOME=$(mktemp -d)
-              node --test test/fleet-models.test.js
+              node --test test/fleet-models.test.js test/chat-search.test.js
               runHook postCheck
             '';
             installPhase = ''
               mkdir -p $out/lib/pi-fleet/extensions/lib $out/lib/pi-fleet/scripts $out/bin
               echo '{ "type": "module" }' > $out/lib/pi-fleet/package.json
-              cp extensions/lib/fleet-models.js extensions/lib/session-splice-sources.js $out/lib/pi-fleet/extensions/lib/
+              cp extensions/lib/{fleet-models,session-splice-sources,daemon-chord}.js extensions/lib/chat-search*.js $out/lib/pi-fleet/extensions/lib/
               cp scripts/pi-fleet.mjs $out/lib/pi-fleet/scripts/
               makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/pi-fleet \
                 --add-flags "$out/lib/pi-fleet/scripts/pi-fleet.mjs"
+            '';
+            # The installed command has every file it imports (it once missed one, and started nowhere).
+            doInstallCheck = true;
+            installCheckPhase = ''
+              $out/bin/pi-fleet --help > /dev/null
+              PI_DAEMON_STATE_DIR=$(mktemp -d) $out/bin/pi-fleet chats <<< '{"method":"search","query":"x"}' | grep -q '"hits":\[\]'
             '';
             meta.mainProgram = "pi-fleet";
           };
@@ -186,6 +192,8 @@
             echo 'export * from "./extensions/durable/splice.mjs";' > $out/splice.mjs
             # /fleet models: which sessions across the fleet use a model; --switch moves them (bd-1da117).
             echo 'export * from "./extensions/durable/fleet.mjs";' > $out/fleet.mjs
+            # Search over what was said, in this chat and every other; /search (bd-571b63).
+            echo 'export * from "./extensions/durable/chats.mjs";' > $out/chats.mjs
             # The modules must load with nothing but Node built-ins.
             HOME=$TMPDIR node --input-type=module -e "
               const m = await import('$out/tts.mjs');
@@ -215,6 +223,8 @@
               if (typeof splice.commands?.splice?.run !== 'function') process.exit(1);
               const fleet = await import('$out/fleet.mjs');
               if (typeof fleet.commands?.fleet?.run !== 'function') process.exit(1);
+              const chats = await import('$out/chats.mjs');
+              if (chats.extension?.tools?.length !== 2 || typeof chats.commands?.search?.run !== 'function') process.exit(1);
               const git = await import('$out/git.mjs');
               if (typeof git.observe !== 'function' || typeof git.commands?.git?.run !== 'function') process.exit(1);
               const gitClient = await import('$out/extensions/durable/git-client.js');
