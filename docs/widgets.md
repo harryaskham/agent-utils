@@ -20,7 +20,7 @@ pressed, then it runs there, or in the whole window.
 | `show` | It again, at the end of the chat. |
 | `read` | Its HTML, the newest version or an older one. |
 
-A page's own script has `pi`: `pi.state.watch()` and `.change()`, `pi.send()`, `pi.download()`, `pi.open()`,
+A page's own script has `pi`: `pi.state`, `pi.watch()`, `pi.change()`, `pi.send()`, `pi.download()`, `pi.open()`,
 `pi.fullscreen()` and `pi.theme`. `make`'s description says how each works.
 
 ## Where it shows

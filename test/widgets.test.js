@@ -191,7 +191,9 @@ test("a widget's document keeps its doctype and gives nothing of its state to th
 test("the agent sees its widget as it looks, and what went wrong in it", { skip: browserOf() === undefined && "no Chromium here", timeout: 90_000 }, async (t) => {
   const { call } = serve(t, place(t).dir);
   const html = `<!doctype html><body style="padding:20px"><p id="n"></p><div style="height:400px"></div><script>
-    pi.state.watch((state) => { n.textContent = state.word; });
+    pi.watch((state) => { n.textContent = state.word; });
+    if (pi.state.word !== "hello" || pi.state !== pi.state) console.error("not the state");
+    try { (function () { "use strict"; pi.state.word = "other"; })(); } catch { console.error("read only"); }
     fetch("https://example.com/").catch(() => console.error("no network"));
     n.missing.x;
   </script>`;
@@ -202,6 +204,8 @@ test("the agent sees its widget as it looks, and what went wrong in it", { skip:
   assert.match(words.text, /^390 × 4\d\d\./);
   assert.match(words.text, /Cannot read properties of undefined/);
   assert.match(words.text, /no network/);
+  assert.match(words.text, /read only/);
+  assert.doesNotMatch(words.text, /not the state/);
   await call("make", { name: "tall", words: "x", html: "<div style='height:500px;width:900px'></div>", height: 200 });
   assert.match((await call("look", { widget: "tall" })).content[0].text, /It is 900 wide and scrolls sideways\.\nIts content is 500 tall, in a height of 200: it scrolls\.\nNo errors\./);
 });

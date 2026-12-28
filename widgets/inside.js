@@ -17,7 +17,12 @@ function inside(start) {
   let revision = start.revision;
   let pending = [];
   const watchers = new Set();
-  const shown = () => pending.reduce((state, change) => applyPatch(state, change.patch), base);
+  let seen;
+  /** The same object until something changes. */
+  const shown = () => {
+    if (seen?.base !== base || seen.pending !== pending || seen.count !== pending.length) seen = { base, pending, count: pending.length, state: pending.reduce((state, change) => applyPatch(state, change.patch), base) };
+    return seen.state;
+  };
   const settle = () => (pending = pending.filter((change) => change.revision === undefined || change.revision > revision));
   const draw = () => {
     for (const watcher of [...watchers]) call(watcher);
@@ -29,20 +34,31 @@ function inside(start) {
       setTimeout(() => { throw error; });
     }
   };
-  const state = {
-    get value() {
-      return copy(shown());
+  const freeze = (value) => {
+    if (typeof value === "object" && value !== null) Object.values(Object.freeze(value)).forEach(freeze);
+    return value;
+  };
+  /** The state as `pi.state` last gave it, until it changes. */
+  let given;
+
+  const pi = {
+    /** The state now, to read. */
+    get state() {
+      const now = shown();
+      if (given?.of !== now) given = { of: now, value: freeze(copy(now)) };
+      return given.value;
     },
-    get: async () => copy(shown()),
+    /** Told the state at once and after every change. Returns what ends it. */
     watch(watcher) {
       watchers.add(watcher);
       call(watcher);
       return () => watchers.delete(watcher);
     },
+    /** Change the state: with a function that changes a draft of it, or by a merge patch. */
     async change(work) {
       const before = shown();
       const draft = copy(before);
-      const result = work(draft);
+      const result = typeof work === "function" ? work(draft) : applyPatch(draft, work);
       const patch = patchOf(before, result !== null && typeof result === "object" && !(result instanceof Promise) ? copy(result) : copy(draft));
       if (patch === undefined) return;
       const change = { patch };
@@ -58,10 +74,6 @@ function inside(start) {
         draw();
       }
     },
-  };
-
-  const pi = {
-    state,
     /** Say something to the agent: words, or a value it reads as JSON. After a press alone. */
     send: async (value) => void (await ask("send", { text: typeof value === "string" ? value : JSON.stringify(value) })),
     /** Save a file for the person: a Blob, text, or a value as JSON. After a press alone. */
