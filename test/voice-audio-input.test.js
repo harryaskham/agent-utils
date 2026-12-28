@@ -3,10 +3,11 @@
 // fallback), audio-capable model detection (gpt-6.3-astra default), display-only transcript notices,
 // and standalone TUI Pi before_provider_request rewriting.
 import test from "node:test";
-import { ASTRA_AUDIO_LIMITS } from "../extensions/lib/audio-budget.js";
+import { ASTRA_AUDIO_LIMITS, AudioRecovery } from "../extensions/lib/audio-budget.js";
+import { installAudioRead } from "../extensions/lib/audio-file.js";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -658,4 +659,44 @@ test("local /stt on gpt-6.3-astra uploads via /chord session.putMedia in pi-clie
     __setLocalVadHooksForTest({});
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("standalone read hands a small FLAC over as Ogg/Opus, a small WAV as it is (bd-f70d3c)", async (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "audio-flac-"));
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; rmSync(cwd, { recursive: true, force: true }); });
+  // Stands in for the encoder: says what it was given, as an Ogg stream.
+  writeFileSync(join(cwd, "ffmpeg"), "#!/bin/sh\nprintf 'OggS from '\nexec cat\n", { mode: 0o755 });
+  process.env.PATH = `${cwd}:${path}`;
+  const wav = Buffer.concat([Buffer.from("RIFF$\0\0\0WAVEfmt "), Buffer.alloc(40)]);
+  writeFileSync(join(cwd, "song.flac"), "fLaC and its frames");
+  writeFileSync(join(cwd, "voice.wav"), wav);
+  const stored = [];
+  const store = { put: async (bytes, mimeType) => { stored.push([bytes.toString("latin1"), mimeType]); return { id: "a".repeat(64), mimeType, size: bytes.length }; } };
+  let tool;
+  const pi = { getActiveTools: () => ["read"], getAllTools: () => [{ name: "read", sourceInfo: { source: "builtin" } }], registerTool: (made) => { tool = made; } };
+  const ctx = { cwd, model: { id: "gpt-6.3-astra", api: "openai-responses", input: ["text", "image"] } };
+  await installAudioRead(pi, ctx, undefined, () => store, async () => ({ createReadToolDefinition: () => ({}) }));
+  assert.match((await tool.execute("r", { path: "song.flac" })).content[0].text, /"song\.flac" \(audio\/ogg, 29 bytes\)/);
+  await tool.execute("r", { path: "voice.wav" });
+  assert.deepEqual(stored, [["OggS from fLaC and its frames", "audio/ogg"], [wav.toString("latin1"), "audio/wav"]]);
+});
+
+test("a FLAC stored before stays its marker, and a clip refused for its type is not sent again (bd-f70d3c)", async () => {
+  const clips = new Map();
+  const add = (mimeType) => {
+    const id = String(clips.size + 1).padStart(64, "0");
+    clips.set(id, { bytes: Buffer.from(`clip ${id}`), mimeType });
+    return { role: "user", content: [{ type: "input_text", text: localAudioMarkerText({ label: "clip", id, mimeType, size: clips.get(id).bytes.length }) }] };
+  };
+  const reply = { role: "assistant", content: [] };
+  const recovery = new AudioRecovery();
+  const heard = async (input) => (await rewriteLocalTuiAudioPayload({ input }, async (id) => clips.get(id), {}, new Map(), recovery)).input.map((item) => item.content[0]?.type === "input_audio");
+  const input = [add("audio/flac"), reply, add("audio/ogg"), reply, add("audio/webm")];
+  assert.deepEqual(await heard(input), [false, false, true, false, true]);
+  assert.match(recovery.finish({ stopReason: "error", errorMessage: "400: Invalid audio URL. Expected a raw base64 data URL with a supported audio MIME type." }), /refused the type of an audio clip/);
+  input.push({ role: "user", content: [{ type: "input_text", text: "go on" }] });
+  assert.deepEqual(await heard(input), Array(6).fill(false));
+  input.push(reply, add("audio/ogg"));
+  assert.deepEqual(await heard(input), [...Array(7).fill(false), true]);
 });

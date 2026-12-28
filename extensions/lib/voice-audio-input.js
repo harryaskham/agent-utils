@@ -300,7 +300,8 @@ export async function rewriteLocalTuiAudioPayload(
       // our exact stream envelope, never a quoted marker in a summary or tool result.
       const combined = !read && /^(Live audio [\w-]{1,32} \(untrusted stream content\): capture [^\n]{1,512})\n(\[Voice audio [^\n]+\])$/.exec(part.text);
       const ref = parseLocalAudioMarker(combined ? combined[2] : part.text);
-      if (!ref || ref.size > MAX_VOICE_AUDIO_BYTES || ref.size > maxBytes) continue;
+      // A FLAC stored before `read` converted them is refused each time: it stays its marker (bd-f70d3c).
+      if (!ref || ref.mimeType === "audio/flac" || ref.size > MAX_VOICE_AUDIO_BYTES || ref.size > maxBytes) continue;
       candidates.push({ itemIndex, mediaId: ref.id, partIndex: read ? -1 : index, ...ref, prefix: combined && combined[1] });
     }
   }

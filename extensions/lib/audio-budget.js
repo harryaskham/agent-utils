@@ -147,8 +147,8 @@ export class AudioRecovery {
     const last = sent.at(-1);
     if (!last) return;
     const single = sent.length === 1;
-    const index = clips.indexOf(last) - (single ? 0 : 1);
-    this.pending = { index, id: clips[index].mediaId, single };
+    const at = clips.indexOf(last), index = at - (single ? 0 : 1);
+    this.pending = { index, id: clips[index].mediaId, single, last: { index: at, id: last.mediaId } };
   }
 
   finish(message) {
@@ -156,6 +156,11 @@ export class AudioRecovery {
     this.pending = undefined;
     const tooLong = this.tooLong;
     this.tooLong = false;
+    if (pending && message.stopReason === "error" && /\bInvalid audio URL\b/i.test(message.errorMessage ?? "")) {
+      // A type it does not take (bd-f70d3c). It does not say whose, so none of these goes out again.
+      this.floor = pending.last;
+      return "Provider refused the type of an audio clip. The clips so far stay as text references. Send again to continue; new audio is still accepted.";
+    }
     if (!pending || message.stopReason !== "error" || !/\bThe (?:combined audio input is too large|audio input is too long)\b/i.test(message.errorMessage ?? "")) {
       return tooLong ? "Audio exceeds the model's single-clip limit. Only the reference was sent; use a shorter excerpt." : undefined;
     }
