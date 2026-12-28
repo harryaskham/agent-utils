@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 const ADDRESS = "https://widget.invalid/";
+/** How long the browser has to start: seconds on a busy machine that has not run it before. */
+const START_MS = 60_000;
 /** How long a page has to load, and then to settle, before the picture. */
 const LOAD_MS = 12_000;
 const SETTLE_MS = 1_500;
@@ -85,12 +87,14 @@ export async function lookAt({ browser, html, csp, width, height, signal }) {
       waiting.set((last += 1), { resolve, reject });
       to.write(`${JSON.stringify({ id: last, method, params, ...(sessionId === undefined ? {} : { sessionId }) })}\0`);
     });
-  const late = setTimeout(() => fail(new Error("The page took too long.")), LOAD_MS + SETTLE_MS + 15_000);
+  let late = setTimeout(() => fail(new Error("The browser took too long to start.")), START_MS);
   const stop = () => fail(new Error("Stopped."));
   signal?.addEventListener("abort", stop);
   try {
     const { targetInfos } = await call("Target.getTargets");
     const { sessionId } = await call("Target.attachToTarget", { targetId: targetInfos.find((each) => each.type === "page").targetId, flatten: true });
+    clearTimeout(late);
+    late = setTimeout(() => fail(new Error("The page took too long.")), LOAD_MS + SETTLE_MS + 15_000);
     const page = (method, params) => call(method, params, sessionId);
     const errors = new Set();
     const loaded = new Promise((resolve) => {

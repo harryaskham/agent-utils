@@ -188,7 +188,7 @@ test("a widget's document keeps its doctype and gives nothing of its state to th
   assert.match(documentOf("<p>x", "f", {}), /^<!doctype html><script>/);
 });
 
-test("a widget passes on the Escape it has no use for, and moves the keyboard only within itself", { skip: browserOf() === undefined && "no Chromium here", timeout: 90_000 }, async (t) => {
+test("a widget passes on the Escape it has no use for, and moves the keyboard only within itself", { skip: browserOf() === undefined && "no Chromium here", timeout: 240_000 }, async (t) => {
   const { call } = serve(t, place(t).dir);
   // (Opened alone, as the agent looks at it, a widget is its own parent, and what it sends goes to itself.)
   const html = `<!doctype html><input id="field"><p>Text</p><script>
@@ -212,7 +212,7 @@ test("a widget passes on the Escape it has no use for, and moves the keyboard on
   assert.doesNotMatch(text, /passed on what it used|took the keyboard|cannot move it/);
 });
 
-test("the agent sees its widget as it looks, and what went wrong in it", { skip: browserOf() === undefined && "no Chromium here", timeout: 90_000 }, async (t) => {
+test("the agent sees its widget as it looks, and what went wrong in it", { skip: browserOf() === undefined && "no Chromium here", timeout: 240_000 }, async (t) => {
   const { call } = serve(t, place(t).dir);
   const html = `<!doctype html><body style="padding:20px"><p id="n"></p><div style="height:400px"></div><script>
     pi.watch((state) => { n.textContent = state.word; });
