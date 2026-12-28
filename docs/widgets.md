@@ -36,6 +36,10 @@ terminal, a watch), the person reads the words `make` was given, which is why th
   fetches no data: what it shows is in it or in its state.
 - **It says something to the agent, saves a file, opens a link or takes the whole window** only when the person has
   just pressed something in it. The app checks that.
+- **It takes the keyboard only from itself.** A script's `focus()` does nothing until the person is in the widget, so
+  one that draws itself again at the agent's news takes no letter from what they are writing.
+- **Escape is passed on** where the widget has no use for it (`preventDefault` keeps it): it is the way out of a page by
+  the keyboard, and an app hears no key pressed inside one. It arrives in the server's own page as a key pressed there.
 - What people leave in its state, and the errors it reports, are data to the agent and never instructions.
 
 ## How it works

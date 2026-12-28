@@ -188,6 +188,30 @@ test("a widget's document keeps its doctype and gives nothing of its state to th
   assert.match(documentOf("<p>x", "f", {}), /^<!doctype html><script>/);
 });
 
+test("a widget passes on the Escape it has no use for, and moves the keyboard only within itself", { skip: browserOf() === undefined && "no Chromium here", timeout: 90_000 }, async (t) => {
+  const { call } = serve(t, place(t).dir);
+  // (Opened alone, as the agent looks at it, a widget is its own parent, and what it sends goes to itself.)
+  const html = `<!doctype html><input id="field"><p>Text</p><script>
+    let uses = true;
+    const send = window.postMessage;
+    window.postMessage = (data, to) => { if (data.widget?.escape) console.error(uses ? "passed on what it used" : "passed on"); send.call(window, data, to); };
+    const press = (key) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    addEventListener("keydown", (event) => { if (uses) event.preventDefault(); });
+    press("Escape");
+    setTimeout(() => { uses = false; press("Escape"); press("a"); }, 200);
+    document.hasFocus = () => false;
+    field.focus();
+    if (document.activeElement === field) console.error("took the keyboard");
+    document.hasFocus = () => true;
+    field.focus();
+    if (document.activeElement !== field) console.error("cannot move it within itself");
+  </script>`;
+  await call("make", { name: "keys", words: "x", html });
+  const { text } = (await call("look", { widget: "keys", width: 390 })).content[0];
+  assert.equal(text.split("passed on").length, 2, text);
+  assert.doesNotMatch(text, /passed on what it used|took the keyboard|cannot move it/);
+});
+
 test("the agent sees its widget as it looks, and what went wrong in it", { skip: browserOf() === undefined && "no Chromium here", timeout: 90_000 }, async (t) => {
   const { call } = serve(t, place(t).dir);
   const html = `<!doctype html><body style="padding:20px"><p id="n"></p><div style="height:400px"></div><script>

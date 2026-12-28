@@ -150,6 +150,21 @@ function inside(start) {
     pi.open(link.href).catch((failed) => wrong(failed.message));
   });
 
+  // A script moves the keyboard within its widget, and does not take it from where the person writes: a widget drawn
+  // again at the agent's news would, at every change, and no app can stop a frame within its frame.
+  for (const of of [HTMLElement.prototype, SVGElement.prototype, window]) {
+    const { focus } = of;
+    of.focus = function (...how) {
+      if (document.hasFocus()) focus.apply(this, how);
+    };
+  }
+
+  // The app this is in hears no key pressed in here. Escape, where the widget has no use for it, is
+  // passed on: it is the way out of a page. (After the widget's own listeners, which may take it.)
+  addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !event.isComposing) setTimeout(() => event.defaultPrevented || up({ escape: true }));
+  });
+
   addEventListener("message", (event) => {
     const message = event.source === parent ? event.data?.widget : undefined;
     if (message === undefined) return;

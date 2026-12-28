@@ -101,6 +101,8 @@
       const { widget: message } = data ?? {};
       if (message === undefined) return;
       if (message.height !== undefined && widget.height === undefined) size(message.height);
+      // Pressed in the widget, it is pressed in its page: what the app listens to there hears it.
+      if (message.escape) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true }));
       if (message.error !== undefined) void call("report", { id: widget.id, version: widget.version, text: message.error }).catch(() => undefined);
       if (Object.hasOwn(asked, message.ask)) {
         const from = frame;
