@@ -2,10 +2,10 @@
 //
 // A fake pi-daemon host implements the Durable tool contract the adaptor
 // relies on: `execute(args, api, context)` with `api.callId`,
-// `api.conversationId` and `api.env` (cwd + exec), and AHP-MEDIA's handling of
+// `api.conversationId` and `api.env` (its cwd), and AHP-MEDIA's handling of
 // `details.media` (each item a path or base64 data with a mimeType; the model
-// sees only the content). Archives go to temporary roots; capture runs against
-// a fake Tendril; playback against a stub player.
+// sees only the content). Archives go to temporary roots; playback against a
+// stub player.
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createDurableMedia, durableEnvExec, normalizeBase64, DEFAULT_CAPTURE_MAX_WIDTH } from "../extensions/lib/durable-media.js";
+import { createDurableMedia, normalizeBase64 } from "../extensions/lib/durable-media.js";
 import { parseWavHeader } from "../extensions/lib/shared-audio.js";
 
 const tmp = mkdtempSync(join(tmpdir(), "durable-media-"));
@@ -71,7 +71,7 @@ function sidecar(receipt) {
 test("the module exports a Durable extension with plain JSON-schema tools", async () => {
   const module = await import("../extensions/durable/media.mjs");
   assert.equal(module.extension.name, "agent-utils-media");
-  assert.deepEqual(module.extension.tools.map((t) => t.name), ["image_share", "audio_share", "audio_describe", "tendril_capture"]);
+  assert.deepEqual(module.extension.tools.map((t) => t.name), ["image_share", "audio_share", "audio_describe"]);
   for (const t of module.extension.tools) {
     assert.equal(t.parameters.type, "object");
     assert.equal(typeof t.description, "string");
@@ -228,122 +228,6 @@ test("audio_share shares a file by path and plays on the host only when asked", 
   const failed = await tool(failing, "audio_share").execute({ path: "song.mp3", play: true }, api(cwd));
   assert.equal(failed.details.playError, "pacat not found");
   assert.equal(failed.details.media.length, 1, "a playback failure still shares the clip");
-});
-
-/** Fake Tendril: `list --json` and `capture --output <file>` that writes a PNG. */
-function fakeTendril(targets) {
-  const calls = [];
-  const exec = async (command, args) => {
-    calls.push(args);
-    const sub = args.find((arg) => arg === "list" || arg === "capture");
-    if (sub === "list") return { code: 0, stdout: JSON.stringify({ status: "ok", data: { targets } }), stderr: "" };
-    const output = args[args.indexOf("--output") + 1];
-    mkdirSync(dirname(output), { recursive: true });
-    writeFileSync(output, PNG);
-    return { code: 0, stdout: JSON.stringify({ status: "ok", data: { path: output } }), stderr: "" };
-  };
-  return { exec, calls };
-}
-
-const TARGETS = [
-  { kind: "window", id: "w7", title: "Build log", app_name: "Terminal", capabilities: { capture: true } },
-  { kind: "display", id: "d0", name: "Off", capabilities: { capture: false } },
-  { kind: "display", id: "d1", name: "Main", capabilities: { capture: true } },
-];
-
-test("tendril_capture returns image content to look and details.media to share", async () => {
-  const { cwd, env } = fixture();
-  const tendril = fakeTendril(TARGETS);
-  const media = createDurableMedia({ env: { ...env, TENDRIL_SHARE_SCREENSHOT_DIR: "shots" }, exec: tendril.exec });
-  const capture = tool(media, "tendril_capture");
-
-  const look = await capture.execute({ target: "build" }, api(cwd));
-  const seen = hostShare(look, cwd);
-  assert.equal(seen.images.length, 1);
-  assert.equal(seen.images[0].mimeType, "image/png");
-  assert.deepEqual(Buffer.from(seen.images[0].data, "base64"), PNG);
-  assert.equal(seen.shared.length, 0);
-  assert.match(seen.modelText, /Captured Tendril window w7 \(Build log — Terminal\)\./);
-  assert.equal(look.details.mode, "look");
-  assert.ok(look.details.outputPath.startsWith(join(cwd, "shots")));
-  assert.equal(look.details.sharedImages.count, 1, "captures are archived like TUI tool-result images");
-  const captureArgs = tendril.calls.find((args) => args.includes("capture"));
-  assert.deepEqual(captureArgs.slice(captureArgs.indexOf("--window"), captureArgs.indexOf("--window") + 2), ["--window", "w7"]);
-  assert.equal(captureArgs[captureArgs.indexOf("--max-width") + 1], String(DEFAULT_CAPTURE_MAX_WIDTH));
-
-  const share = await capture.execute({ mode: "share", title: "Main screen", maxWidth: 800 }, api(cwd));
-  const shown = hostShare(share, cwd);
-  assert.equal(shown.images.length, 0, "a shared capture stays out of the model's context");
-  assert.equal(shown.shared.length, 1);
-  assert.equal(shown.shared[0].mimeType, "image/png");
-  assert.equal(shown.shared[0].title, "Main screen");
-  assert.deepEqual(shown.shared[0].bytes, PNG);
-  assert.match(shown.modelText, /Captured Tendril display d1 \(Main\)\./);
-  assert.match(shown.modelText, /Shared it with the operator as "Main screen"\./);
-  const lastCapture = tendril.calls.filter((args) => args.includes("capture")).at(-1);
-  assert.ok(lastCapture.includes("--display") && lastCapture.includes("d1"), "no target selects the first capture-capable display");
-  assert.equal(lastCapture[lastCapture.indexOf("--max-width") + 1], "800");
-
-  const both = await capture.execute({ kind: "screen", target: "d1", mode: "both" }, api(cwd));
-  const all = hostShare(both, cwd);
-  assert.equal(all.images.length, 1);
-  assert.equal(all.shared.length, 1);
-  assert.equal(all.shared[0].title, "Tendril display Main");
-});
-
-test("tendril_capture validates its arguments and reports Tendril failures", async () => {
-  const { cwd, env } = fixture();
-  const capture = tool(createDurableMedia({ env, exec: fakeTendril([]).exec }), "tendril_capture");
-  await assert.rejects(capture.execute({ mode: "stream" }, api(cwd)), /mode must be one of look, share, both/);
-  await assert.rejects(capture.execute({ kind: "window" }, api(cwd)), /window capture needs a target/);
-  await assert.rejects(capture.execute({}, api(cwd)), /no capture-capable display/);
-  const broken = tool(createDurableMedia({ env, exec: async () => ({ code: 2, stdout: "", stderr: "no bridge" }) }), "tendril_capture");
-  await assert.rejects(broken.execute({ target: "x" }, api(cwd)), /tendril capture failed: no bridge/);
-});
-
-test("tendril_capture runs Tendril through the session's ExecutionEnv", async () => {
-  const { cwd, env } = fixture();
-  const runs = [];
-  const executionEnv = {
-    cwd,
-    async exec(command, options, context) {
-      runs.push({ command, options, context });
-      const output = command[command.indexOf("--output") + 1];
-      if (command.includes("list")) {
-        options.onOutput(JSON.stringify({ status: "ok", data: { targets: TARGETS } }), context, { stream: "stdout" });
-      } else {
-        mkdirSync(dirname(output), { recursive: true });
-        writeFileSync(output, PNG);
-        options.onOutput("{\"status\":\"ok\"}", context, { stream: "stdout" });
-        options.onOutput("warming up\n", context, { stream: "stderr" });
-      }
-      return { ok: true, value: { exitCode: 0 } };
-    },
-  };
-  const context = { abortSignal: undefined };
-  const media = createDurableMedia({ env });
-  const result = await tool(media, "tendril_capture").execute({ target: "d1", kind: "display", mode: "share" }, { ...api(cwd), env: executionEnv }, context);
-  assert.equal(result.details.media.length, 1);
-  assert.equal(runs.length, 2);
-  assert.ok(Array.isArray(runs[0].command), "commands run without a shell");
-  assert.equal(runs[0].command[0], "tendril");
-  assert.equal(runs[0].options.cwd, cwd);
-  assert.equal(runs[1].options.timeout, 35, "timeouts are seconds");
-  assert.equal(runs[1].context, context);
-});
-
-test("durableEnvExec maps ExecutionEnv results to pi.exec's shape", async () => {
-  const exec = durableEnvExec({
-    async exec(command, options, context) {
-      options.onOutput("out", context, { stream: "stdout" });
-      options.onOutput("err", context, { stream: "stderr" });
-      return command[0] === "fail" ? { ok: false, error: new Error("spawn failed") } : { ok: true, value: { exitCode: 3 } };
-    },
-  }, {});
-  assert.deepEqual(await exec("tool", ["a"], { timeout: 1500 }), { code: 3, stdout: "out", stderr: "err" });
-  assert.deepEqual(await exec("fail", []), { code: 127, stdout: "out", stderr: "err" });
-  const fallback = async () => ({ code: 0, stdout: "fallback", stderr: "" });
-  assert.equal(durableEnvExec(undefined, {}, fallback), fallback);
 });
 
 test("normalizeBase64 accepts base64url, padding-free and data: URLs", () => {

@@ -1,16 +1,14 @@
-// Durable adaptor: image_share, audio_share, audio_describe and tendril_capture for pi-daemon
-// sessions (bd-647b05).
+// Durable adaptor: image_share, audio_share and audio_describe for pi-daemon sessions (bd-647b05).
 //
 // List this file in a pi-daemon profile's `extensions:`. It exports a Durable
 // `extension` whose share tools send media to the operator through
 // `details.media` (pi-daemon AHP-MEDIA); all behaviour lives in
-// ../lib/durable-media.js over the same image/audio archive, Tendril capture and
-// audio playback cores the TUI tools use. It never imports Pi TUI APIs.
+// ../lib/durable-media.js over the same image/audio archive and audio playback
+// cores the TUI tools use. It never imports Pi TUI APIs.
 //
 // Configuration comes from the worker's environment: PI_SHARED_IMAGES_*,
-// PI_SHARED_AUDIO_*, PI_INCOGNITO, PI_AUDIO_* / PULSE_* for optional host
-// playback, and AGENT_UTILS_TENDRIL_* / TENDRIL_SHARE_* for capture. Tendril runs
-// through the session's own environment, so profile and session env files apply.
+// PI_SHARED_AUDIO_*, PI_INCOGNITO, and PI_AUDIO_* / PULSE_* for optional host
+// playback.
 
 import { readFileSync } from "node:fs";
 import { createDurableMedia } from "../lib/durable-media.js";
