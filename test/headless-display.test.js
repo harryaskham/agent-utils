@@ -64,13 +64,12 @@ test("WSL markers without any wayland display are NOT classified as wslg", () =>
   assert.equal(info.hasDisplay, false);
 });
 
-test("linux with no display env is headless and gives an Xvfb remediation hint", () => {
+test("linux with no display env is headless and points at a cage", () => {
   const info = detectHeadlessDisplay({ env: {}, platform: "linux" });
   assert.equal(info.kind, DISPLAY_HEADLESS);
   assert.equal(info.hasDisplay, false);
   assert.equal(info.display, "");
-  assert.match(info.hint, /Xvfb/);
-  assert.match(info.hint, /DISPLAY=:99/);
+  assert.match(info.hint, /cages run/);
 });
 
 test("empty / whitespace DISPLAY is treated as unset", () => {
@@ -87,5 +86,5 @@ test("headlessDisplaySummary formats available and missing states", () => {
   const headless = headlessDisplaySummary(detectHeadlessDisplay({ env: {}, platform: "linux" }));
   assert.match(headless, /display MISSING/);
   assert.match(headless, /no DISPLAY\/WAYLAND_DISPLAY/);
-  assert.match(headless, /Xvfb/);
+  assert.match(headless, /cages run/);
 });
