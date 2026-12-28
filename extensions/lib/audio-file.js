@@ -138,7 +138,8 @@ export async function installAudioRead(pi, ctx, models, store, load = loadReadHo
       const bytes = await snapshotAudio(path, signal);
       const raw = type === "audio/pcm";
       // Decode unfamiliar headers rather than injecting malformed input on every future turn.
-      const copy = !raw && bytes.length <= MAX_VOICE_AUDIO_BYTES && hasHeader(bytes, type);
+      // Copilot refuses a request that holds a FLAC (bd-f70d3c).
+      const copy = !raw && type !== "audio/flac" && bytes.length <= MAX_VOICE_AUDIO_BYTES && hasHeader(bytes, type);
       const clip = copy ? bytes : await convertMusic(bytes, { raw, signal });
       const saved = await store(current).put(clip, copy ? type : "audio/ogg");
       return { content: [{ type: "text", text: localAudioMarkerText({ ...saved, label: basename(path) }) }] };
