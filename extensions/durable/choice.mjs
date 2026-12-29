@@ -7,15 +7,16 @@
 // A reply that ends by asking the operator in prose goes back to its agent once, where
 // agentUtils.choice.handBack says so (off by default): lib/ask-hand-back.js.
 import { createAskHandBack } from "../lib/ask-hand-back.js";
-import { createAsyncChoiceTask, createChoiceCommands, createChoiceTools } from "../lib/durable-choice.js";
+import { createAsyncChoiceTask, createChoiceCommands, createChoiceTools, createDecisionTask } from "../lib/durable-choice.js";
 import { readPersistedChoiceSettings } from "../lib/tts-settings.js";
 
-const asyncTask = createAsyncChoiceTask();
+const decisionTask = createDecisionTask();
+const asyncTask = createAsyncChoiceTask({ decisionTask });
 const handBack = createAskHandBack({ read: () => readPersistedChoiceSettings() });
 
 export const extension = {
   name: "agent-utils-choice",
-  tasks: [asyncTask, ...handBack.tasks],
+  tasks: [asyncTask, decisionTask, ...handBack.tasks],
   tools: createChoiceTools({ asyncTask }),
   hooks: handBack.hooks,
 };

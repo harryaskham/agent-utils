@@ -18,9 +18,11 @@
 // TUI's async choices are, from its task in the worker, so it needs no client open. `caco` runs
 // through the session's execution environment, with the session's Cacophony identity (a managed
 // agent's, or a visiting registration's overrides). The first answer wins, from either side.
+// A question that ends here leaves a task of its own to end the decision there too, which tries
+// until Cacophony confirms it, over restarts; the agent has its answer meanwhile (bd-a1258e).
 import { attachmentsParameter, readAttachments, sessionOf, storeAttachments } from "./card-attachments.js";
 import { createCacophonyChoiceBridge } from "./cacophony-choice.js";
-import { createCacophonyDecisionBridge } from "./cacophony-decision.js";
+import { SETTLE_MISSING_TRIES, cacoCall, createCacophonyDecisionBridge, settleDecision, settleRetryDelay } from "./cacophony-decision.js";
 import { watchedValue } from "./durable-watch.js";
 import { inputOrigin } from "./input-origin.js";
 import { submitBackground } from "./durable-call.js";
@@ -39,6 +41,8 @@ export const ASYNC_DOC = {
 };
 
 export const ASYNC_TASK = "agent-utils.async-choice";
+/** Ends an ended question's Cacophony decision ({@link createDecisionTask}). */
+export const DECISION_TASK = "agent-utils.async-choice-decision";
 /** The longest answer in words (pi-daemon's own limit). */
 export const MAX_ANSWER_CHARS = 16_000;
 export const MAX_CHOICES = 9;
@@ -306,16 +310,21 @@ function bridgeEnv(identity) {
  * after a restart), and settle the question with a Cacophony answer. Undefined without a
  * Cacophony identity.
  */
-async function mirrorToCacophony(runtime, task, context) {
+async function mirrorToCacophony(runtime, task, context, log) {
   const execEnv = await Promise.resolve(runtime.env?.(context)).catch(() => undefined);
   if (execEnv === undefined) return undefined;
-  const identity = await sessionIdentity(execEnv, context);
+  // Who asked is kept with the task: after a restart nothing depends on finding it out again.
+  const before = await readMemo(runtime, "cacophonyIdentity", context);
+  const identity = before ?? (await sessionIdentity(execEnv, context));
   if (identity === undefined) return undefined;
+  if (before === undefined) await runtime.memo?.("cacophonyIdentity", identity, context)?.catch?.(() => undefined);
   // The session's caco (its PATH, or its CACO_BIN): never the worker's, which may name another.
   const bridge = createCacophonyDecisionBridge({ env: bridgeEnv(identity), execFileImpl: execFileVia(execEnv, context) });
   const choices = task.input.choices.map((choice, index) => ({ index, label: choice.label, headline: choice.shown, ...(choice.summary ? { summary: choice.summary } : {}) }));
+  let endedThere = false;
   // A Cacophony answer settles the question; the task goes on as with any answer.
-  const onResolution = (outcome) =>
+  const onResolution = (outcome) => {
+    endedThere = true;
     void runtime
       .commit(async (tx) => {
         const doc = await tx.doc(INPUT_DOC, runtime.taskId);
@@ -326,26 +335,120 @@ async function mirrorToCacophony(runtime, task, context) {
         return undefined;
       }, context)
       .catch(() => undefined);
-  const known = await runtime.memo?.("cacophonyDecision", context).catch?.(() => undefined);
-  const started = known
-    ? bridge.attach({ decisionId: known, choices, onResolution })
+  };
+  let decisionId = await readMemo(runtime, "cacophonyDecision", context);
+  const asked = { asyncId: String(runtime.taskId), question: task.input.question, choices, askedAt: await askedAt(runtime, context), onResolution, onWarning: (message) => log(`async_choice ${runtime.taskId}: Cacophony mirror: ${message}`) };
+  const started = decisionId
+    ? bridge.attach({ decisionId, ...asked })
     : bridge.start({
-        asyncId: String(runtime.taskId),
-        question: task.input.question,
+        ...asked,
         context: task.input.context ?? "",
-        choices,
-        onDecisionId: (id) => void runtime.memo?.("cacophonyDecision", id, context)?.catch?.(() => undefined),
-        onResolution,
+        mayBeFiled: before !== undefined,
+        onDecisionId: (id) => {
+          decisionId = id;
+          void runtime.memo?.("cacophonyDecision", id, context)?.catch?.(() => undefined);
+        },
       });
   if (!started) {
     bridge.dispose();
     return undefined;
   }
   return {
-    // A local answer resolves the Cacophony decision too; after a Cacophony answer the bridge has
-    // already stopped, and this does nothing.
-    settle: (result) => Promise.resolve(started.settleLocal(result)).catch(() => undefined),
+    identity,
+    get decisionId() { return decisionId; },
+    /** Cacophony ended the decision itself: nothing is left to do there. */
+    get endedThere() { return endedThere; },
     dispose: () => bridge.dispose(),
+  };
+}
+
+const readMemo = async (runtime, name, context) => (await runtime.memo?.(name, context)?.catch?.(() => undefined)) ?? undefined;
+
+/** When this task's question was asked; undefined where the session has no record of it. */
+const askedAt = async (runtime, context) => {
+  const askedAt = (await runtime.snapshot?.(ASYNC_DOC, context)?.catch?.(() => undefined))?.records?.[String(runtime.taskId)]?.askedAt;
+  return Number.isFinite(askedAt) ? askedAt : undefined;
+};
+
+/**
+ * What {@link createDecisionTask} needs to end the decision of a question that ended with
+ * `result`; undefined for one that was never filed, or that Cacophony ended itself.
+ */
+async function decisionToEnd(runtime, task, result, mirror, context) {
+  if (mirror?.endedThere) return undefined;
+  const identity = mirror?.identity ?? (await readMemo(runtime, "cacophonyIdentity", context));
+  const decisionId = mirror?.decisionId ?? (await readMemo(runtime, "cacophonyDecision", context));
+  if (identity === undefined && decisionId === undefined) return undefined;
+  const { status, index, text } = result;
+  return {
+    asyncId: String(runtime.taskId),
+    question: task.input.question,
+    labels: task.input.choices.map((choice) => choice.shown),
+    endedAt: Date.now(),
+    result: status === "selected" ? { status, index } : status === "freeform" ? { status, text } : { status: "cancelled" },
+    ...(decisionId === undefined ? {} : { decisionId }),
+    ...(identity === undefined ? {} : { identity }),
+  };
+}
+
+/** A worker's stderr is its daemon's log. */
+const toDaemonLog = (line) => console.warn(line);
+
+/** Leave `ended` to a task of its own, in the commit that ends the question: neither is lost. */
+const leaveDecision = async (tx, decisionTask, conversationId, ended, record) => {
+  if (ended === undefined || record?.decisionLeft === true) return;
+  await tx.createTask(decisionTask, record?.askedAt === undefined ? ended : { ...ended, askedAt: record.askedAt }, { ownership: { kind: "conversation" }, conversationId, background: true });
+  if (record) record.decisionLeft = true;
+};
+
+/**
+ * The task that ends an ended question's Cacophony decision: resolved with its answer, or
+ * discarded. It is done only when Cacophony says the decision has ended, and otherwise sleeps and
+ * tries again, however long that takes: a stored sleep, so a restart changes nothing. What went
+ * wrong is logged once.
+ */
+export function createDecisionTask({ log = toDaemonLog } = {}) {
+  const end = (runtime, context, outcome) => runtime.commit(() => ({ status: "terminal", outcome }), context);
+  return {
+    definition: {
+      name: DECISION_TASK,
+      version: 1,
+      initial: () => ({ phase: "settle", tries: 0, missing: 0, said: false }),
+      phases: {
+        async settle(task, runtime, context) {
+          const { identity, ...ended } = task.input;
+          const { tries, missing, said } = task.state.checkpoint;
+          let outcome;
+          try {
+            const execEnv = await runtime.env(context);
+            if (execEnv === undefined) throw new Error("the session has no environment to run caco in");
+            // A question from before its asker was kept is ended by its decision's id alone.
+            const asker = identity ?? (await sessionIdentity(execEnv, context)) ?? {};
+            outcome = await settleDecision(cacoCall(execFileVia(execEnv, context), asker.bin), asker, ended);
+          } catch (error) {
+            outcome = { done: false, reason: error?.message || String(error) };
+          }
+          // Cut short by a restart, not refused: the phase runs again.
+          if (runtime.signal?.aborted) throw runtime.signal.reason ?? new Error("aborted");
+          const misses = outcome.missing ? missing + 1 : 0;
+          const gone = misses >= SETTLE_MISSING_TRIES;
+          // A decision that was perhaps never filed is not missed.
+          const tell = outcome.reason && (!said || gone) && (!outcome.missing || gone);
+          if (tell) {
+            const then = outcome.done || gone ? "" : " (trying again until it is)";
+            log(`async_choice ${ended.asyncId}: Cacophony ${ended.decisionId ?? "decision"} is not settled${then}: ${outcome.reason}`);
+          }
+          if (outcome.done || gone) {
+            await end(runtime, context, { status: "completed", result: { settled: outcome.done === true } });
+            return;
+          }
+          await runtime.sleepUntil(runtime.now() + settleRetryDelay(tries + 1), { phase: "settle", tries: tries + 1, missing: misses, said: said || Boolean(tell) }, context);
+        },
+      },
+      async abort(_task, runtime, context) {
+        await end(runtime, context, { status: "aborted", reason: "stopped before Cacophony confirmed it" });
+      },
+    },
   };
 }
 
@@ -423,7 +526,7 @@ async function answerContent(batch, runtime, context, bridge = globalThis[Symbol
 }
 
 /** The async question task (a Durable task definition as a plain object). */
-export function createAsyncChoiceTask({ batchMs = ASYNC_BATCH_MS } = {}) {
+export function createAsyncChoiceTask({ batchMs = ASYNC_BATCH_MS, log = toDaemonLog, decisionTask = createDecisionTask({ log }) } = {}) {
   const finish = (runtime, task, context, record) =>
     runtime.commit(async (tx) => {
       const doc = await tx.doc(ASYNC_DOC);
@@ -439,7 +542,7 @@ export function createAsyncChoiceTask({ batchMs = ASYNC_BATCH_MS } = {}) {
       phases: {
         async wait(task, runtime, context) {
           const { question, choices, key } = task.input;
-          const mirror = await mirrorToCacophony(runtime, task, context).catch(() => undefined);
+          const mirror = await mirrorToCacophony(runtime, task, context, log).catch(() => undefined);
           let settled;
           try {
             settled = await waitForAnswer(runtime, (change) => runtime.commit(change, context), runtime.taskId, context, { signal: runtime.signal });
@@ -448,10 +551,14 @@ export function createAsyncChoiceTask({ batchMs = ASYNC_BATCH_MS } = {}) {
             throw error;
           }
           const result = choiceResult(choices, settled);
-          if (mirror) {
-            // Settle the Cacophony decision to match (bounded): resolved with the answer, or discarded.
-            await Promise.race([mirror.settle(result.status === "timeout" ? { status: "cancelled" } : result), new Promise((resolve) => setTimeout(resolve, 15_000))]);
-            mirror.dispose();
+          // The Cacophony decision ends to match, in its own time: resolved with the answer, or discarded.
+          const ended = await decisionToEnd(runtime, task, result, mirror, context);
+          mirror?.dispose();
+          if (ended) {
+            await runtime.commit(async (tx) => {
+              await leaveDecision(tx, decisionTask, runtime.conversationId, ended, (await tx.doc(ASYNC_DOC)).records[String(runtime.taskId)]);
+              return undefined;
+            }, context);
           }
           if (result.status === "selected" || result.status === "freeform") {
             // The answer reaches the agent as a steering message, as the TUI's async choices do,
@@ -499,10 +606,14 @@ export function createAsyncChoiceTask({ batchMs = ASYNC_BATCH_MS } = {}) {
         },
       },
       async abort(task, runtime, context) {
+        // Withdrawn, unless it was answered before the task was stopped.
+        const settled = await runtime.snapshot?.(INPUT_DOC, runtime.taskId, context)?.catch?.(() => undefined);
+        const ended = await decisionToEnd(runtime, task, choiceResult(task.input.choices, settled), undefined, context);
         await runtime.commit(async (tx) => {
           const doc = await tx.doc(ASYNC_DOC);
           const current = doc.records[String(runtime.taskId)];
           if (current && current.status === "pending") Object.assign(current, { status: "cancelled", settledAt: Date.now() });
+          await leaveDecision(tx, decisionTask, runtime.conversationId, ended, current);
           return { status: "terminal", outcome: { status: "aborted", reason: "async choice withdrawn" } };
         }, context);
       },

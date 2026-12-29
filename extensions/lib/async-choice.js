@@ -229,6 +229,7 @@ export function createAsyncChoiceController({
   let view = null;
   let disposed = false;
   let warnedCaco = false;
+  let warnedUnsettled = false;
 
   const pending = () => [...records.values()].filter((record) => !record.finished);
   const speaker = () => { try { return getSpeaker?.() || null; } catch { return null; } };
@@ -326,9 +327,22 @@ export function createAsyncChoiceController({
     record.timer?.unref?.();
   };
 
-  const mirrorToCacophony = (record) => {
+  // Every answer Cacophony has not taken at once is kept in the session, with its decision and
+  // the reason; the first given now is also said. The bridge tries again until it has.
+  const unsettled = (message, record) => {
+    append({ type: "unsettled", ...(record ? { id: record.id, decisionId: record.decisionId } : {}), message });
+    if (!record || warnedUnsettled) return;
+    warnedUnsettled = true;
+    notify(message, "warning");
+  };
+
+  const mirrorToCacophony = (record, { restored = false } = {}) => {
     if (!decisionBridge) return;
     const callbacks = {
+      asyncId: record.id,
+      question: record.question,
+      choices: record.state.choices,
+      askedAt: record.createdAt,
       onResolution(external) {
         if (record.finished) return;
         if (external?.status === "freeform") applyInput(record, { action: INPUT_ACTIONS.FREEFORM_SUBMIT, text: external.text, source: "cacophony" });
@@ -340,15 +354,14 @@ export function createAsyncChoiceController({
         warnedCaco = true;
         notify(`Cacophony decision mirror unavailable; async choices remain answerable in Pi: ${message}`, "warning");
       },
+      onUnsettled: (message) => unsettled(message, record),
     };
     record.cacophony = record.decisionId
-      ? decisionBridge.attach?.({ decisionId: record.decisionId, choices: record.state.choices, ...callbacks }) || null
+      ? decisionBridge.attach?.({ decisionId: record.decisionId, ...callbacks }) || null
       : decisionBridge.start?.({
-        asyncId: record.id,
-        question: record.question,
         context: record.context,
-        choices: record.state.choices,
         recommendIndex: record.state.index,
+        mayBeFiled: restored,
         onDecisionId(decisionId) {
           record.decisionId = decisionId;
           append({ type: "decision", id: record.id, decisionId });
@@ -394,12 +407,12 @@ export function createAsyncChoiceController({
     };
   };
 
-  const activate = (record) => {
+  const activate = (record, options) => {
     records.set(record.id, record);
     armTimeout(record);
     if (record.finished) return;
     ahp()?.requested(record);
-    mirrorToCacophony(record);
+    mirrorToCacophony(record, options);
   };
 
   function finish(record, result, { notifyAgent = true } = {}) {
@@ -921,6 +934,7 @@ export function createAsyncChoiceController({
       if (message?.customType === ASYNC_CHOICE_MESSAGE_TYPE) for (const id of message.details?.ids || []) delivered.add(id);
     }
     let restoredPending = 0;
+    const ended = [];
     for (const data of posted.values()) {
       if (records.has(data.id)) continue;
       let record;
@@ -933,13 +947,16 @@ export function createAsyncChoiceController({
         record.resolvedAt = outcome.at || null;
         record.delivered = outcome.notify === false || delivered.has(data.id);
         records.set(record.id, record);
+        ended.push({ asyncId: record.id, question: record.question, choices: record.state.choices, askedAt: record.createdAt, endedAt: record.resolvedAt ?? now(), decisionId: record.decisionId, result: record.result });
         // The answer was recorded but the agent never saw it: deliver now.
         if (!record.delivered) queueDelivery(record);
         continue;
       }
-      activate(record);
+      activate(record, { restored: true });
       if (!record.finished) restoredPending += 1;
     }
+    // One that ended before its decision did: Cacophony still shows it as open.
+    void decisionBridge?.settleEnded?.(ended, { onUnsettled: (message) => unsettled(message) });
     updateIndicator();
     if (restoredPending) notify(`${restoredPending} async question${restoredPending === 1 ? " is" : "s are"} still waiting · ${asyncConfig.shortcut || "/choices"} to answer`, "info");
   };

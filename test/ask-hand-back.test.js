@@ -134,7 +134,7 @@ test("a long run is read to its end, page by page", async () => {
 });
 
 test("choice.mjs brings the tasks, the hook and the observer, and stays off by default", () => {
-  assert.deepEqual(extension.tasks.map((task) => task.definition.name).slice(1), [HAND_BACK_TASK, HAND_BACK_DELIVERY_TASK]);
+  assert.deepEqual(extension.tasks.map((task) => task.definition.name).slice(2), [HAND_BACK_TASK, HAND_BACK_DELIVERY_TASK]);
   assert.equal(extension.hooks[0].task, "pi.generation");
   assert.equal(typeof observe, "function");
 });
