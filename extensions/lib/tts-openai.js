@@ -5,6 +5,18 @@ import { speechHttp, speechUrl } from "./speech-http.js";
 export const DEFAULT_OPENAI_TTS_MODEL = "gpt-4o-mini-tts";
 export const DEFAULT_OPENAI_TTS_VOICE = "alloy";
 
+// OpenAI's own speech models, all shut down on 6 January 2027 with nothing in their place on
+// /v1/audio/speech (developers.openai.com/api/docs/deprecations). Said when a server refuses one, not
+// before: other servers answer to these names with voices of their own.
+const OPENAI_RETIRED = /^(tts-1(-hd)?|gpt-4o-mini-tts(-\d{4}-\d{2}-\d{2})?)$/;
+const REFUSED = [400, 403, 404, 410];
+
+function explainRetired(error, model) {
+  const name = model.split("/").at(-1);
+  if (!REFUSED.includes(error?.status) || !OPENAI_RETIRED.test(name)) return error;
+  return Object.assign(new Error(`${error.message}. OpenAI shuts ${name} down on 6 January 2027 and offers no other model for /v1/audio/speech: use provider=azure, or base_url= and model= of a compatible server`), { status: error.status });
+}
+
 export function buildOpenAiSpeechRequest(text, options = {}) {
   const env = options.env ?? process.env;
   if (!String(text).trim() || Buffer.byteLength(String(text)) > 1024 * 1024) throw new Error("openai speech: text must contain 1–1048576 bytes");
@@ -56,7 +68,7 @@ export async function synthesizeOpenAiSpeech(text, options = {}) {
     fetchImpl: options.fetchImpl, signal: options.signal, timeoutMs: options.timeoutMs ?? 30000,
     label: "openai speech", method: "POST",
     headers: { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), "Content-Type": "application/json" }, body: JSON.stringify(request),
-  });
+  }).catch((error) => { throw explainRetired(error, request.model); });
   if (!pcm.length || pcm.length % 2) throw new Error("openai speech: invalid PCM response");
   return pcm;
 }

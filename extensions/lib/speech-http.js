@@ -57,7 +57,7 @@ export async function speechHttp(url, {
     if (!response?.ok) {
       try { await response?.body?.cancel?.(); } catch {}
       // Never echo upstream bodies: they may contain text, URLs or credentials.
-      throw new Error(`${label} HTTP ${response?.status ?? "?"}; response body omitted`);
+      throw Object.assign(new Error(`${label} HTTP ${response?.status ?? "?"}; response body omitted`), { status: response?.status });
     }
     const bytes = await readSpeechBody(response, maxBytes);
     bound.signal.throwIfAborted();
