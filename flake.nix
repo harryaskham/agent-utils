@@ -134,7 +134,7 @@
             version = "1.0.0";
             src = ./widgets/native;
             nodejs = pkgs.nodejs_22;
-            npmDepsHash = "sha256-VH4uqTWCWy3+b9qWhyPybTPhK3O17NfPg8nRiDS1vrE=";
+            npmDepsHash = "sha256-doSPHCDvfwlJZfxTxt4i0oMJkNjXeKVXxDMDpLzWKik=";
             npmFlags = [ "--ignore-scripts" ];
             installPhase = "cp -r ../dist $out";
           };
