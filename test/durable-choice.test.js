@@ -410,13 +410,13 @@ test("a question stopped with its session is withdrawn in Cacophony; one Cacopho
 
 test("a decision whose id was lost is found by its question, and only that one", async () => {
   const caco = fakeCaco();
-  const file = (question, filer, created_at = new Date().toISOString()) => {
+  const file = (question, filer, filed_at = new Date().toISOString()) => {
     const id = `decision-${caco.decisions.size + 1}`;
-    caco.decisions.set(id, { id, status: "active", question, filer, options: ["yes", "no"], context: "Pi async_choice 12; answer here or in Pi.", created_at });
+    caco.decisions.set(id, { id, status: "active", question, filer, options: ["yes", "no"], context: "Pi async_choice 12; answer here or in Pi.", filed_at });
     return id;
   };
   // Other sessions' questions may have the same number, and even the same words.
-  const others = [file("Ship it?", "node:p:a2"), file("Rename it?", "a1"), file("Ship it?", "a1", "2026-01-01T00:00:00Z")];
+  const others = [file("Ship it?", "node:p:a2"), file("Rename it?", "a1"), file("Ship it?", "a1", "2026-01-01T00:00:00Z"), file("Ship it?", "a1", "")];
   const own = file("Ship it?", "node:p:a1");
   const session = await askedInCacophony(caco);
   session.memos.set("cacophonyIdentity", { agentId: "a1", project: "p" });
@@ -424,5 +424,5 @@ test("a decision whose id was lost is found by its question, and only that one",
   assert.equal(session.store.tasks[0].input.decisionId, undefined);
   assert.equal((await session.settle()).status, "terminal");
   assert.equal(caco.decisions.get(own).status, "discarded");
-  assert.deepEqual(others.map((id) => caco.decisions.get(id).status), ["active", "active", "active"]);
+  assert.deepEqual(others.map((id) => caco.decisions.get(id).status), ["active", "active", "active", "active"]);
 });
