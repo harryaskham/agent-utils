@@ -13,7 +13,7 @@ export function fakeCaco({ answers = [] } = {}) {
     const decision = decisions.get(value("--id"));
     if (verb === "file") {
       const id = `decision-${decisions.size + 1}`;
-      decisions.set(id, { id, status: "active", question: value("--question"), context: value("--context"), filer: value("--filer"), options: args.filter((_, index) => args[index - 1] === "--option"), created_at: new Date().toISOString() });
+      decisions.set(id, { id, status: "active", question: value("--question"), context: value("--context"), filer: value("--filer"), options: args.filter((_, index) => args[index - 1] === "--option"), filed_at: new Date().toISOString() });
       return { stdout: { ok: true, data: { decision_id: id, inserted: true } } };
     }
     if (verb === "list") return { stdout: { ok: true, data: { decisions: [...decisions.values()].filter((entry) => entry.status === "active") } } };

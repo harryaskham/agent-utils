@@ -157,8 +157,9 @@ export function decisionsFor(active, { agentId, asyncId, question, labels, asked
     if (decision.filer && lastPart(decision.filer) !== lastPart(agentId)) return false;
     const options = Array.isArray(decision.options) ? decision.options.map(String) : [];
     if (options.length !== labels.length || options.some((option, index) => option.trim() !== labels[index].trim())) return false;
-    const filedAt = Date.parse(decision.created_at ?? "");
-    return !(filedAt < askedAt - FILED_SLACK_MS) && !(filedAt > endedAt + FILED_SLACK_MS);
+    const filedAt = Date.parse(decision.filed_at ?? "");
+    // Without a time it is left alone: closing another session's question is worse than leaving one open.
+    return filedAt >= (askedAt ?? 0) - FILED_SLACK_MS && filedAt <= endedAt + FILED_SLACK_MS;
   });
 }
 
