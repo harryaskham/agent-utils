@@ -84,7 +84,7 @@ Managed symlinks are followed without modifying them. Files are bounded, read af
 
 ```text
 /tts provider=daemon daemon_provider=azure voice=MAI-Voice-2.1-Flash speed=1.5
-/tts provider=daemon daemon_provider=openai model=gpt-4o-mini-tts voice=alloy
+/tts provider=daemon daemon_provider=openai model=my-model voice=my-voice
 /tts provider=daemon daemon_sink=my-server-sink
 /tts provider=daemon playback=local
 /tts provider=daemon interrupt=false  # default: keep earlier speech queued
@@ -105,10 +105,12 @@ The client contract matches Tools commit `c2f4bf3` (merged by PR #11): **bd-1900
 ## Direct OpenAI-compatible TTS
 
 ```text
-/tts provider=openai model=gpt-4o-mini-tts voice=alloy speed=1.2
+/tts provider=openai base_url=http://localhost:4000 model=my-model voice=my-voice speed=1.2
 /read provider=openai voice=coral instructions='Speak calmly.'
 /tts provider=openai base_url=http://localhost:4000 style=cheerful styledegree=1.2
 ```
+
+**OpenAI's own speech models end on 6 January 2027.** [OpenAI shuts down](https://developers.openai.com/api/docs/deprecations) `gpt-4o-mini-tts` (and its dated versions), `tts-1` and `tts-1-hd`, and offers no other model for `/v1/audio/speech`; its replacement, `gpt-realtime-2.1-mini`, speaks only over the Realtime API, which this provider does not use. From then on `api.openai.com` cannot serve it: use `provider=azure`, or `base_url=` and `model=` of a compatible server. A refused request for one of these models says so.
 
 Uses `OPENAI_API_KEY`, `PI_TTS_BASE_URL` / `OPENAI_BASE_URL` (default `https://api.openai.com/v1`), `OPENAI_TTS_MODEL` (default `gpt-4o-mini-tts`) and `OPENAI_TTS_VOICE` (default `alloy`). The body is plain `audio/speech` JSON with `response_format=pcm`, not SSML. Origins, `/v1`, proxy prefixes and complete `/audio/speech` endpoints are normalized once. Custom compatible model/voice IDs are accepted.
 

@@ -99,6 +99,23 @@ test("OpenAI native HTTP preserves prefix, returns PCM, sends auth only as a hea
   assert.equal(f.requests.length, 2);
 });
 
+test("a refused OpenAI speech model says it was retired; other refusals and servers that take its name are left as they are", async (t) => {
+  let status = 404;
+  const f = await fixture(t, (_request, res) => { if (status === 200) res.end(pcm); else res.writeHead(status).end("secret upstream detail"); });
+  const say = (model) => synthesizeOpenAiSpeech("hello", { env: { OPENAI_API_KEY: "fixture-key" }, endpoint: f.url, model });
+  for (const model of [undefined, "tts-1", "tts-1-hd", "openai/gpt-4o-mini-tts-2025-12-15"]) {
+    await assert.rejects(say(model), (error) => {
+      assert.match(error.message, /HTTP 404; response body omitted\. OpenAI shuts (gpt-4o-mini-tts|tts-1)\S* down on 6 January 2027.*provider=azure/);
+      assert.ok(!error.message.includes("secret"));
+      return true;
+    });
+  }
+  await assert.rejects(say("my-tts-1"), { message: "openai speech HTTP 404; response body omitted" });
+  for (status of [401, 429, 503]) await assert.rejects(say(), { message: `openai speech HTTP ${status}; response body omitted` });
+  status = 200;
+  assert.deepEqual(await say("tts-1"), pcm);
+});
+
 test("daemon tokens honor env aliases, managed symlinks and on-disk rotation without exposing secrets", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "speech-token-"));
   t.after(() => rm(root, { recursive: true, force: true }));
