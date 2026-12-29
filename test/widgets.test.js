@@ -171,6 +171,19 @@ test("an open page is told what changed, by whichever session's server", async (
   assert.deepEqual(mine.errors(id), []);
 });
 
+test("native parts in words: what is chosen by its name, a name with its number, and a table on its own", NATIVE, async () => {
+  const { compile, wordsOf } = await import("../widgets/dist/native.mjs");
+  const ui = `$/pace = ["full"]
+root = Column([
+  Row([Card(Column([Text("Merged"), Text("14")])), Card(Column([Text("Failed"), Text("2")]))]),
+  Tabs([{title: "Week", child: week}]),
+  ChoicePicker("Pace", options=[{label: "Easy", value: "easy"}, {label: "Full speed", value: "full"}], value=$/pace),
+  Text("The end")
+])
+week = Text("| day | runs |\\n|---|---|\\n| Mon | 12 |")`;
+  assert.equal(wordsOf(compile(ui)), "Merged 14 · Failed 2\n\nWeek\n\n| day | runs |\n|---|---|\n| Mon | 12 |\n\nPace: Full speed\nThe end");
+});
+
 test("the server offers the agent its tools and the page its own, and says what is wrong in words", async (t) => {
   const { ask, call } = serve(t, place(t).dir, { WIDGETS_BROWSER: "" });
   assert.deepEqual((await ask("initialize", { protocolVersion: "2025-06-18" })).result.capabilities, { tools: {}, resources: {} });
@@ -278,7 +291,7 @@ test("native parts: the short form is made into A2UI, and what is wrong with it 
   assert.match(tools[0].description, /root = Column/);
   // (Some models send the body they do not use empty.)
   const made = await call("make", { name: "Lisbon", ui: LIST, html: "" });
-  assert.equal(made.content[0].text, "Packing\nCity: Lisbon\n[ ] Passport\n[x] Charger\n(Done)");
+  assert.equal(made.content[0].text, "Packing\nCity: Lisbon\n\n[ ] Passport\n[x] Charger\n\n(Done)");
   const { id } = made.structuredContent;
   const [message, ...more] = made._meta["org.a2ui/ui"].messages;
   assert.deepEqual(more, []);

@@ -75,7 +75,13 @@ function resolve({ components, state }) {
   return { errors, root };
 }
 
-const shown = (value) => (value === undefined || value === null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value));
+// (What is among a property's own, as an option's label, holds its value the same way.)
+const shown = (value) => (value === undefined || value === null ? "" : isObject(value) && "value" in value ? shown(value.value) : typeof value === "object" ? JSON.stringify(value) : String(value));
+/** One under the other: what is more than a line stands apart, or a table would take in what follows. */
+const below = (all) => {
+  const blocks = all.filter(Boolean);
+  return blocks.map((block, index) => (index === 0 ? block : `${`${blocks[index - 1]}${block}`.includes("\n") ? "\n\n" : "\n"}${block}`)).join("");
+};
 // (A worked-out property holds its value, and the path it is written back to.)
 const plain = (props) => Object.fromEntries(Object.entries(props ?? {}).map(([key, held]) => [key, isObject(held) && "value" in held && !isPart(held) ? held.value : held]));
 const isPart = (value) => isObject(value) && "componentId" in value && "props" in value;
@@ -104,12 +110,15 @@ export function wordsOf({ components, state }) {
         return of(shown(props.value));
       case "Button":
         return `(${partsIn(props.child).map(say).join(" ")})`;
-      case "Row":
-        return partsIn(props.children).map(say).filter(Boolean).join(" · ");
+      case "Row": {
+        // A name and its number, one under the other, are one thing here.
+        const each = partsIn(props.children).map(say).filter(Boolean).map((words) => (words.split("\n").length > 2 ? words : words.replace("\n", " ")));
+        return each.some((words) => words.includes("\n")) ? below(each) : each.join(" · ");
+      }
       case "Tabs":
-        return listOf(props.tabs).map((tab) => [shown(tab.title), ...partsIn(tab.child).map(say)].filter(Boolean).join("\n")).join("\n");
+        return below(listOf(props.tabs).map((tab) => below([shown(tab.title), ...partsIn(tab.child).map(say)])));
       default:
-        return partsIn(props).map(say).filter(Boolean).join("\n");
+        return below(partsIn(props).map(say));
     }
   };
   const { root } = resolve({ components, state });
