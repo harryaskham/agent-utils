@@ -698,13 +698,10 @@ iframe{display:block;border:0;width:100%;height:100%;background:var(--bg)}
 <script src="/mail.js" defer></script>
 <script>
 'use strict';
-const {$,el,icon,theme,ago,calm,put}=ag;
+const {$,el,icon,theme,ago,calm,put,rows}=ag;
 const keyOf=c=>c.host+'\u001f'+c.session+'\u001f'+c.request_id;
 const narrow=matchMedia('(max-width:900px)');
 let data=null,etag=null,selected=null,wanted=null,shown=null,tab='choices',drafts={},armed=null,sending=false,offline=false,expired=false,opened=false,pollTimer,liveTimer;
-const parts={};
-/** True once per change of `value`: a view is redrawn only when what it shows changed. */
-function changed(name,value){const text=JSON.stringify(value??null);if(parts[name]===text)return false;parts[name]=text;return true}
 
 async function api(path,body){
   const r=await fetch(path,body===undefined?{credentials:'same-origin',cache:'no-store'}:{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-ag-dash':'1'},body:JSON.stringify(body)});
@@ -749,7 +746,10 @@ function flat(){
 }
 const compact=n=>n>=10000?Math.round(n/1000)+'k':n>=1000?(n/1000).toFixed(1)+'k':String(n);
 /** A tab's count; `more` is the part a phone's bar has no room for. */
-function badge(id,text,cls,more){const b=$(id);b.replaceChildren(...(text===0||text?[String(text),more?el('span',{class:'w',text:more}):null].filter(Boolean):[]));b.className='badge'+(cls?' '+cls:'')}
+function badge(id,text,cls,more){
+  const b=$(id),name='badge'+(cls?' '+cls:'');if(b.className!==name)b.className=name;
+  rows(b,text===0||text?[[text,()=>document.createTextNode(text)],...(more?[[['w',more],()=>el('span',{class:'w',text:more})]]:[])]:[]);
+}
 function render(){
   const items=flat(),waiting=data?.choices?.actionable??0;
   badge('b-choices',waiting||'',waiting?'hot':'');
@@ -763,20 +763,22 @@ function render(){
   const ml=data?.mail;$('tab-mail').hidden=!ml?.enabled;const mp=ml?.idle_pending||ml?.pending||0;badge('b-mail',mp?compact(mp):'',ml?.idle_pending?'hot':'');
   const sb=data?.switchboard;$('tab-switchboard').hidden=!sb?.enabled;badge('b-switchboard',sb?.observed_ms?sb.calls||sb.routed||'':'',sb?.calls?'call':'',sb?.calls?' on call':'');
   window.agTts?.status(data.tts);window.agAnswers?.offer(data.answers);
-  document.title=(waiting?`(${waiting}) `:'')+'ag · fleet';
+  const title=(waiting?`(${waiting}) `:'')+'ag · fleet';if(document.title!==title)document.title=title;
   if(wanted){const hit=items.find(i=>i.choice.host===wanted.host&&i.choice.request_id===wanted.request);if(hit){selected=keyOf(hit.choice);wanted=null;opened=true}}
   if(!items.some(i=>keyOf(i.choice)===selected)){opened=false;selected=(items.find(i=>i.choice.actionable)||items[0])?.choice;selected=selected?keyOf(selected):null}
-  if(changed('rail',[data?.choices,selected]))renderRail(items);
-  renderDetail(items);
-  if(changed('health',[doc,narrow.matches]))renderHealth();
-  if(changed('loops',[lp,data?.loops_refreshing,narrow.matches]))renderLoops();
-  $('health-checked')?.setAttribute('data-ago',data.doctor_ms||0);$('loops-read').dataset.ago=data.loops_ms||0;
+  draw(items);
   for(const name in frames)renderFrame(name);
   live();
 }
+/** The list on show; one that is not is drawn when its tab is opened. */
+function draw(items=flat()){
+  if(tab==='choices'){renderRail(items);renderDetail(items)}
+  else if(tab==='health')renderHealth();
+  else if(tab==='loops')renderLoops();
+}
 const sourceOf=n=>n.source&&n.source!=='paratenic'?n.source:'';
 function renderRail(items){
-  const rail=$('rail');rail.replaceChildren();
+  const list=[],line=(cls,text)=>list.push([[cls,text],()=>el('div',{class:cls,text})]);
   const nodes=(data?.choices?.nodes||[]).slice().sort((a,b)=>(b.agents.length>0)-(a.agents.length>0)||(a.state==='error')-(b.state==='error')||(a.node||a.host).localeCompare(b.node||b.host)||(a.source||'').localeCompare(b.source||''));
   const label=n=>sourceOf(n)?`${n.node} · ${n.source}`:n.host;
   const off=nodes.filter(n=>n.state==='offline').map(label);
@@ -784,20 +786,20 @@ function renderRail(items){
   for(const n of nodes){
     if(!n.agents.length&&n.state!=='error')continue;any=true;
     const count=n.agents.reduce((s,a)=>s+a.choices.filter(c=>c.actionable).length,0);
-    rail.append(el('div',{class:'rnode'+(n.state==='error'?' bad':'')},el('span',{class:'node',text:sourceOf(n)?n.node:n.host}),sourceOf(n)?el('span',{class:'src',text:n.source}):null,el('span',{class:'n',text:n.state==='error'?'failing':String(count)})));
-    if(n.error)rail.append(el('div',{class:'rerr',text:n.error}));
+    list.push([[n.host,n.node,n.source,n.state,count],()=>el('div',{class:'rnode'+(n.state==='error'?' bad':'')},el('span',{class:'node',text:sourceOf(n)?n.node:n.host}),sourceOf(n)?el('span',{class:'src',text:n.source}):null,el('span',{class:'n',text:n.state==='error'?'failing':String(count)}))]);
+    if(n.error)line('rerr',n.error);
     for(const a of n.agents)for(const c of a.choices){
-      const k=keyOf(c);
-      rail.append(el('button',{class:'ritem'+(c.actionable?'':' stale'),'aria-current':String(k===selected),title:c.title,onclick:()=>{pick(c);opened=true;parts.rail=null;render()}},
-        el('span',{class:'t',text:c.title}),el('span',{class:'a',text:[a.title,a.kind&&a.kind!==a.provider?`${a.provider} · ${a.kind}`:a.provider].filter(Boolean).join(' · ')})));
+      const k=keyOf(c),from=[a.title,a.kind&&a.kind!==a.provider?`${a.provider} · ${a.kind}`:a.provider].filter(Boolean).join(' · ');
+      list.push([[k,c.title,!!c.actionable,from],()=>el('button',{class:'ritem'+(c.actionable?'':' stale'),'data-key':k,title:c.title,onclick:()=>{pick(c);opened=true;render()}},
+        el('span',{class:'t',text:c.title}),el('span',{class:'a',text:from}))]);
     }
   }
   const quiet=nodes.filter(n=>!n.agents.length&&n.state==='ok').length;
-  const tail=[];
-  if(!data?.choices)tail.push('querying…');else if(!any)tail.push('all quiet');
-  if(quiet)tail.push(`${quiet} node${quiet===1?'':'s'} with nothing waiting`);
-  if(off.length)tail.push(`${off.length} offline · ${off.join(', ')}`);
-  for(const line of tail)rail.append(el('div',{class:'rquiet',text:line}));
+  if(!data?.choices)line('rquiet','querying…');else if(!any)line('rquiet','all quiet');
+  if(quiet)line('rquiet',`${quiet} node${quiet===1?'':'s'} with nothing waiting`);
+  if(off.length)line('rquiet',`${off.length} offline · ${off.join(', ')}`);
+  rows($('rail'),list);
+  for(const b of $('rail').querySelectorAll('.ritem'))b.setAttribute('aria-current',String(b.dataset.key===selected));
   $('choices').classList.toggle('none',!items.length);$('choices').classList.toggle('open',opened&&!!items.length);
 }
 function renderDetail(items,force){
@@ -812,7 +814,7 @@ function renderDetail(items,force){
   const{agent:a,choice:c}=item;const draft=drafts[selected]??={answers:{},free:{}};
   const w=el('div',{class:'q-wrap'});d.append(w);
   const at=items.indexOf(item);
-  w.append(el('div',{class:'backrow'},el('button',{class:'ghost',onclick:()=>{opened=false;parts.rail=null;render()}},icon('left'),'Questions'),el('span',{class:'spacer'}),el('span',{class:'n',text:`${at+1} / ${items.length}`}),
+  w.append(el('div',{class:'backrow'},el('button',{class:'ghost',onclick:()=>{opened=false;render()}},icon('left'),'Questions'),el('span',{class:'spacer'}),el('span',{class:'n',text:`${at+1} / ${items.length}`}),
     el('button',{class:'icon ghost','aria-label':'Previous question',disabled:at===0,onclick:()=>step(-1)},icon('left')),el('button',{class:'icon ghost','aria-label':'Next question',disabled:at===items.length-1,onclick:()=>step(1)},icon('right'))));
   const where=c.host.replace(/-(pi-daemon|pi-bridge)$/,' · $1');
   w.append(el('div',{class:'who'},el('b',{text:a.title}),el('span',{class:'node host',text:where}),el('span',{text:a.kind&&a.kind!==a.provider?`${a.provider} · ${a.kind}`:a.provider})));
@@ -854,7 +856,7 @@ function renderDetail(items,force){
   w.append(actions);
   const r=draft.receipt;if(r)showReceipt(r.text,r.kind);
 }
-function step(by){const items=flat(),at=items.findIndex(i=>keyOf(i.choice)===selected),next=items[Math.max(0,Math.min(items.length-1,at+by))];if(next){pick(next.choice);parts.rail=null;render()}}
+function step(by){const items=flat(),at=items.findIndex(i=>keyOf(i.choice)===selected),next=items[Math.max(0,Math.min(items.length-1,at+by))];if(next){pick(next.choice);render()}}
 function showReceipt(text,kind){const r=$('receipt');if(r){r.textContent=text;r.className='receipt '+kind}}
 async function submit(item,response){
   if(sending)return;const c=item.choice;const draft=drafts[keyOf(c)]??={answers:{},free:{}};
@@ -878,44 +880,44 @@ async function submit(item,response){
 const worst={error:0,warn:1,offline:2,skip:3,ok:4};
 function summary(text){const at=text.indexOf(' · ');return at<0?[el('b',{text})]:[el('b',{text:text.slice(0,at)}),text.slice(at)]}
 function renderHealth(){
-  const bar=$('health-bar'),body=$('health-body'),doc=data?.doctor;bar.replaceChildren();body.replaceChildren();
-  if(!doc){body.append(el('div',{class:'empty'},icon('health'),el('strong',{text:'Checking the fleet…'})));return}
-  const k=doc.counts,stat=(n,word,cls)=>n?el('span',{class:'stat '+(cls||'')},el('span',{class:'dot '+(cls||'ok')}),el('b',{text:n}),word):null;
-  bar.append(...[el('span',{class:'stat'},el('b',{text:doc.nodes.length}),'nodes'),stat(k.error,'failing','bad'),stat(k.warn,'warning','warn'),stat(k.ok,'ok'),stat(k.offline,'offline','off'),
-    k.input_needed_sessions?el('span',{class:'stat warn'},el('b',{text:k.input_needed_sessions}),k.input_needed_sessions===1?'session waiting':'sessions waiting'):null,
-    el('span',{class:'spacer'}),el('span',{class:'stat',id:'health-checked','data-pre':'checked ','data-ago':data.doctor_ms||0})].filter(Boolean));
+  const bar=$('health-bar'),body=$('health-body'),doc=data?.doctor;
+  if(!doc){rows(bar,[]);rows(body,[['none',()=>el('div',{class:'empty'},icon('health'),el('strong',{text:'Checking the fleet…'}))]]);return}
+  const k=doc.counts,stat=(n,word,cls,dot=true)=>n?[[n,word],()=>el('span',{class:'stat'+(cls?' '+cls:'')},dot?el('span',{class:'dot '+(cls||'ok')}):null,el('b',{text:n}),word)]:null;
+  rows(bar,[stat(doc.nodes.length,'nodes','',false),stat(k.error,'failing','bad'),stat(k.warn,'warning','warn'),stat(k.ok,'ok'),stat(k.offline,'offline','off'),
+    stat(k.input_needed_sessions,k.input_needed_sessions===1?'session waiting':'sessions waiting','warn',false),
+    ['spacer',()=>el('span',{class:'spacer'})],['checked',()=>el('span',{class:'stat',id:'health-checked','data-pre':'checked '})]].filter(Boolean));
+  $('health-checked').dataset.ago=data.doctor_ms||0;
   const order={error:0,warn:1,ok:2,skip:3,offline:4};
   const nodes=doc.nodes.slice().sort((a,b)=>order[a.status]-order[b.status]||a.host.localeCompare(b.host));
   const detail=c=>c.detail?JSON.stringify(c.detail,null,1):'';
   if(narrow.matches){
-    for(const n of nodes){
+    rows(body,nodes.map(n=>[[n.host,n.status,n.checks.map(c=>[c.name,c.status,c.summary])],()=>{
       const lead=n.checks.find(c=>worst[c.status]<3)||n.checks.find(c=>c.status==='ok')||n.checks[0];
       const d=el('details',{class:'hd '+n.status},el('summary',{},el('span',{class:'dot '+n.status}),el('b',{text:n.host}),el('span',{text:lead?(lead.status==='ok'?'':lead.name+' · ')+lead.summary:''})));
       d.append(el('dl',{},...n.checks.flatMap(c=>[el('dt',{text:c.name}),el('dd',{class:'hc '+c.status},...summary(c.summary))])));
-      body.append(d);
-    }
+      return d;
+    }]));
     return;
   }
   // Columns are the checks any node has; a node that is down says so once.
   const cols=[];for(const n of doc.nodes)for(const c of n.checks)if(c.name!=='node'&&!cols.includes(c.name))cols.push(c.name);
-  const grid=el('div',{class:'hm',style:`--cols:${cols.length}`},el('div',{class:'hr head'},el('span',{class:'label',text:'node'}),...cols.map(c=>el('span',{class:'label',text:c}))));
-  for(const n of nodes){
-    const row=el('div',{class:'hr '+n.status},el('span',{class:'hn'},el('span',{class:'dot '+n.status}),n.host));
-    let down=n.checks.find(c=>c.name==='node');
-    for(const name of cols){
-      const c=n.checks.find(c=>c.name===name);
-      if(c)row.append(el('span',{class:'hc '+c.status,title:detail(c)},...summary(c.summary)));
-      else if(down){row.append(el('span',{class:'hc '+down.status,title:detail(down)},...summary(down.summary)));down=null}
-      else row.append(el('span',{class:'hc'}));
-    }
-    grid.append(row);
-  }
-  body.append(grid);
+  rows(body,[[['grid',cols],()=>el('div',{class:'hm',style:`--cols:${cols.length}`},el('div',{class:'hr head'},el('span',{class:'label',text:'node'}),...cols.map(c=>el('span',{class:'label',text:c}))))]]);
+  const grid=body.firstChild,head=grid.firstChild;
+  rows(grid,[['head',()=>head],...nodes.map(n=>[['node',n.host,n.status],()=>el('div',{class:'hr '+n.status})])]);
+  // A read changes some cells of a node, seldom all of them; what a cell says when pointed at is written into it.
+  nodes.forEach((n,i)=>{
+    let down=n.checks.find(c=>c.name==='node');const tips=[''],row=grid.children[i+1];
+    const cell=(name,c)=>{tips.push(c?detail(c):'');return[[name,c?.status,c?.summary],()=>c?el('span',{class:'hc '+c.status},...summary(c.summary)):el('span',{class:'hc'})]};
+    rows(row,[['host',()=>el('span',{class:'hn'},el('span',{class:'dot '+n.status}),n.host)],...cols.map(name=>{
+      const c=n.checks.find(c=>c.name===name);if(c||!down)return cell(name,c);
+      const said=cell(name,down);down=null;return said;
+    })]);
+    tips.forEach((tip,j)=>{if(row.children[j].title!==tip)row.children[j].title=tip});
+  });
 }
 // Loops, schedules and goals in pi-daemon sessions (/loop, /after, /cron, /goal), read every
 // couple of minutes: a rough overview. Countdowns tick here between reads.
 const span=ms=>{const s=Math.max(0,Math.round(ms/1000));if(s<60)return s+'s';const m=Math.round(s/60);if(m<60)return m+'m';const h=Math.floor(m/60),r=m%60;if(h<24)return r?`${h}h${r}m`:h+'h';const d=Math.floor(h/24);return h%24?`${d}d${h%24}h`:d+'d'};
-function nextAt(l,now){if(l.kind==='loop'&&l.interval_secs&&l.started_at_ms){const iv=l.interval_secs*1000;return l.started_at_ms+(Math.floor(Math.max(0,now-l.started_at_ms)/iv)+1)*iv}return l.next_at_ms}
 let armedLoop=null,armedTimer=0;
 /** Stop a loop, schedule or goal (pressed twice), or resume a paused goal. */
 async function loopAct(n,x,l,action){
@@ -928,7 +930,7 @@ async function loopAct(n,x,l,action){
     const one=r.receipts?.[0];
     if(one?.ok)toast(`${action==='stop'?'Stopped':'Resumed'} ${what}`);else toast(`${what}: ${one?.error||one?.notices?.[0]||'refused'}`,'bad');
   }catch(e){toast(`${what}: ${e.message==='auth'?'Session expired':e.message}`,'bad')}
-  parts.loops=null;setTimeout(()=>poll(),600);
+  renderLoops();setTimeout(()=>poll(),600);
 }
 function schedule(l){
   if(l.kind==='goal')return`goal · ${l.nudges||0}/${l.max_nudges||'?'} nudges`;
@@ -937,42 +939,47 @@ function schedule(l){
   return`every ${span((l.interval_secs||0)*1000)}`+(l.steer?' · steer':'');
 }
 // (Where the reader asked for no motion, the last minute is not counted down by the second: see `calm` in ui.js.)
-function tickLoops(){const now=Date.now();for(const e of document.querySelectorAll('#loops .next[data-at]')){const at=Number(e.dataset.at);put(e,at>now?(calm.matches&&at-now<60000?'in under a minute':'in '+span(at-now)):'due')}}
+// A loop runs each `data-every` from `data-at`; the others run at `data-at`.
+function tickLoops(){if(tab!=='loops')return;const now=Date.now();for(const e of document.querySelectorAll('#loops .next[data-at]')){let at=Number(e.dataset.at);const every=Number(e.dataset.every);if(every)at+=(Math.floor(Math.max(0,now-at)/every)+1)*every;put(e,at>now?(calm.matches&&at-now<60000?'in under a minute':'in '+span(at-now)):'due')}}
 function renderLoops(){
-  const h=$('loops-body');h.replaceChildren();const lp=data?.loops;
+  const h=$('loops-body'),lp=data?.loops,list=[],add=(what,draw)=>list.push([what,draw]);
+  $('loops-read').dataset.ago=data?.loops_ms||0;
   $('loops-refresh').disabled=!lp||!!data.loops_refreshing;$('loops-refresh').classList.toggle('spin',!!data?.loops_refreshing);
-  if(!lp){$('loops-count').textContent=$('loops-goals').textContent='';h.append(el('div',{class:'empty'},icon('loops'),el('strong',{text:'Reading loops…'})));return}
-  $('loops-count').replaceChildren(el('b',{text:lp.loops}),lp.loops===1?'loop':'loops');$('loops-goals').replaceChildren(el('b',{text:lp.goals}),lp.goals===1?'goal':'goals');
+  const count=(id,n,word)=>rows($(id),n===undefined?[]:[[n,()=>el('b',{text:n})],[word,()=>document.createTextNode(word)]]);
+  count('loops-count',lp?.loops,lp?.loops===1?'loop':'loops');count('loops-goals',lp?.goals,lp?.goals===1?'goal':'goals');
+  if(!lp){rows(h,[['none',()=>el('div',{class:'empty'},icon('loops'),el('strong',{text:'Reading loops…'}))]]);return}
   const offline=lp.nodes.filter(n=>n.state==='offline');
   $('loops-read').dataset.pre='read ';$('loops-read').title=offline.length?'Offline: '+offline.map(n=>n.host).join(', '):'All sessions';
   const q=$('loops-search').value.trim().toLocaleLowerCase();
   const unchecked=lp.nodes.reduce((n,x)=>n+(x.unchecked||0),0);
-  if(unchecked)h.append(el('div',{class:'lnode'},el('span',{class:'n',text:`${unchecked} sessions unchecked`})));
-  if(offline.length&&!q)h.append(el('div',{class:'lnode'},el('span',{class:'n',text:`${offline.length} offline`,title:$('loops-read').title})));
+  if(unchecked)add(['unchecked',unchecked],()=>el('div',{class:'lnode'},el('span',{class:'n',text:`${unchecked} sessions unchecked`})));
+  if(offline.length&&!q)add(['off',offline.map(n=>n.host)],()=>el('div',{class:'lnode'},el('span',{class:'n',text:`${offline.length} offline`,title:$('loops-read').title})));
   const hit=(n,x,l)=>!q||[n.host,x.title,x.session_id,x.cwd,l.prompt,schedule(l)].some(v=>v&&v.toLocaleLowerCase().includes(q));
   let any=false;
   for(const n of lp.nodes.filter(n=>n.state==='error'||n.unreadable||n.sessions.length).sort((a,b)=>a.host.localeCompare(b.host))){
     const sessions=n.sessions.map(x=>({x,loops:x.loops.filter(l=>hit(n,x,l))})).filter(s=>s.loops.length);
     if(!sessions.length&&((n.state!=='error'&&!n.unreadable)||q))continue;any=true;
-    const count=sessions.reduce((s,x)=>s+x.loops.length,0);
-    h.append(el('div',{class:'lnode'+(n.state==='error'||n.unreadable?' error':'')},el('span',{class:'node',text:n.host}),el('span',{class:'n',text:n.state==='error'?n.error||'failing':`${count} live`+(n.unreadable?` · ${n.unreadable} unreadable`:'')})));
-    for(const{x,loops}of sessions){
+    const bad=n.state==='error'||!!n.unreadable,live=sessions.reduce((s,x)=>s+x.loops.length,0),says=n.state==='error'?n.error||'failing':`${live} live`+(n.unreadable?` · ${n.unreadable} unreadable`:'');
+    add(['node',n.host,bad,says],()=>el('div',{class:'lnode'+(bad?' error':'')},el('span',{class:'node',text:n.host}),el('span',{class:'n',text:says})));
+    for(const{x,loops}of sessions)add([n.host,x.session_id,x.title,x.cwd,!!x.working,loops.map(l=>[l.number,l.kind,l.prompt,l.paused,schedule(l),l.kind==='loop'&&l.started_at_ms||l.next_at_ms,armedLoop===`${n.host}/${x.session_id}#${l.number}`])],()=>{
       const card=el('div',{class:'lsess'},el('h4',{},x.title||x.session_id,x.working?el('span',{class:'busy'},el('span',{class:'dot warn'}),'working'):null,el('span',{class:'cwd',text:x.cwd})));
       for(const l of loops){
-        const at=nextAt(l,Date.now()),armed=armedLoop===`${n.host}/${x.session_id}#${l.number}`,name=`${l.kind} #${l.number}`;
+        const every=l.kind==='loop'&&l.started_at_ms&&l.interval_secs?l.interval_secs*1000:null,armed=armedLoop===`${n.host}/${x.session_id}#${l.number}`,name=`${l.kind} #${l.number}`;
         const act=el('span',{class:'act'},
           l.paused?el('button',{title:`Nudge the agent toward goal #${l.number} again`,onclick:()=>loopAct(n,x,l,'resume')},'Resume'):null,
           armed?el('button',{class:'armed','aria-label':`Confirm: stop ${name}`,onclick:()=>loopAct(n,x,l,'stop')},'Stop?'):el('button',{class:'icon','aria-label':`Stop ${name}`,title:`Stop ${name}`,onclick:()=>loopAct(n,x,l,'stop')},icon('stop')));
         card.append(el('div',{class:'lrow','data-kind':l.kind},el('span',{class:'num',text:'#'+l.number}),el('span',{class:'sched','data-kind':l.kind,text:schedule(l)}),
-          l.paused?el('span',{class:'next paused',title:'Paused: '+l.paused,text:'paused'}):el('span',{class:'next','data-at':at||null,text:l.kind==='goal'?'when idle':''}),
+          l.paused?el('span',{class:'next paused',title:'Paused: '+l.paused,text:'paused'}):el('span',{class:'next','data-at':(every?l.started_at_ms:l.next_at_ms)||null,'data-every':every,text:l.kind==='goal'?'when idle':''}),
           el('span',{class:'prompt',title:l.prompt,text:l.prompt}),act));
       }
-      h.append(card);
-    }
+      return card;
+    });
   }
-  if(!any)h.append(el('div',{class:'empty'},icon('loops'),el('strong',{text:q?'No loop matches':unchecked?'No loops found yet':'No loops running'}),q?null:el('span',{class:'mono',text:'/loop 10m <prompt> · /after · /cron · /goal'})));
-  const off=lp.nodes.filter(n=>n.state==='offline').map(n=>n.host);
-  if(off.length&&!q)h.append(el('div',{class:'loff',text:'offline · '+off.join(', ')}));
+  const none=q?'No loop matches':unchecked?'No loops found yet':'No loops running';
+  if(!any)add(['none',none],()=>el('div',{class:'empty'},icon('loops'),el('strong',{text:none}),q?null:el('span',{class:'mono',text:'/loop 10m <prompt> · /after · /cron · /goal'})));
+  const off='offline · '+offline.map(n=>n.host).join(', ');
+  if(offline.length&&!q)add(['loff',off],()=>el('div',{class:'loff',text:off}));
+  rows(h,list);
   tickLoops();
 }
 // Images, audio and canvases are viewers in a frame. Each is framed when its
@@ -1024,7 +1031,7 @@ const views=['choices','health','mail','sessions','loops','tts','switchboard','i
 function show(name){
   tab=name;document.body.classList.remove('immersive');for(const t of views){$('tab-'+t).setAttribute('aria-selected',String(t===name));$('tab-'+t).tabIndex=t===name?0:-1;$(t).hidden=t!==name}
   window.agTts?.visibility(name==='tts');window.agAnswers?.visibility(name==='tts');window.agSwitchboard?.visibility(name==='switchboard');window.agSessions?.visibility(name==='sessions');window.agMail?.visibility(name==='mail');
-  if(frames[name]&&data)renderFrame(name);
+  if(data){if(frames[name])renderFrame(name);else draw();live()}
 }
 // It opens on Sessions, whose first rows are the agents that stopped short
 // (Choices where this dash serves no sessions). Deep links: #choices, #health, #sessions, #loops, #tts, #switchboard, #images, #audio, #canvases, and
@@ -1044,7 +1051,7 @@ $('loops-refresh').onclick=()=>api('/api/refresh',{what:['loops']}).then(()=>set
 $('loops-search').oninput=()=>renderLoops();
 $('sb-tools-toggle').onclick=()=>{const open=$('sb-tools').classList.toggle('open');$('sb-tools-toggle').setAttribute('aria-expanded',String(open))};
 theme.button($('theme'));
-narrow.addEventListener('change',()=>{if(data){parts.health=parts.loops=null;render()}});
+narrow.addEventListener('change',()=>{if(data)render()});
 document.addEventListener('keydown',e=>{
   if(expired)return;
   if(e.target.matches('input,textarea,select')||e.metaKey||e.ctrlKey||e.altKey)return;
