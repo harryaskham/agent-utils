@@ -10,5 +10,8 @@
     "@a2ui/markdown-it": "0.2.7",
     "@a2ui/web_core": "0.19.1",
     "esbuild": "0.25.0"
+  },
+  "overrides": {
+    "zod": "4.6.7"
   }
 }
