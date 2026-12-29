@@ -183,7 +183,12 @@ function harness({ env: extraEnv = {}, behaviours = { pacat: drainingSink, ffmpe
 }
 
 test("extension registers explicit share/control tools and /audio-* commands without taking /audio", async () => {
-  const h = await harness();
+  // Which tools are offered is said here, not left to the Pi that happens to be installed.
+  const next = await harness({ env: { AGENT_UTILS_NEXT_TOOLS: "1" } });
+  try {
+    assert.deepEqual([...next.tools.keys()].sort(), ["audio_describe", "audio_reel", "audio_share", "video_describe"]);
+  } finally { await next.cleanup(); }
+  const h = await harness({ env: { AGENT_UTILS_NEXT_TOOLS: "0" } });
   try {
     assert.deepEqual([...h.tools.keys()].sort(), ["audio_describe", "audio_reel", "audio_share"]);
     for (const name of ["audio-reel", "audio-player", "audio-play", "audio-pause", "audio-resume", "audio-toggle", "audio-stop", "audio-next", "audio-prev", "audio-seek", "audio-volume", "audio-repeat", "audio-output", "audio-add", "audio-remove", "audio-show", "audio-hide", "audio-clear", "audio-status"]) {

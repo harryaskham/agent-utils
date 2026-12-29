@@ -93,12 +93,18 @@ test("the Durable tools module adapts agent-utils' TUI tools for pi-daemon sessi
   assert.ok(search.parameters.properties.query);
 });
 
-test("AGENT_UTILS_DURABLE_TOOLS adds and removes tool families", async () => {
+test("AGENT_UTILS_DURABLE_TOOLS adds and removes tool families", async (t) => {
   const { defaultToolFamilies, selectToolFamilies } = await import("../extensions/durable/tools.mjs");
   assert.deepEqual(defaultToolFamilies("linux", false), ["web-search", "android"]);
   assert.deepEqual(defaultToolFamilies("darwin", false), ["web-search", "android", "macos-native"]);
   // A new tool waits for the next Pi update; a host may name it before.
   assert.deepEqual(defaultToolFamilies("linux", true), ["web-search", "android", "end-quietly"]);
+  const before = process.env.AGENT_UTILS_NEXT_TOOLS;
+  t.after(() => { if (before === undefined) delete process.env.AGENT_UTILS_NEXT_TOOLS; else process.env.AGENT_UTILS_NEXT_TOOLS = before; });
+  process.env.AGENT_UTILS_NEXT_TOOLS = "1";
+  assert.deepEqual(selectToolFamilies("", "linux").families, ["web-search", "android", "end-quietly"]);
+  assert.deepEqual(selectToolFamilies("-end-quietly", "linux").families, ["web-search", "android"]);
+  process.env.AGENT_UTILS_NEXT_TOOLS = "0";
   assert.ok(selectToolFamilies("+end-quietly", "linux").families.includes("end-quietly"));
   assert.deepEqual(selectToolFamilies("", "linux"), { families: ["web-search", "android"], named: new Set(), unknown: [] });
   assert.deepEqual(selectToolFamilies("+macos-native, -android web-search,nope", "linux"), {

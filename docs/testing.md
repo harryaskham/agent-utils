@@ -23,6 +23,10 @@ module or concern.
 
 `.github/workflows/ci.yml` runs `npm test`, `npm run check`, and the Rust suite on
 every change — so a red test or an out-of-sync `docs/index.html` blocks the merge.
+The JS job first installs the dependencies, Pi's packages at the version the fleet
+runs (`PI_HOST_VERSION` in the workflow: raise it with each Pi update) and ffmpeg.
+It fails if a test still skips for want of one of them. Tests that need a live Pi,
+a real Herdr or `gfxsh` skip there and are run by hand.
 The coverage commands (`test:coverage`, `test:coverage:summary`) are **local
 developer aids only**: they are not wired into CI and enforce no coverage
 threshold, so they never gate a merge.

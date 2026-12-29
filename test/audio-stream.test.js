@@ -333,7 +333,7 @@ test("durable hooks only flush their conversation, retain overflow steers and st
 });
 
 test("loop sticks to the last good audio through a partial write, then picks up an atomic replacement", {
-  skip: spawnSync("ffmpeg", ["-version"]).status !== 0, timeout: 8000,
+  skip: spawnSync("ffmpeg", ["-version"]).status !== 0 && "needs ffmpeg", timeout: 8000,
 }, async (t) => {
   const cwd = await temp(t);
   const config = audioCommand("loop test.wav", { ...quiet, cwd });
