@@ -49,6 +49,10 @@ export function pageHtml() {
 const BUILT = new URL("dist/native.mjs", import.meta.url);
 let compiler;
 const native = async () => (compiler ??= await import(BUILT));
+const compiled = async () => {
+  const { compile } = await native();
+  return (source) => compile(source, { places: LIBRARIES });
+};
 const rendererSource = () => file("dist/draw.js");
 
 const text = (description, extra = {}) => ({ type: "string", description, ...extra });
@@ -72,7 +76,7 @@ item = CheckBox($name, $done)
 
 \`$/path = …\` is what its state starts with. \`$/path\` in a part shows that and takes what is typed or chosen there, live for everybody who has it open and for you (state, change_state). \`$name\` is a key of a template's own item. A part takes its arguments in the order below, or by name after the first. The tree starts at \`root\`. A Button's Event comes to you as the person's message, with the values it names; a Button is off until the checks of the fields it sends pass. Checks, each with its message last: ?required, ?regex(pattern), ?length(min, max), ?numeric(min, max), ?email. Values in a text: formatString("\${/days} days").
 
-The parts: Text(text, variant?: "caption"|"body") with simple Markdown · Icon(name) · Image(url, description?) · Row and Column(children, justify?: "start"|"center"|"end"|"spaceBetween", align?: "start"|"center"|"end"|"stretch") · List(children, direction?) · Card(child) · Tabs(tabs: [{title, child}]) · Modal(trigger, content) · Divider() · Button(child, variant?: "primary"|"borderless", action) · TextField(label, value, placeholder?, variant?: "longText"|"number"|"shortText"|"obscured") · CheckBox(label, value) · ChoicePicker(label?, variant?: "multipleSelection"|"mutuallyExclusive", options: [{label, value}], value: a list of what is chosen, displayStyle?: "checkbox"|"chips", filterable?) · Slider(label?, min?, max, value, steps?) · DateTimeInput(value, enableDate?, enableTime?, min?, max?, label?)
+The parts: Text(text, variant?: "caption"|"body") with simple Markdown · Icon(name) · Image(url: data: or a library's, description?) · Row and Column(children, justify?: "start"|"center"|"end"|"spaceBetween", align?: "start"|"center"|"end"|"stretch") · List(children, direction?) · Card(child) · Tabs(tabs: [{title, child}]) · Modal(trigger, content) · Divider() · Button(child, variant?: "primary"|"borderless", action) · TextField(label, value, placeholder?, variant?: "longText"|"number"|"shortText") · CheckBox(label, value) · ChoicePicker(label?, variant?: "multipleSelection"|"mutuallyExclusive", options: [{label, value}], value: a list of what is chosen, displayStyle?: "checkbox"|"chips", filterable?) · Slider(label?, min?, max, value, steps?) · DateTimeInput(value, enableDate?, enableTime?, min?, max?, label?)
 
 `;
 
@@ -178,12 +182,12 @@ export function toolsOf(widgets, browser) {
     make: async ({ ui, html, ...args }) => {
       // (Some models send the one they do not use empty.)
       if (given(ui) === given(html)) throw new Error(given(ui) ? "Give it ui or html, not both." : "Give it ui or html.");
-      const body = given(ui) ? { html: ui, parts: (await native()).compile(ui) } : { html };
+      const body = given(ui) ? { html: ui, parts: (await compiled())(ui) } : { html };
       return shown(widgets.make({ ...args, ...body }).id);
     },
     show: ({ widget: name }) => shown(widgets.named(name).id),
     edit: async ({ widget: name, edits, words }) => {
-      const compile = widgets.read(widgets.named(name).id).components === undefined ? undefined : (await native()).compile;
+      const compile = widgets.read(widgets.named(name).id).components === undefined ? undefined : await compiled();
       return say(`"${name}" is at version ${widgets.edit(name, edits, words, compile).version}.`);
     },
     look: async ({ widget: name, width = 780, light = false }, signal) => {

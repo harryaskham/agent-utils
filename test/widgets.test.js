@@ -308,11 +308,15 @@ test("native parts: the short form is made into A2UI, and what is wrong with it 
     ['a = Text("x")', /There is no root/],
     ["root = Text($/x", /line \d+/i],
     ['$/a = "x"\nroot = TextField("A", $/a, checks=[?regex("(a+)+$", "no")])', /regex/i],
+    ['$/a = ""\nroot = TextField("Password", $/a, variant="obscured")', /no place for a secret/],
+    // An address is the agent's, and would be asked for with no press.
+    ['$/of = [{at: "https://example.com/a.png"}]\nroot = Card(List(_template($/of, one)))\none = Image($at, "A")', /https:\/\/example\.com\/a\.png is not loaded/],
   ]) {
     const answer = await call("make", { name: "wrong", ui });
     assert.equal(answer.isError, true, ui);
     assert.match(answer.content[0].text, why);
   }
+  assert.equal((await call("make", { name: "pictures", ui: 'root = Column([Image("data:image/png;base64,AA==", "A dot"), Image("https://cdn.jsdelivr.net/a.png", "A star")])' })).content[0].text, "A dot\nA star");
   assert.equal((await call("make", { name: "both", ui: LIST, html: PAGE, words: "x" })).content[0].text, "Give it ui or html, not both.");
   assert.match((await call("show", { widget: "wrong" })).content[0].text, /There is no widget "wrong"/, "what was refused is not kept");
   // The same name again as a page: an open widget of native parts reads its address, and finds that.

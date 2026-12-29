@@ -99,7 +99,6 @@ export function wordsOf({ components, state }) {
       case "ChoicePicker":
         return of(listOf(props.options).filter((option) => listOf(props.value).includes(option.value)).map((option) => shown(option.label)).join(", ") || "nothing chosen");
       case "TextField":
-        return of(props.variant === "obscured" && shown(props.value) !== "" ? "…" : shown(props.value));
       case "Slider":
       case "DateTimeInput":
         return of(shown(props.value));
@@ -118,8 +117,27 @@ export function wordsOf({ components, state }) {
   return lines.join("\n").trim();
 }
 
+/** What the parts may not be, though A2UI has it: `places` are where pictures and sounds may come from beside `data:`. */
+function refusalsOf(root, places) {
+  const errors = [];
+  const seen = new Set();
+  const look = (part) => {
+    if (seen.has(part)) return;
+    seen.add(part);
+    const { url, posterUrl, variant, ...props } = plain(part.props.value);
+    // What is typed is everybody's and the agent's, and kept: no place for a secret, whatever it looks like.
+    if (part.type === "TextField" && variant === "obscured") errors.push(`${part.componentId}: a widget is no place for a secret. What is typed in it is kept in clear, and you and everybody who has it open see it.`);
+    for (const address of [url, posterUrl]) {
+      if (typeof address === "string" && address !== "" && !address.startsWith("data:") && !places.some((place) => address.startsWith(`${place}/`))) errors.push(`${part.componentId}: ${address.slice(0, 100)} is not loaded. Its address is data:, or one of ${places.join(", ")}.`);
+    }
+    partsIn(props).forEach(look);
+  };
+  look(root);
+  return errors;
+}
+
 /** The parts and the first state of what an agent wrote. Throws with what is wrong. */
-export function compile(source) {
+export function compile(source, { places = [] } = {}) {
   const text = source.replace(/<\/?a2ui>/g, "").replace(/^\s*surface\([^)]*\)\s*$/gm, "");
   if (!/^\s*root\s*=/m.test(text)) throw new Refused(["There is no root: the tree starts at `root = …`."]);
   let created;
@@ -132,7 +150,8 @@ export function compile(source) {
   if (created?.components === undefined) throw new Refused(["There is nothing to show."]);
   const components = holdButtons(created.components);
   const state = created.dataModel ?? {};
-  const { errors } = resolve({ components, state });
+  const { errors, root } = resolve({ components, state });
+  if (errors.length === 0) errors.push(...refusalsOf(root, places));
   if (errors.length > 0) throw new Refused(errors);
   return { components, state };
 }

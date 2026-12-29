@@ -65,6 +65,10 @@ them needs four things:
 4. **A press** (A2UI's `action`) is something the person says: `userMessage` or else the event's `name`, an empty line,
    and `{"widget": name, "event": name, …context}` as JSON.
 
+**Pictures and sounds:** their addresses are the agent's, and a client would load them with no press. So load only
+`data:`, the session's own media, and the places the server's page names in its `csp`. For anything else show the
+description. The server refuses such an address in a new widget, and a later change of the state can still bring one.
+
 A client that has only pages shows the server's page, which draws the same parts with A2UI's own web renderer in the
 app's colours.
 
