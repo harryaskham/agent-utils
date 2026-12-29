@@ -1,33 +1,76 @@
 # Widgets
 
-Pages an agent makes for a person, live in the chat: a chart, a 3D scene, a board, a form, a game.
-Whatever HTML can be, from any model, and shared: what the person moves the agent sees, and the other
-way round.
+Things an agent makes for a person, live in the chat, from any model, and shared: what the person moves the
+agent sees, and the other way round. A widget has one of two bodies:
+
+- **A page**: a chart, a 3D scene, a board, a game, whatever HTML can be.
+- **Native parts**: a form, a choice, a list to tick off, a status with buttons. Every app draws them in its own
+  style, also where no page can be shown (a terminal, a watch). They are [A2UI 1.0](https://a2ui.org).
 
 ## Use
 
-**A person** asks for something to see or try. The agent's page stands in the chat as its words until it is
-pressed, then it runs there, or in the whole window.
+**A person** asks for something to see or try. A page stands in the chat as its words until it is pressed, then it
+runs there, or in the whole window. Native parts run nothing of the agent's, so an app may draw them at once.
 
 **An agent** has these tools of the MCP server `widgets`:
 
 | Tool | What it does |
 |---|---|
-| `make` | A page, by a name: its title, and what the agent calls it later. The same name again is its next version. |
+| `make` | A widget, by a name: its title, and what the agent calls it later. `ui` is native parts, `html` a page. The same name again is its next version. |
 | `look` | A picture of it as it looks now, 780 or 390 wide, and what went wrong in it. Only where the machine has Chromium. |
-| `edit` | Exact replacements in its HTML: the next version. Where it is open it changes at once. |
-| `state`, `change_state` | The state the page shares, and a merge patch to it (RFC 7386). |
+| `edit` | Exact replacements in its `ui` or `html`: the next version. Where it is open it changes at once. |
+| `state`, `change_state` | The state the widget shares, and values at paths to change in it: `{"/items/0/done": true}`. |
 | `show` | It again, at the end of the chat. |
-| `read` | Its HTML, the newest version or an older one. |
+| `read` | Its `ui` or `html`, the newest version or an older one. |
 
 A page's own script has `pi`: `pi.state`, `pi.watch()`, `pi.change()`, `pi.send()`, `pi.download()`, `pi.open()`,
 `pi.fullscreen()` and `pi.theme`. `make`'s description says how each works.
+
+Native parts are written in A2UI's short form (Express), which `make`'s description teaches with one example:
+
+```
+$/city = "Lisbon"
+root = Column([
+  TextField("City", $/city, checks=[?required("Where to?")]),
+  Button(Text("Done"), action=Event("packed", {city: $/city}, userMessage="I have packed"), variant="primary")
+])
+```
+
+The server makes A2UI's JSON of it, and refuses what a client could not draw, in words the agent can act on. A
+Button is given the checks of the fields it sends: A2UI's own rule is that a field's check only says what is wrong,
+and every model we tried expected the Button to wait.
+
+**What a new version does to the state:** what it says anew is new, and the rest stays as people left it. An edit
+that would undo what somebody changed since is refused, and says to use `change_state`.
 
 ## Where it shows
 
 The server follows the MCP Apps standard (`ui://widgets/page`), so any client that does shows its pages.
 pi-daemon passes them on over `/chord` and AHP, and its `/web` shows them. Where a client shows none (a
-terminal, a watch), the person reads the words `make` was given, which is why they are required.
+terminal, a watch), the person reads the words `make` was given, which is why a page must have them. Native parts
+are put into words by the server.
+
+Native parts follow [A2UI's extension for MCP](https://github.com/a2ui-project/a2ui) beside it. A client that draws
+them needs four things:
+
+1. **What to draw** is in the call's result, `_meta["org.a2ui/ui"].messages`: one `createSurface`, with the state as it
+   was then. One of more than 200 KiB is at `_meta["org.a2ui/ui"].resourceUri` instead.
+2. **What it is now** is at `a2ui://widgets/<id>` (`resources/read`), again as one `createSurface`. An error there says
+   that the widget is a page by now, or not on this machine.
+3. **What stays the same for everybody** is in `createSurface.metadata.extensions.agent_utils_shared`: the `id`,
+   the `uri` above, the `version` and `revision` it is at, and the names of two tools. `change` takes `{id, set}`, with
+   a value for each path, and answers with the `revision`. `watch` takes `{id, version, revision}`, waits up to 25
+   seconds, and answers with the new `version` and `revision` and A2UI `messages` that bring a surface there, its own
+   changes among them. (Hold a change of your own on top of what comes until its revision is reached.)
+4. **A press** (A2UI's `action`) is something the person says: `userMessage` or else the event's `name`, an empty line,
+   and `{"widget": name, "event": name, …context}` as JSON.
+
+**Pictures and sounds:** their addresses are the agent's, and a client would load them with no press. So load only
+`data:`, the session's own media, and the places the server's page names in its `csp`. For anything else show the
+description. The server refuses such an address in a new widget, and a later change of the state can still bring one.
+
+A client that has only pages shows the server's page, which draws the same parts with A2UI's own web renderer in the
+app's colours.
 
 ## What a page may do
 
@@ -50,8 +93,11 @@ terminal, a watch), the person reads the words `make` was given, which is why th
 - **An open page asks for news** and is answered when there is any, or after 25 seconds. It asks nothing while nobody
   looks at it. It is sent the changes since, or the state whole when it was away for more than 500 of them.
 - **A change shows at once** and is taken back if it is refused. Two people who change different keys both keep theirs, so
-  what can change is best kept by key and never in arrays.
+  what can change in a page is best kept by key and never in arrays. Native parts change one item of a list by its path.
 - **Limits:** a page 2 MiB, its state 1 MiB.
+- **Native parts are made and drawn by two built files**, `widgets/dist`, from A2UI's own packages
+  (`widgets/native`, Apache-2.0). The server loads them when the first one is made. From a checkout, build them with
+  `cd widgets/native && npm ci --ignore-scripts && npm run build`; without them the server offers pages alone.
 
 ## Run it
 

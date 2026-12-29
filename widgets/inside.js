@@ -1,5 +1,5 @@
 // What a widget's own script has: `pi`. This function runs in the widget's frame before anything of
-// the widget does; `server.mjs` writes it into the page as text, with `applyPatch` and `patchOf`.
+// the widget does; `server.mjs` writes it into the page as text, with what is in `patch.mjs`.
 function inside(start) {
   "use strict";
   /*PATCH*/
@@ -18,9 +18,10 @@ function inside(start) {
   let pending = [];
   const watchers = new Set();
   let seen;
+  const apply = (state, change) => (change.set === undefined ? applyPatch(state, change.patch) : applySet(state, change.set));
   /** The same object until something changes. */
   const shown = () => {
-    if (seen?.base !== base || seen.pending !== pending || seen.count !== pending.length) seen = { base, pending, count: pending.length, state: pending.reduce((state, change) => applyPatch(state, change.patch), base) };
+    if (seen?.base !== base || seen.pending !== pending || seen.count !== pending.length) seen = { base, pending, count: pending.length, state: pending.reduce(apply, base) };
     return seen.state;
   };
   const settle = () => (pending = pending.filter((change) => change.revision === undefined || change.revision > revision));
@@ -37,6 +38,21 @@ function inside(start) {
   const freeze = (value) => {
     if (typeof value === "object" && value !== null) Object.values(Object.freeze(value)).forEach(freeze);
     return value;
+  };
+  /** Tell the server of a change, which is shown at once. */
+  const tell = async (what) => {
+    const change = { ...what };
+    pending.push(change);
+    draw();
+    try {
+      change.revision = (await ask("change", what)).revision;
+      settle();
+    } catch (error) {
+      pending = pending.filter((each) => each !== change);
+      throw error;
+    } finally {
+      draw();
+    }
   };
   /** The state as `pi.state` last gave it, until it changes. */
   let given;
@@ -60,20 +76,12 @@ function inside(start) {
       const draft = copy(before);
       const result = typeof work === "function" ? work(draft) : applyPatch(draft, work);
       const patch = patchOf(before, result !== null && typeof result === "object" && !(result instanceof Promise) ? copy(result) : copy(draft));
-      if (patch === undefined) return;
-      const change = { patch };
-      pending.push(change);
-      draw();
-      try {
-        change.revision = (await ask("change", { patch })).revision;
-        settle();
-      } catch (error) {
-        pending = pending.filter((each) => each !== change);
-        throw error;
-      } finally {
-        draw();
-      }
+      if (patch !== undefined) await tell({ patch });
     },
+    /** Change the state by values at paths ({"/items/0/done": true}), as native parts do. */
+    set: (set) => tell({ set }),
+    /** What native parts lack of the state, which show `state` and have `typed` still to tell. */
+    newer: (state, typed) => Object.entries(setOf(patchOf(state, applySet(shown(), typed)) ?? {}, state)),
     /** Say something to the agent: words, or a value it reads as JSON. After a press alone. */
     send: async (value) => void (await ask("send", { text: typeof value === "string" ? value : JSON.stringify(value) })),
     /** Save a file for the person: a Blob, text, or a value as JSON. After a press alone. */
@@ -172,7 +180,8 @@ function inside(start) {
     if (message.theme !== undefined) paint(message.theme);
     if (message.news !== undefined) {
       const { news } = message;
-      base = news.state ?? news.patches.reduce(applyPatch, base);
+      const changes = news.messages?.flatMap(({ updateDataModel: at }) => (at === undefined ? [] : [{ set: { [at.path]: at.value } }])) ?? news.patches?.map((patch) => ({ patch }));
+      base = news.state ?? changes.reduce(apply, base);
       revision = news.revision;
       settle();
       draw();

@@ -47,8 +47,8 @@ export function browserOf(env = process.env) {
   return undefined;
 }
 
-/** A JPEG of `html` in a window of `width`, what went wrong as it opened, and how tall it is. */
-export async function lookAt({ browser, html, csp, width, height, signal }) {
+/** A JPEG of `html` in a window of `width`, what went wrong as it opened, and how tall it is. `until`: an error it is given time to come to. */
+export async function lookAt({ browser, html, csp, width, height, signal, until }) {
   const profile = mkdtempSync(join(tmpdir(), "widget-look-"));
   const child = spawn(
     browser,
@@ -117,6 +117,7 @@ export async function lookAt({ browser, html, csp, width, height, signal }) {
     await size(height ?? 160);
     await page("Page.navigate", { url: ADDRESS });
     await loaded;
+    for (let left = LOAD_MS; until !== undefined && left > 0 && ![...errors].some((each) => until.test(each)); left -= 100) await new Promise((resolve) => setTimeout(resolve, 100));
     const measure = async () => (await page("Runtime.evaluate", { expression: "document.body ? Math.ceil(Math.max(document.body.getBoundingClientRect().bottom, document.body.scrollHeight)) : 0", returnByValue: true })).result.value;
     let tall = height;
     if (tall === undefined) await size((tall = Math.min(MAX_HEIGHT, Math.max(48, await measure()))));
@@ -125,7 +126,7 @@ export async function lookAt({ browser, html, csp, width, height, signal }) {
     const { result } = await page("Runtime.evaluate", { expression: "JSON.stringify([document.documentElement.scrollWidth, Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0)])", returnByValue: true });
     const [wide, content] = JSON.parse(result.value);
     const { data } = await page("Page.captureScreenshot", { format: "jpeg", quality: 80 });
-    return { data, errors: [...errors].slice(0, 20).map((each) => each.slice(0, 600)), width: wide, height: tall, content };
+    return { data, errors: [...errors].slice(0, 20).map((each) => each.slice(0, until === undefined ? 600 : 6_000)), width: wide, height: tall, content };
   } finally {
     clearTimeout(late);
     signal?.removeEventListener("abort", stop);

@@ -128,7 +128,17 @@
             '';
             meta.mainProgram = "pi-fleet";
           };
-          # Pages an agent makes for a person, live in the chat (bd-b26e10): an MCP server over stdio.
+          # What makes and draws a widget's native parts (A2UI), each in one file.
+          widgetsNative = pkgs.buildNpmPackage {
+            pname = "widgets-native";
+            version = "1.0.0";
+            src = ./widgets/native;
+            nodejs = pkgs.nodejs_22;
+            npmDepsHash = "sha256-VH4uqTWCWy3+b9qWhyPybTPhK3O17NfPg8nRiDS1vrE=";
+            npmFlags = [ "--ignore-scripts" ];
+            installPhase = "cp -r ../dist $out";
+          };
+          # Widgets an agent makes for a person, live in the chat (bd-b26e10): an MCP server over stdio.
           widgetsMcp = pkgs.stdenvNoCC.mkDerivation {
             pname = "widgets-mcp";
             version = "1.0.0";
@@ -139,12 +149,14 @@
             checkPhase = ''
               runHook preCheck
               export HOME=$(mktemp -d)
+              cp -r ${widgetsNative} widgets/dist
               node --test test/widgets.test.js
               runHook postCheck
             '';
             installPhase = ''
               mkdir -p $out/lib/widgets $out/bin
-              cp widgets/* $out/lib/widgets/
+              cp widgets/*.{mjs,js,html} $out/lib/widgets/
+              cp -r ${widgetsNative} $out/lib/widgets/dist
               makeWrapper ${pkgs.nodejs_22}/bin/node $out/bin/widgets-mcp \
                 --add-flags "--disable-warning=ExperimentalWarning $out/lib/widgets/server.mjs"
             '';
@@ -153,6 +165,8 @@
             installCheckPhase = ''
               echo '{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"ui://widgets/page"}}' \
                 | WIDGETS_DIR=$(mktemp -d) $out/bin/widgets-mcp | grep -q 'text/html;profile=mcp-app'
+              echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"make","arguments":{"name":"x","ui":"root = Text(\"Hello\")"}}}' \
+                | WIDGETS_DIR=$(mktemp -d) $out/bin/widgets-mcp | grep -q '"org.a2ui/ui":{"messages":'
             '';
             meta.mainProgram = "widgets-mcp";
           };

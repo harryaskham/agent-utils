@@ -41,11 +41,14 @@
   const size = (height) => send({ method: "ui/notifications/size-changed", params: { width: innerWidth, height } });
   const theme = () => ({ scheme: context.theme, variables: context.styles?.variables ?? {}, full: context.displayMode === "fullscreen" });
 
-  function show() {
+  /** What draws native parts, once one is shown. */
+  let renderer;
+  async function show() {
+    const html = widget.components === undefined ? widget.html : partsHtml(widget, (renderer ??= (await call("renderer", {})).script));
     document.body.querySelector("p")?.remove();
     frame?.remove();
     frame = document.createElement("iframe");
-    frame.srcdoc = documentOf(widget.html, inside, { state: widget.state, revision: widget.revision, height: widget.height, theme: theme() });
+    frame.srcdoc = documentOf(html, inside, { state: widget.state, revision: widget.revision, height: widget.height, theme: theme() });
     document.body.append(frame);
     if (widget.height !== undefined) size(widget.height);
   }
@@ -59,8 +62,8 @@
         const news = await call("watch", { id: widget.id, version: widget.version, revision: widget.revision });
         wait = 500;
         if (news.version !== widget.version) {
-          Object.assign(widget, await call("open", { id: widget.id }));
-          show();
+          widget = { id: widget.id, ...(await call("open", { id: widget.id })) };
+          await show();
           continue;
         }
         if (news.revision === widget.revision) continue;
@@ -78,7 +81,7 @@
   };
   // What a widget's own script asks for.
   const asked = {
-    change: ({ patch }) => call("change", { id: widget.id, patch }),
+    change: ({ patch, set }) => call("change", { id: widget.id, ...(set === undefined ? { patch } : { set }) }),
     send: ({ text }) => ask("ui/message", { role: "user", content: { type: "text", text } }),
     open: ({ url }) => (can("openLinks", "open links"), ask("ui/open-link", { url })),
     save: ({ name, type, data }) => (can("downloadFile", "save files"), ask("ui/download-file", { contents: [{ type: "resource", resource: { uri: `file:///${encodeURIComponent(name)}`, mimeType: type, blob: data } }] })),
@@ -89,10 +92,10 @@
     if (widget !== undefined || typeof result?.id !== "string") return;
     try {
       widget = { id: result.id, ...(await call("open", { id: result.id })) };
+      await show();
     } catch (error) {
       return say(error.message);
     }
-    show();
     void follow();
   }
 
