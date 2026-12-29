@@ -90,6 +90,19 @@ function hydrate(scope=document){for(const i of scope.querySelectorAll('i[data-i
 const calm=matchMedia('(prefers-reduced-motion: reduce)');
 /** Writes `text` into `e` only where it differs: the same words written again are still a change to the page. */
 const put=(e,text)=>{if(e&&e.textContent!==text)e.textContent=text};
+const drawn=new WeakMap();
+/** Makes the children of `box` these rows, each `[what, draw]`: `what` is all that the row shows, and one that shows what
+ * it showed before keeps its element. A list drawn whole at every change costs a page that stays open memory WebKit
+ * does not give back (bd-0f0535), and takes the reader's selection and focus with it. */
+function rows(box,list){
+  const before=drawn.get(box)||new Map(),now=new Map();
+  for(const[what,draw]of list){let key=JSON.stringify(what);while(now.has(key))key+=' ';now.set(key,before.get(key)||draw())}
+  for(const[key,e]of before)if(!now.has(key))e.remove();
+  let at=box.firstChild;
+  for(const e of now.values())if(e===at)at=at.nextSibling;else box.insertBefore(e,at);
+  while(at){const next=at.nextSibling;at.remove();at=next}
+  drawn.set(box,now);
+}
 const ago=ms=>{if(!ms)return'never';const s=Math.max(0,Math.round((Date.now()-ms)/1000));return s<60?(calm.matches?'just now':s+'s ago'):s<3600?Math.round(s/60)+'m ago':s<86400?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'};
 const size=n=>n>=1048576?(n/1048576).toFixed(1)+' MiB':Math.max(1,Math.ceil(n/1024))+' KiB';
 const pad=n=>String(n).padStart(2,'0');
@@ -218,5 +231,5 @@ function panzoom(stage,img,opts={}){
   return{view:v,fit,apply,zoomTo,zoomBy:f=>zoomTo(v.scale*f),actual:()=>zoomTo(1),fitScale};
 }
 document.readyState==='loading'?document.addEventListener('DOMContentLoaded',()=>hydrate()):hydrate();
-return{$,el,icon,hydrate,theme,host,popover,panzoom,ago,size,day,time,pad,calm,put};
+return{$,el,icon,hydrate,theme,host,popover,panzoom,ago,size,day,time,pad,calm,put,rows};
 })();
