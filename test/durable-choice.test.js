@@ -3,7 +3,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { ASYNC_DOC, ASYNC_TASK, INPUT_DOC, choiceResult, createAsyncChoiceTask, createChoiceCommands, createChoiceTools, normalizeChoices, questionContext, questionSummaries, resultText } from "../extensions/lib/durable-choice.js";
+import { fakeCaco } from "./helpers/fake-caco.js";
+import { ASYNC_DOC, ASYNC_TASK, DECISION_TASK, INPUT_DOC, choiceResult, createAsyncChoiceTask, createChoiceCommands, createChoiceTools, createDecisionTask, normalizeChoices, questionContext, questionSummaries, resultText } from "../extensions/lib/durable-choice.js";
 
 test("choices get ids and distinct shown labels; a settled question maps back to the choice", () => {
   const choices = normalizeChoices([{ label: "yes", headline: "Ship", summary: "go now", value: 1 }, { label: "no" }, { label: "maybe", headline: "Ship" }]);
@@ -297,4 +298,131 @@ test("/answer ID TEXT answers a choice question in words; one that takes its cho
   store.tasks.push({ id: 51, name: ASYNC_TASK, input: {}, options: {} });
   await answer.run("51 neither", ctx());
   assert.equal(store.question(51).answer, "neither");
+});
+
+/** A question in a session with a Cacophony identity: its task's runs, and what is kept between them. */
+async function askedInCacophony(caco, { taskId = 12, question = "Ship it?" } = {}) {
+  const store = durable();
+  const memos = new Map();
+  const submitted = [];
+  const lines = [];
+  const decisionTask = createDecisionTask({ log: (line) => lines.push(line) });
+  const task = createAsyncChoiceTask({ batchMs: 0, decisionTask, log: (line) => lines.push(line) });
+  const input = { question, choices: normalizeChoices([{ label: "yes" }, { label: "no" }]) };
+  (await store.tx.doc(ASYNC_DOC)).records[taskId] = { id: String(taskId), status: "pending", question, askedAt: Date.now() };
+  Object.assign(await store.tx.doc(INPUT_DOC, taskId), { question, choices: ["yes", "no"], blocking: false });
+  const watches = new Set();
+  // A run of the task, as a host does one after another: `runtime.signal` ends it.
+  const runtimeFor = (id, { env = async () => caco.env(), now = () => 0 } = {}) => {
+    const run = new AbortController();
+    const states = [];
+    return {
+      states,
+      stop: () => run.abort(new Error("restart")),
+      taskId: id,
+      conversationId: 1,
+      signal: run.signal,
+      env,
+      now,
+      snapshot: async (token, owner) => store.docs.get(`${token.definition.kind}:${typeof owner === "number" ? owner : "session"}`),
+      watchDoc: async () => ({ value: { ...store.question(id) }, start: (call) => watches.add(() => call({ ...store.question(id) })), stop: async () => undefined }),
+      conversation: async () => ({ submit: async (submission) => submitted.push(submission) }),
+      commit: async (change) => { const state = await change(store.tx); if (state) states.push(state); await Promise.all([...watches].map((tell) => tell())); return state; },
+      memo: async (name, ...rest) => {
+        if (rest.length === 1) return memos.get(name);
+        if (!memos.has(name)) memos.set(name, rest[0]);
+        return memos.get(name);
+      },
+      sleepUntil: async (until, checkpoint) => states.push({ status: "sleeping", until, checkpoint }),
+    };
+  };
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+  return {
+    store, memos, submitted, lines, decisionTask, task, tick,
+    record: () => store.docs.get(`${ASYNC_DOC.definition.kind}:session`).records[taskId],
+    /** The task waits for the answer: `{ runtime, ended }`. */
+    wait(options) { const runtime = runtimeFor(taskId, options); return { runtime, ended: task.definition.phases.wait({ input }, runtime, {}) }; },
+    async answer(change) { Object.assign(store.question(taskId), change); await Promise.all([...watches].map((tell) => tell())); },
+    async abort() { await task.definition.abort({ input }, runtimeFor(taskId), {}); },
+    /** Run the decision's task until it ends or sleeps; what it left. */
+    async settle(checkpoint = decisionTask.definition.initial(), options) {
+      const runtime = runtimeFor(99, options);
+      await decisionTask.definition.phases.settle({ input: JSON.parse(JSON.stringify(store.tasks.find((entry) => entry.name === DECISION_TASK).input)), state: { checkpoint } }, runtime, {});
+      return runtime.states.at(-1);
+    },
+  };
+}
+
+test("an answer reaches the agent while Cacophony is down, and Cacophony once it is back, over a restart (bd-a1258e)", async () => {
+  const caco = fakeCaco();
+  const session = await askedInCacophony(caco);
+  const first = session.wait();
+  await session.tick();
+  assert.equal(caco.decisions.get("decision-1").status, "active", "asked in Cacophony too, and open there while it is open here");
+
+  // Restarted while it waits: the same decision, and nobody is asked who the session is.
+  first.runtime.stop();
+  await assert.rejects(first.ended);
+  assert.deepEqual([session.memos.get("cacophonyDecision"), session.memos.get("cacophonyIdentity")], ["decision-1", { agentId: "a1", project: "p" }]);
+  assert.equal(session.store.tasks.length, 0, "a question that is still open is left alone");
+  const second = session.wait({ env: async () => ({ async exec(command, options) { assert.notEqual(command[0], "sh"); return caco.env().exec(command, options); } }) });
+  await session.tick();
+
+  caco.answers.push("down", "hangs");
+  await session.answer({ status: "answered", answer: "no" });
+  await second.ended;
+  assert.equal(session.submitted[0].content, '[async_choice answer] "Ship it?" → no (id 12)');
+  assert.equal(session.record().status, "answered");
+  assert.deepEqual(session.store.tasks.map((task) => [task.name, task.options.background, task.input.decisionId, task.input.result]), [[DECISION_TASK, true, "decision-1", { status: "selected", index: 1 }]]);
+  assert.equal(caco.decisions.size, 1);
+
+  let left = await session.settle();
+  assert.deepEqual(left, { status: "sleeping", until: 5_000, checkpoint: { phase: "settle", tries: 1, missing: 0, said: true } });
+  left = await session.settle(left.checkpoint, { now: () => 5_000 });
+  assert.deepEqual([left.until, left.checkpoint.tries], [20_000, 2]);
+  assert.equal(caco.decisions.get("decision-1").status, "active");
+  // Stored sleeps: a session restarted here goes on from this checkpoint.
+  assert.deepEqual(await session.settle(left.checkpoint), { status: "terminal", outcome: { status: "completed", result: { settled: true } } });
+  assert.deepEqual(caco.decisions.get("decision-1").resolution, { selected_index: 1 });
+  assert.deepEqual(session.lines, ["async_choice 12: Cacophony decision-1 is not settled (trying again until it is): caco-daemon is not running"]);
+});
+
+test("a question stopped with its session is withdrawn in Cacophony; one Cacophony answered needs nothing more", async () => {
+  const caco = fakeCaco();
+  const stopped = await askedInCacophony(caco);
+  const run = stopped.wait();
+  await stopped.tick();
+  run.runtime.stop();
+  await assert.rejects(run.ended);
+  await stopped.abort();
+  assert.equal(stopped.record().status, "cancelled");
+  assert.equal((await stopped.settle()).status, "terminal");
+  assert.equal(caco.decisions.get("decision-1").status, "discarded");
+
+  // No identity: nothing was filed, and nothing is left behind.
+  const alone = await askedInCacophony(caco);
+  const wait = alone.wait({ env: async () => caco.env({ agentId: "" }) });
+  await alone.tick();
+  await alone.answer({ status: "answered", answer: "yes" });
+  await wait.ended;
+  assert.deepEqual([alone.store.tasks, caco.decisions.size], [[], 1]);
+});
+
+test("a decision whose id was lost is found by its question, and only that one", async () => {
+  const caco = fakeCaco();
+  const file = (question, filer, created_at = new Date().toISOString()) => {
+    const id = `decision-${caco.decisions.size + 1}`;
+    caco.decisions.set(id, { id, status: "active", question, filer, options: ["yes", "no"], context: "Pi async_choice 12; answer here or in Pi.", created_at });
+    return id;
+  };
+  // Other sessions' questions may have the same number, and even the same words.
+  const others = [file("Ship it?", "node:p:a2"), file("Rename it?", "a1"), file("Ship it?", "a1", "2026-01-01T00:00:00Z")];
+  const own = file("Ship it?", "node:p:a1");
+  const session = await askedInCacophony(caco);
+  session.memos.set("cacophonyIdentity", { agentId: "a1", project: "p" });
+  await session.abort();
+  assert.equal(session.store.tasks[0].input.decisionId, undefined);
+  assert.equal((await session.settle()).status, "terminal");
+  assert.equal(caco.decisions.get(own).status, "discarded");
+  assert.deepEqual(others.map((id) => caco.decisions.get(id).status), ["active", "active", "active"]);
 });

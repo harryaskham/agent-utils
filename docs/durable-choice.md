@@ -20,7 +20,11 @@ Questions are pi-daemon's question documents on their tasks (non-blocking ones m
 they survive restarts and need no client open. Every client sees them: pi-client, `/web`, and
 AHP clients such as Culture's choice inbox. When the session has a Cacophony identity (a managed
 agent's `session.env`, or a visiting registration), each question is mirrored to Cacophony too,
-both ways: the first answer wins.
+both ways: the first answer wins. A question that ends here leaves a background task of its own
+(`agent-utils.async-choice-decision`), which ends the Cacophony decision to match and tries again
+until Cacophony confirms it (after 5 s, then three times as long each time, at most 5 minutes),
+over restarts too. The agent gets its answer without waiting for that. What went wrong is written
+once to the daemon's log, with the decision and the reason.
 
 A question's `context` keeps the caller's line breaks and indentation, so a list or several paragraphs arrive as written. Other runs of spaces become one space, and runs of blank lines one blank line. A choice's `summary` is written twice. It is folded into the question's `context` as
 `label: summary` lines after the caller's own context, which every host shows. It is also

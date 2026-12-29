@@ -598,7 +598,8 @@ restart or resume, pending questions are re-published to AHP and re-attached to
 their Cacophony decisions without refiling; an answer that was recorded but
 never reached the agent is delivered again. Shutdown stops polling but leaves
 Cacophony decisions pending, so an operator answer given while Pi is down still
-arrives in the next session.
+arrives in the next session. A question that ended here while its decision stayed
+open is settled there after a restart: one `caco decision list` finds those.
 
 ### AHP
 
@@ -641,7 +642,11 @@ the async operator decision queue (`caco decision`) instead:
 - an operator resolution or freeform reply in Cacophony answers the Pi question
   and settles AHP; a Cacophony discard is delivered to the agent as dismissed;
 - a Pi or AHP answer resolves the decision with `--selected-index` or
-  `--freeform-text`; withdrawal or dismissal uses `caco decision discard`.
+  `--freeform-text`; withdrawal or dismissal uses `caco decision discard`;
+- that counts as done only when Cacophony says the decision has ended. Otherwise
+  it is tried again after 5 seconds, then three times as long each time, at most
+  5 minutes, until it is; the agent has its answer meanwhile. The first failure
+  is said once, and each is kept in the session with its decision and reason.
 
 Decision discard and the `--notify-filer false` opt-out (which stops the daemon
 sending a second, answer-less wake DM when Pi already delivers the answer) are
@@ -688,7 +693,8 @@ often as it has waited (12 s at 2 minutes, 30 s at 5), at most every
 `maxPollMs`. A decision gone from the list is read once with `decision show`,
 which finds its answer. When the list fails, it is retried after a minute,
 doubling to 5 minutes, and each decision is read on its own at most every 5
-minutes; a decision `show` cannot find three times is let go with a warning.
+minutes; a decision `show` cannot find three times is no longer read, with a
+warning, and an answer given here is still sent to it.
 `/choice off` withdraws pending async questions (telling the agent) and hides
 all choice tools; `/choice on` restores them.
 

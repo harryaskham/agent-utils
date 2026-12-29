@@ -17,10 +17,12 @@ import {
   decisionOutcome,
   decisionPollDelay,
   resolveCacophonyDecisionConfig,
+  settleRetryDelay,
 } from "../extensions/lib/cacophony-decision.js";
 import { ChoiceStateMachine, CHOICE_SESSION_EVENT, INPUT_ACTION_EVENT, INPUT_ACTIONS, normalizeChoices } from "../extensions/lib/choice.js";
 import { ChoiceView, choiceTextWidth } from "../extensions/lib/choice-layout.js";
 import { DURABLE_QUESTION_DONE_EVENT, DURABLE_QUESTION_EVENT } from "../extensions/lib/ahp-choice.js";
+import { fakeCaco } from "./helpers/fake-caco.js";
 
 process.env.PI_CHOICE_CACO_ENABLED = "0";
 
@@ -572,4 +574,136 @@ test("a decision show cannot find is let go after three tries, with one warning"
   h.calls.length = 0;
   await h.bridge.pollNow();
   assert.deepEqual(h.verbs(), [], "nothing left to read");
+});
+
+// bd-a1258e: an answer given here that Cacophony did not take was tried once and forgotten, and
+// its question stayed open there for good.
+function settleHarness(answers) {
+  const caco = fakeCaco();
+  const timers = [];
+  const warnings = [];
+  const unsettled = [];
+  const bridge = createCacophonyDecisionBridge({
+    env: { CACO_AGENT_ID: "a1", CACO_PROJECT: "p" },
+    execFileImpl: caco.execFile,
+    setTimer: (run, ms) => { const timer = { run, ms, unref() {} }; timers.push(timer); return timer; },
+    clearTimer: (timer) => { const at = timers.indexOf(timer); if (at >= 0) timers.splice(at, 1); },
+  });
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+  return {
+    bridge, caco, warnings, unsettled, timers, settled,
+    /** Let the one timer that waits run out; its delay. */
+    async next() { const [timer] = timers.splice(0); timer.run(); await settled(); return timer.ms; },
+    async ask(asyncId = "ac-1", extra = {}) {
+      const started = bridge.start({ asyncId, question: "Ship it?", choices: normalizeChoices(choices), onWarning: (message) => warnings.push(message), onUnsettled: (message) => unsettled.push(message), ...extra });
+      await settled();
+      timers.length = 0;
+      caco.answers.push(...(answers ?? []));
+      return started;
+    },
+  };
+}
+
+test("an answer Cacophony did not take is given again until it has, and that is said once", async () => {
+  const h = settleHarness(["down", "hangs", "busy"]);
+  const question = await h.ask();
+  await question.settleLocal({ status: "selected", index: 1, source: "keyboard" });
+  assert.equal(h.caco.decisions.get("decision-1").status, "active", "`ok: false` with exit 0 is no confirmation");
+  assert.equal(await h.next(), 5_000);
+  assert.equal(await h.next(), 15_000);
+  assert.equal(h.caco.decisions.get("decision-1").status, "active", "nor is `resolved: false` for one still open");
+  assert.equal(await h.next(), 45_000);
+  assert.deepEqual(h.caco.decisions.get("decision-1").resolution, { selected_index: 1 });
+  assert.deepEqual(h.timers, [], "and then it is done");
+  assert.equal(h.unsettled.length, 1);
+  assert.match(h.unsettled[0], /decision-1 is not settled yet; trying again until it is: caco-daemon is not running/);
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 400].map((tries) => settleRetryDelay(tries) / 1000), [5, 15, 45, 135, 300, 300, 300]);
+});
+
+test("an answer in words may begin with a dash; one Cacophony has already is done at once", async () => {
+  const h = settleHarness();
+  const first = await h.ask("ac-1");
+  await first.settleLocal({ status: "freeform", text: "--no, wait" });
+  assert.deepEqual(h.caco.decisions.get("decision-1").resolution, { freeform_text: "--no, wait" });
+  const second = await h.ask("ac-2");
+  Object.assign(h.caco.decisions.get("decision-2"), { status: "resolved", resolution: { selected_index: 2 } });
+  await second.settleLocal({ status: "selected", index: 0 });
+  assert.deepEqual(h.caco.decisions.get("decision-2").resolution, { selected_index: 2 }, "its answer stays");
+  assert.deepEqual([h.timers, h.unsettled], [[], []]);
+});
+
+test("a decision that is not there is let go, but only after about eight minutes of being told so", async () => {
+  const h = settleHarness();
+  const question = await h.ask();
+  h.caco.decisions.clear();
+  await question.settleLocal({ status: "cancelled", reason: "withdrawn" });
+  let waited = 0;
+  while (h.timers.length > 0) waited += await h.next();
+  assert.equal(waited, 500_000);
+  assert.match(h.unsettled[0], /decision-1 is not settled yet: Cacophony finds no such decision/);
+});
+
+test("an answer given while its filing failed finds the decision Cacophony filed all the same", async () => {
+  const h = settleHarness();
+  const execFile = h.caco.execFile;
+  let cut = false;
+  const bridge = createCacophonyDecisionBridge({
+    env: { CACO_AGENT_ID: "a1", CACO_PROJECT: "p" },
+    // The daemon files it, but caco is stopped before it says so.
+    execFileImpl: (command, args, options, callback) => execFile(command, args, options, (error, stdout) => callback(args[1] === "file" && !cut ? (cut = true, new Error("timed out")) : error, stdout, "")),
+    setTimer: () => ({ unref() {} }),
+    clearTimer() {},
+  });
+  const question = bridge.start({ asyncId: "ac-1", question: "Ship it?", context: "x".repeat(9_000), choices: normalizeChoices(choices) });
+  await h.settled();
+  await question.settleLocal({ status: "selected", index: 2 });
+  assert.deepEqual(h.caco.decisions.get("decision-1").resolution, { selected_index: 2 });
+});
+
+test("after a restart what ended here ends in Cacophony too; an open question is left alone and not filed twice", async () => {
+  const posted = (id, question) => ({ type: "custom", customType: ASYNC_CHOICE_ENTRY_TYPE, data: { type: "posted", id, question, choices: normalizeChoices(choices), createdAt: Date.now(), timeoutMs: 0, deadline: null } });
+  const custom = (data) => ({ type: "custom", customType: ASYNC_CHOICE_ENTRY_TYPE, data });
+  const h = settleHarness();
+  for (const id of ["ac-answered", "ac-withdrawn", "ac-open"]) await h.ask(id);
+  h.bridge.dispose();
+  h.caco.calls.length = 0;
+  const timers = [];
+  const decisionBridge = createCacophonyDecisionBridge({
+    env: { CACO_AGENT_ID: "a1", CACO_PROJECT: "p" },
+    execFileImpl: h.caco.execFile,
+    setTimer: (run, ms) => { timers.push({ run, ms }); return { unref() {} }; },
+    clearTimer() {},
+  });
+  h.caco.answers.push("down", "down");
+  const session = harness({
+    decisionBridge,
+    entries: [
+      posted("ac-answered", "Ship it?"),
+      custom({ type: "decision", id: "ac-answered", decisionId: "decision-1" }),
+      custom({ type: "resolved", id: "ac-answered", result: { status: "selected", index: 1, choice: { label: "Beta" } }, notify: false }),
+      // Its decision's id was never noted.
+      posted("ac-withdrawn", "Ship it?"),
+      custom({ type: "resolved", id: "ac-withdrawn", result: { status: "cancelled", reason: "withdrawn" }, notify: false }),
+      posted("ac-open", "Ship it?"),
+      custom({ type: "decision", id: "ac-open", decisionId: "decision-3" }),
+    ],
+  });
+  await h.settled();
+  assert.deepEqual([...h.caco.decisions.values()].map((decision) => decision.status), ["active", "active", "active"], "Cacophony is down");
+  h.caco.answers.length = 0;
+  for (const timer of timers.splice(0)) if (timer.ms === 5_000) timer.run();
+  await h.settled();
+  assert.deepEqual([...h.caco.decisions.values()].map((decision) => decision.status), ["resolved", "discarded", "active"]);
+  assert.deepEqual(h.caco.decisions.get("decision-1").resolution, { selected_index: 1 });
+  // Kept in the session, not said: nobody knew yet that anything was left there.
+  assert.deepEqual(session.appended.filter((entry) => entry.data.type === "unsettled").map((entry) => entry.data.message), ["caco decision list failed; ended questions are settled there once it works: caco-daemon is not running"]);
+  assert.equal(session.notifications.some((note) => note.level === "warning"), false);
+
+  // Asked, filed, and restarted before its decision's id was noted: that decision is taken up.
+  const again = createCacophonyDecisionBridge({ env: { CACO_AGENT_ID: "a1", CACO_PROJECT: "p" }, execFileImpl: h.caco.execFile, setTimer: () => ({ unref() {} }), clearTimer() {} });
+  const ids = [];
+  again.start({ asyncId: "ac-open", question: "Ship it?", choices: normalizeChoices(choices), mayBeFiled: true, onDecisionId: (id) => ids.push(id) });
+  await h.settled();
+  assert.deepEqual(ids, ["decision-3"]);
+  assert.equal(h.caco.decisions.size, 3);
 });
