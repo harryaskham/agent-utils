@@ -1,9 +1,9 @@
 // Optional Pi host packages for tests that exercise the real SDK.
 //
 // Pi supplies @earendil-works/* to extensions at runtime, so they are peers, not
-// dependencies. CI runs the suite as bare `node --test` without `npm install`;
-// a test that needs the real host must skip there rather than fail, and must run
-// whenever the packages are installed (e.g. after `npm install`).
+// dependencies. In a bare checkout a test that needs the real host skips rather
+// than fails. Once they are installed (`npm run host:install`, as CI does) it
+// runs; CI fails if one still skips.
 
 export const HOST_NOT_INSTALLED = "Pi host packages not installed (bare node --test)";
 

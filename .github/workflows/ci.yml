@@ -40,8 +40,27 @@ jobs:
           # test/durable-git.test.js needs Node 24 (Node 22 leaves its promises
           # pending); the flake's devShell is on Node 24 too.
           node-version: 24
+      # Without Pi's packages and ffmpeg the tests that need them skip, and all looks well.
+      - name: Install the dependencies and Pi's packages
+        env:
+          # The Pi the fleet runs (pi-daemon's package.json). Raise it with each Pi update.
+          PI_HOST_VERSION: "1.12.0"
+        run: |
+          npm install --omit=dev --legacy-peer-deps --ignore-scripts --no-package-lock --no-audit --no-fund
+          npm run host:install
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ffmpeg
       - name: Run JS test suite
-        run: npm test
+        shell: bash # with pipefail
+        run: |
+          npm test | tee "$RUNNER_TEMP/js-tests.log"
+          # What is still left out needs a live Pi, a real Herdr, gfxsh, or ag (the Rust job runs those).
+          if grep -E '﹣.* # .*(not installed|ffmpeg|Chromium)' "$RUNNER_TEMP/js-tests.log"; then
+            echo "::error::These tests skipped for want of something this job should have installed."
+            exit 1
+          fi
       - name: Validate generated docs
         run: npm run check
 
