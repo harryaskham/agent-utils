@@ -48,6 +48,7 @@ jobs:
         run: |
           npm install --omit=dev --legacy-peer-deps --ignore-scripts --no-package-lock --no-audit --no-fund
           npm run host:install
+          (cd widgets/native && npm ci --ignore-scripts --no-audit --no-fund && npm run build)
       - name: Install ffmpeg
         run: |
           sudo apt-get update -q

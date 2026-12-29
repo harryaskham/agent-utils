@@ -5,7 +5,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { applyPatch } from "./patch.mjs";
+import { applyPatch, patchOf, plainSet, setOf } from "./patch.mjs";
 
 export const MAX_HTML = 2 * 1024 * 1024;
 export const MAX_STATE = 1024 * 1024;
@@ -37,6 +37,7 @@ export class Widgets {
       CREATE TABLE IF NOT EXISTS widgets (id TEXT PRIMARY KEY, name TEXT NOT NULL, session TEXT NOT NULL, height INTEGER, version INTEGER NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL, at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS widgets_name ON widgets (name, at);
       CREATE TABLE IF NOT EXISTS versions (widget TEXT NOT NULL, version INTEGER NOT NULL, html TEXT NOT NULL, words TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (widget, version)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS parts (widget TEXT NOT NULL, version INTEGER NOT NULL, components TEXT NOT NULL, state TEXT NOT NULL, PRIMARY KEY (widget, version)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS changes (widget TEXT NOT NULL, revision INTEGER NOT NULL, patch TEXT NOT NULL, PRIMARY KEY (widget, revision)) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS errors (widget TEXT NOT NULL, version INTEGER NOT NULL, text TEXT NOT NULL, PRIMARY KEY (widget, version, text)) WITHOUT ROWID;
     `);
@@ -79,18 +80,20 @@ export class Widgets {
     return result;
   }
 
-  #write(id, version, html, words) {
+  /** A version: a page, or native parts as `compile` made them of what the agent wrote. */
+  #write(id, version, { html, words = "", parts }) {
     if (html.trim() === "") throw new Error("html is empty.");
     if (bytes(html) > MAX_HTML) throw new Error("A widget is at most 2 MiB.");
-    if (words.trim() === "") throw new Error("words are missing: what the widget shows, for where it cannot be opened.");
+    if (parts === undefined && words.trim() === "") throw new Error("words are missing: what the page shows, for where it cannot be opened.");
     this.#db.prepare("INSERT INTO versions VALUES (?, ?, ?, ?, ?)").run(id, version, html, words.trim(), Date.now());
+    if (parts !== undefined) this.#db.prepare("INSERT INTO parts VALUES (?, ?, ?, ?)").run(id, version, JSON.stringify(parts.components), JSON.stringify(parts.state));
     this.#db.prepare("UPDATE widgets SET version = ?, at = ? WHERE id = ?").run(version, Date.now(), id);
     this.#db.prepare("DELETE FROM errors WHERE widget = ?").run(id);
     return version;
   }
 
   /** A new widget, or the next version of this session's widget of that name. */
-  make({ name, words, html, height, state }) {
+  make({ name, words, html, parts, height, state }) {
     const title = String(name).replace(/\s+/g, " ").trim();
     if (title === "" || title.length > MAX_NAME) throw new Error(`name is 1 to ${MAX_NAME} characters.`);
     return this.#change(() => {
@@ -98,14 +101,17 @@ export class Widgets {
       const id = own?.id ?? `w_${randomBytes(9).toString("base64url")}`;
       if (own === undefined) this.#db.prepare("INSERT INTO widgets VALUES (?, ?, ?, ?, 0, 0, '{}', ?)").run(id, title, this.#session, null, Date.now());
       if (height !== undefined) this.#db.prepare("UPDATE widgets SET height = ? WHERE id = ?").run(height, id);
-      const version = this.#write(id, (own?.version ?? 0) + 1, html, words);
+      const before = own === undefined ? undefined : this.read(id);
+      const version = this.#write(id, (own?.version ?? 0) + 1, { html, words, parts });
+      // What the new version says of the state is new; what it says as before stays as people left it.
+      if (parts !== undefined) this.#patch(id, patchOf(before?.state ?? {}, parts.state) ?? {});
       if (state !== undefined) this.#patch(id, state);
       return { id, name: title, version };
     });
   }
 
-  /** The next version, by exact replacements in the newest. */
-  edit(name, edits, words) {
+  /** The next version, by exact replacements in the newest. `compile` makes native parts of the new text. */
+  edit(name, edits, words, compile) {
     return this.#change(() => {
       const { id, version } = this.named(name);
       const newest = this.read(id);
@@ -115,7 +121,17 @@ export class Widgets {
         if (old === "" || parts.length !== 2) throw new Error(`Edit ${index + 1}: its old text is in the widget ${old === "" ? "nowhere" : `${parts.length - 1} times`}, and must be there once. Nothing was changed.`);
         html = parts.join(text);
       }
-      return { id, version: this.#write(id, version + 1, html, words ?? newest.words) };
+      if (newest.components === undefined) return { id, version: this.#write(id, version + 1, { html, words: words ?? newest.words }) };
+      const parts = compile(html);
+      const patch = patchOf(newest.state, parts.state) ?? {};
+      const now = this.state(id).state;
+      for (const path of Object.keys(setOf(patch, newest.state))) {
+        const at = (state) => JSON.stringify(path.split("/").slice(1).reduce((held, key) => held?.[key.replaceAll("~1", "/").replaceAll("~0", "~")], state));
+        if (at(now) !== at(newest.state)) throw new Error(`$${path} was changed since, by people or by change_state, and this edit would undo it. Leave its line as it was, and change it with change_state. Nothing was changed.`);
+      }
+      const next = this.#write(id, version + 1, { html, words: words ?? newest.words, parts });
+      this.#patch(id, patch);
+      return { id, version: next };
     });
   }
 
@@ -124,19 +140,31 @@ export class Widgets {
     const widget = this.#row(id);
     const row = this.#db.prepare("SELECT version, html, words FROM versions WHERE widget = ? AND version = ?").get(id, version ?? widget.version);
     if (row === undefined) throw new Error(`"${widget.name}" has versions 1 to ${widget.version}.`);
-    return { ...row };
+    const parts = this.#db.prepare("SELECT components, state FROM parts WHERE widget = ? AND version = ?").get(id, row.version);
+    return { ...row, ...(parts === undefined ? {} : { components: JSON.parse(parts.components), state: JSON.parse(parts.state) }) };
   }
 
-  /** What a page shows as it is opened. */
+  /** What is shown as a widget is opened: its page, or its native parts. */
   open(id) {
     const { name, height, version, revision, state } = this.#row(id);
-    return { name, version, revision, html: this.read(id).html, state: JSON.parse(state), ...(height === null ? {} : { height }) };
+    const { html, components, words } = this.read(id);
+    return { name, version, revision, state: JSON.parse(state), ...(components === undefined ? { html, ...(height === null ? {} : { height }) } : { components }), words };
   }
 
   #patch(id, patch) {
     if (!isObject(patch)) throw new Error("patch is an object: a JSON merge patch.");
-    const { revision, state } = this.#row(id);
-    const next = JSON.stringify(applyPatch(JSON.parse(state), patch));
+    const before = JSON.parse(this.#row(id).state);
+    return this.#hasParts(id) ? this.#keep(id, plainSet(before, setOf(patch, before))) : this.#keep(id, { state: applyPatch(before, patch), patch });
+  }
+
+  #hasParts(id) {
+    return this.#db.prepare("SELECT 1 FROM parts JOIN widgets ON widget = id AND parts.version = widgets.version WHERE id = ?").get(id) !== undefined;
+  }
+
+  /** The next revision of a state, and what made it: values at paths where native parts are open, a merge patch for a page. */
+  #keep(id, { state, set, patch = set }) {
+    const { revision } = this.#row(id);
+    const next = JSON.stringify(state);
     if (bytes(next) > MAX_STATE) throw new Error("A widget's state is at most 1 MiB. Nothing was changed.");
     this.#db.prepare("UPDATE widgets SET state = ?, revision = ? WHERE id = ?").run(next, revision + 1, id);
     this.#db.prepare("INSERT INTO changes VALUES (?, ?, ?)").run(id, revision + 1, JSON.stringify(patch));
@@ -144,9 +172,14 @@ export class Widgets {
     return revision + 1;
   }
 
-  /** Change the state by a merge patch; its new revision. */
-  change(id, patch) {
-    return this.#change(() => this.#patch(id, patch));
+  /** Change the state by a merge patch, or by values at paths; its new revision. */
+  change(id, { patch, set }) {
+    return this.#change(() => {
+      if (set === undefined) return this.#patch(id, patch);
+      const before = JSON.parse(this.#row(id).state);
+      const next = plainSet(before, set);
+      return this.#keep(id, this.#hasParts(id) ? next : { state: next.state, patch: patchOf(before, next.state) ?? {} });
+    });
   }
 
   state(id) {
@@ -165,11 +198,28 @@ export class Widgets {
     return this.#db.prepare("SELECT text FROM errors WHERE widget = ?").all(id).map((row) => row.text);
   }
 
-  /** What an open page lacks: the changes since `revision`, or the state whole, and whether there is a newer version. */
+  /**
+   * What an open widget lacks: the changes since `revision`, or the state whole, and whether there is a
+   * newer version. Native parts are told in A2UI's own messages, a new version's parts too.
+   */
   #news(id, version, revision) {
     const row = this.#row(id);
     if (row.version === version && row.revision === revision) return undefined;
     const patches = this.#db.prepare("SELECT patch FROM changes WHERE widget = ? AND revision > ? ORDER BY revision").all(id, revision).map((each) => JSON.parse(each.patch));
+    if (this.#hasParts(id)) {
+      const whole = row.version !== version || patches.length !== row.revision - revision;
+      const say = (body) => ({ version: "1.0", ...body });
+      const values = whole ? [["/", JSON.parse(row.state)]] : patches.flatMap((set) => Object.entries(set));
+      return {
+        version: row.version,
+        revision: row.revision,
+        messages: [
+          // (The state first: a part that shows what is new finds it there.)
+          ...values.map(([path, value]) => say({ updateDataModel: { surfaceId: id, path, value } })),
+          ...(row.version === version ? [] : [say({ updateComponents: { surfaceId: id, components: this.read(id).components } })]),
+        ],
+      };
+    }
     return {
       version: row.version,
       revision: row.revision,
@@ -183,7 +233,7 @@ export class Widgets {
     for (;;) {
       const news = this.#news(id, version, revision);
       const left = until - Date.now();
-      if (news !== undefined || left <= 0 || signal?.aborted) return news ?? { version, revision, patches: [] };
+      if (news !== undefined || left <= 0 || signal?.aborted) return news ?? { version, revision, ...(this.#hasParts(id) ? { messages: [] } : { patches: [] }) };
       this.#look();
       await new Promise((resolve) => {
         const done = () => {
