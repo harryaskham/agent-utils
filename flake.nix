@@ -238,6 +238,8 @@
             echo 'export * from "./extensions/durable/fleet.mjs";' > $out/fleet.mjs
             # Search over what was said, in this chat and every other; /search (bd-571b63).
             echo 'export * from "./extensions/durable/chats.mjs";' > $out/chats.mjs
+            # Which widgets stay in view above the message field (docs/widgets.md).
+            echo 'export * from "./extensions/durable/widgets.mjs";' > $out/widgets.mjs
             # The modules must load with nothing but Node built-ins.
             HOME=$TMPDIR node --input-type=module -e "
               const m = await import('$out/tts.mjs');

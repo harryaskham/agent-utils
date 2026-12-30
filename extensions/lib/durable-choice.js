@@ -210,7 +210,7 @@ const settledOf = (doc) => ({
 });
 
 /** Wait until a task's question is answered or cancelled (or `timeoutMs`, then cancel it). */
-async function waitForAnswer(watchable, commit, taskId, context, { timeoutMs, signal } = {}) {
+export async function waitForAnswer(watchable, commit, taskId, context, { timeoutMs, signal } = {}) {
   const watch = await watchable.watchDoc(INPUT_DOC, taskId, context);
   if (watch === undefined) throw new Error("the question is missing");
   let timer;
