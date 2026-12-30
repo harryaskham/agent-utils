@@ -89,6 +89,16 @@ impl Endpoint {
         url.set_query(None);
         Some(url.as_str().trim_end_matches('/').to_owned())
     }
+    /// A session (its AHP URI) on a pi-daemon's own web page, under the name
+    /// the host is configured by: any device on the tailnet can open it.
+    fn web(&self, session: &str) -> Option<String> {
+        let mut url = url::Url::parse(&self.http_base()?).ok()?;
+        url.set_username("").ok()?;
+        url.set_password(None).ok()?;
+        url.set_path("/web");
+        url.set_fragment(Some(chord_session(session)));
+        Some(url.into())
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -840,6 +850,10 @@ pub struct Choice {
     /// There when an answer may carry files (`ag choices answer --file`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<FilesOffer>,
+    /// There when the question is a form the agent put up: it can be filled
+    /// in on its page, or answered in words like any question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<Form>,
     pub actionable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stale_reason: Option<String>,
@@ -870,6 +884,17 @@ pub struct Attachment {
     pub description: Option<String>,
 }
 
+/// A form an agent asks with (the `widget` of `pi-daemon/cards`).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Form {
+    pub name: String,
+    /// Its session on the pi-daemon's web page, where it can be filled in.
+    pub url: String,
+    /// What it says, as text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+}
+
 /// The files an answer may carry.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct FilesOffer {
@@ -880,6 +905,28 @@ pub struct FilesOffer {
     pub max_size: Option<u64>,
     #[serde(alias = "maxTotalSize", skip_serializing_if = "Option::is_none")]
     pub max_total_size: Option<u64>,
+}
+
+/// What pi-daemon keeps beside AHP's request, by its id.
+fn card<'a>(state: &'a SessionState, request_id: &str) -> Option<&'a Value> {
+    let cards = state.meta.as_ref()?.get("pi-daemon/cards")?;
+    cards.get("cards")?.get(request_id)
+}
+
+/// The form a question is, on the page of `endpoint`'s pi-daemon.
+fn form(state: &SessionState, choice: &Choice, endpoint: &Endpoint) -> Option<Form> {
+    let widget = card(state, &choice.request_id)?
+        .get("widget")?
+        .as_object()?;
+    let text = |name: &str| {
+        let text = widget.get(name)?.as_str()?.trim();
+        (!text.is_empty()).then(|| bounded(text))
+    };
+    Some(Form {
+        name: text("name").unwrap_or_else(|| "form".into()),
+        url: endpoint.web(&choice.session)?,
+        words: text("words"),
+    })
 }
 
 /// One that cannot be read is left out: the question is whole without it.
@@ -1139,13 +1186,9 @@ pub fn choices_for(
             if reason.is_none() && questions.iter().any(|q: &Question| q.kind == "unknown") {
                 reason = Some("request contains an unsupported question kind".into());
             }
-            // Beside AHP's request, by its id: what is shown with it and the
-            // files an answer may have. An option's are keyed by its words.
-            let card = state
-                .meta
-                .as_ref()
-                .and_then(|m| m.get("pi-daemon/cards"))
-                .and_then(|m| m.get("cards")?.get(&request_id));
+            // What is shown with it and the files an answer may have. An
+            // option's are keyed by its words.
+            let card = card(state, &request_id);
             let shown = card.and_then(|c| c.get("choiceAttachments"));
             for option in questions.iter_mut().flat_map(|q| &mut q.options) {
                 option.attachments = attachments(shown.and_then(|s| s.get(&option.id)));
@@ -1155,6 +1198,7 @@ pub fn choices_for(
                 files: card
                     .and_then(|c| c.get("files"))
                     .and_then(|f| serde_json::from_value(f.clone()).ok()),
+                form: None,
                 host: host.into(),
                 session: session.into(),
                 chat,
@@ -1233,7 +1277,14 @@ pub async fn node_choices(
     let started = Instant::now();
     let work = async {
         let connection = Connection::open_with(&endpoint, connect, timeout).await?;
-        let result = collect_node(&connection, &host.name, config.paratenic.parallelism, all).await;
+        let result = collect_node(
+            &connection,
+            &endpoint,
+            &host.name,
+            config.paratenic.parallelism,
+            all,
+        )
+        .await;
         connection.close().await;
         result
     };
@@ -1273,6 +1324,7 @@ pub async fn node_choices(
 
 async fn collect_node(
     connection: &Connection,
+    endpoint: &Endpoint,
     host: &str,
     parallelism: usize,
     all: bool,
@@ -1290,6 +1342,7 @@ async fn collect_node(
         let client = connection.client.clone();
         let gate = gate.clone();
         let host = host.to_owned();
+        let endpoint = endpoint.clone();
         jobs.spawn(async move {
             let _permit = gate.acquire_owned().await.ok()?;
             let (result, _sub) = client.subscribe(summary.resource.clone()).await.ok()?;
@@ -1301,6 +1354,13 @@ async fn collect_node(
             let mut choices = choices_for(&host, &summary.resource, &state, true, meta);
             if !all {
                 choices.retain(|c| c.actionable);
+            }
+            // Only the daemon has the page.
+            for choice in choices
+                .iter_mut()
+                .filter(|_| host.ends_with(PI_DAEMON_SUFFIX))
+            {
+                choice.form = form(&state, choice, &endpoint);
             }
             let daemon = host.ends_with(PI_DAEMON_SUFFIX)
                 && !summary
@@ -2010,6 +2070,26 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_sessions_page_is_under_the_name_its_host_is_configured_by() {
+        let web = |url: &str| {
+            let endpoint = Endpoint {
+                url: url.into(),
+                token_file: None,
+                allow_plaintext_non_loopback: true,
+                source: "culture".into(),
+            };
+            endpoint.web("ahp-session:/chord-7c1e").unwrap()
+        };
+        assert_eq!(
+            web("ws://vega.example.ts.net:7463/ahp"),
+            "http://vega.example.ts.net:7463/web#chord-7c1e"
+        );
+        assert_eq!(
+            web("wss://someone:secret@vega.example.ts.net/ahp?token=x"),
+            "https://vega.example.ts.net/web#chord-7c1e"
+        );
+    }
     #[test]
     fn pi_client_urls_gain_the_ahp_path() {
         assert_eq!(

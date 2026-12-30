@@ -55,6 +55,8 @@ body{height:100dvh;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gr
 #detail h2{margin-top:16px;font-size:24px;line-height:1.22;font-weight:650;letter-spacing:-.012em;overflow-wrap:anywhere;text-wrap:balance}
 .msg{margin-top:10px;max-width:72ch;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14.5px;line-height:1.55;color:var(--muted)}
 .msg.context{color:var(--text)}
+a.form{margin-top:12px;align-self:start}
+.msg.words{white-space:pre-line;max-height:11lh;overflow:auto}
 a.url{display:inline-block;margin-top:8px;font:12.5px var(--mono);overflow-wrap:anywhere}
 .stale-note{margin-top:14px;padding:8px 12px;border-left:2px solid var(--warn);border-radius:0 var(--r) var(--r) 0;background:color-mix(in srgb,var(--warn) 9%,transparent);color:var(--warn);font-size:13px}
 .q{margin-top:22px}.q h3{font-size:15px;font-weight:650}
@@ -822,6 +824,10 @@ function renderDetail(items,force){
   w.append(el('h2',{text:c.title}));
   if(c.message)w.append(el('p',{class:'msg context',text:c.message}));
   if(c.url)w.append(el('a',{class:'url',href:c.url,target:'_blank',rel:'noopener noreferrer',text:c.url}));
+  if(c.form){
+    if(c.form.words&&!`${c.title} ${c.message||''}`.includes(c.form.words))w.append(el('p',{class:'msg words',text:c.form.words}));
+    w.append(el('a',{class:'btn form',href:c.form.url,target:'_blank',rel:'noopener noreferrer',title:c.form.name},icon('external'),'Open the form'));
+  }
   if(c.stale_reason)w.append(el('div',{class:'stale-note',text:c.stale_reason}));
   const instant=c.questions.length===1&&c.questions[0].kind==='single-select';
   c.questions.forEach((q,qi)=>{

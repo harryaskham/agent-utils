@@ -2106,6 +2106,64 @@ fn loops_list_every_live_loop_schedule_and_goal_from_each_pi_daemon_over_chord()
 }
 
 #[test]
+fn a_question_that_is_a_form_says_where_to_fill_it_in() {
+    let widget = json!({"id": "w1", "server": "widgets", "name": "Trip details", "call": "c1",
+                        "words": "Where to?\nHow many nights?"});
+    let (daemon, fake) = fake_ahp::fake_host_with(fake_ahp::Fake {
+        pi_daemon: true,
+        bridge: Some(false),
+        current: true,
+        cards: Some(json!({"widget": widget})),
+        ..Default::default()
+    });
+    let fixture = Fixture::new(&[("alpha", None)]);
+    let token = fixture.temp.path().join("token");
+    let pi_settings = fixture.temp.path().join("pi-settings.json");
+    std::fs::write(
+        &pi_settings,
+        json!({"client": {"tokenFile": token.display().to_string(), "hosts": [
+            {"name": "alpha", "url": format!("ws://{daemon}")},
+        ]}})
+        .to_string(),
+    )
+    .unwrap();
+    let mut config = ag::config::load(Some(&fixture.config)).unwrap();
+    config.paratenic.enabled = false;
+    config.pi_daemon.settings = Some(pi_settings.display().to_string());
+    ag::config::manager()
+        .save(&fixture.config, &config)
+        .unwrap();
+    let form = || {
+        let (code, listed) = fixture.json(&["--json", "choices", "list"]);
+        assert_eq!(code, 0, "{listed}");
+        let nodes = listed["data"]["nodes"].as_array().unwrap();
+        let node = nodes
+            .iter()
+            .find(|n| n["host"] == "alpha-pi-daemon")
+            .unwrap();
+        node["agents"][0]["choices"][0]["form"].clone()
+    };
+    let page = format!("http://{daemon}/web#durable-1");
+    assert_eq!(
+        form(),
+        json!({"name": "Trip details", "url": page, "words": "Where to?\nHow many nights?"})
+    );
+    let out = fixture
+        .command()
+        .args(["choices", "list"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains(&format!("form: Trip details {page}")),
+        "{text}"
+    );
+    // A question beside which something else is shown is none.
+    fake.lock().unwrap().cards = Some(json!({"attachments": []}));
+    assert_eq!(form(), Value::Null);
+}
+
+#[test]
 fn a_questions_pictures_are_listed_and_an_answer_carries_files() {
     let (daemon, fake) = fake_ahp::fake_host_with(fake_ahp::Fake {
         pi_daemon: true,

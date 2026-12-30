@@ -87,6 +87,8 @@ Mouse: click a question; click an option once to highlight, again to answer; the
 
 What an agent shows with a question or an option (pictures, links, diffs) is in its `attachments`; save a picture with `ag choices media --node … --session … --uri … -o FILE`. A question that has `files` takes files with its answer: `--file PATH`, repeatable, alone or beside `--option` or `--text`. They go over pi-daemon's `/chord`, and only the command line names them (not the dash, nor MCP).
 
+A question that is a form an agent put up has `form: {name, url, words?}`: `url` is its session on that pi-daemon's web page, under the host's configured (tailnet) name, where the form can be filled in; `words` is what the form says, as text. The dash links to it. Answering in words works as for any text question.
+
 Answers use the standard `chat/inputCompleted` action. Before dispatch, `ag` re-reads the authoritative session and refuses:
 
 - **gone** — already answered elsewhere or withdrawn;
