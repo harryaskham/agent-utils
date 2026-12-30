@@ -11,7 +11,7 @@
 //! via `conversation.command` without waking an idle agent.
 use crate::{
     Error, Result,
-    chord::{Chord, Details},
+    chord::{Chord, Details, Pace},
     config::Host,
     paratenic::{self, Endpoint},
     switchboard::{Receipt, SendReceipt},
@@ -164,6 +164,18 @@ pub struct Mailbox {
     /// All held messages (newest first, up to 64) followed by recent settled
     /// messages (newest first, up to 16).
     pub items: Vec<MailItem>,
+}
+impl Mailbox {
+    /// A held message's time has come: it expires, or it wakes its agent.
+    fn due(&self, now_ms: u64) -> bool {
+        self.items.iter().any(|item| {
+            item.state == "held"
+                && [item.expires_at_ms, item.wake_at_ms]
+                    .iter()
+                    .flatten()
+                    .any(|at| *at <= now_ms)
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -645,7 +657,7 @@ async fn read_link(
     link: &mut Link,
     endpoint: &Endpoint,
     now_ms: u64,
-    watched: bool,
+    pace: Option<Pace>,
 ) -> Result<(Vec<Mailbox>, usize, usize)> {
     if link.chord.is_none() {
         link.chord = Some(if link.retry_ms > 0 {
@@ -661,10 +673,16 @@ async fn read_link(
     inspect.retain(|row| row["isArchived"] != true);
     let selected = link.details.plan(
         &inspect,
-        if watched { 96 } else { usize::MAX },
+        if pace.is_some() { 96 } else { usize::MAX },
+        pace.unwrap_or(Pace::ASKED),
         |row, old| {
-            row["mailPending"].as_u64().unwrap_or(0) > 0
-                || old.is_some_and(|m| m.as_ref().is_some_and(|m| m.pending > 0))
+            let waiting = row["mailPending"].as_u64().unwrap_or(0) > 0;
+            match old {
+                None => waiting,
+                Some(None) => false,
+                // Held mail stands until its row's count moves, or a time in it comes.
+                Some(Some(m)) => m.pending > 0 && (!waiting || m.due(now_ms)),
+            }
         },
     );
     let replies = chord
@@ -773,10 +791,11 @@ impl MailFleet {
     }
 
     pub async fn refresh(&self) -> Arc<MailBoard> {
-        self.read(false, true).await
+        self.read(None, true).await
     }
-    /// With `phones` false they are left alone, and said to be as they were last read.
-    pub(crate) async fn read(&self, watched: bool, phones: bool) -> Arc<MailBoard> {
+    /// Without a pace every mailbox is read. With `phones` false they are left
+    /// alone, and said to be as they were last read.
+    pub(crate) async fn read(&self, pace: Option<Pace>, phones: bool) -> Arc<MailBoard> {
         let now_ms = crate::doctor::now_ms();
         let mut links = self.links.lock().await;
         let mut active: Vec<(Host, Option<Endpoint>, Link)> =
@@ -816,14 +835,14 @@ impl MailFleet {
                 let kept = link.chord.is_some();
                 let mut outcome = tokio::time::timeout(
                     NODE_TIMEOUT,
-                    read_link(&mut link, &endpoint, now_ms, watched),
+                    read_link(&mut link, &endpoint, now_ms, pace),
                 )
                 .await;
                 if kept && matches!(outcome, Ok(Err(_))) {
                     link.chord = None;
                     outcome = tokio::time::timeout(
                         NODE_TIMEOUT,
-                        read_link(&mut link, &endpoint, now_ms, watched),
+                        read_link(&mut link, &endpoint, now_ms, pace),
                     )
                     .await;
                 }

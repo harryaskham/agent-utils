@@ -399,6 +399,43 @@ fn watched_sessions_rotate_worker_reads_without_hiding_idle_rows() {
 }
 
 #[test]
+fn a_tab_left_open_leaves_a_quiet_session_closed_until_its_row_says_it_changed() {
+    let fixture = Fixture::new(Fake::default(), "");
+    fixture.fake.lock().unwrap().chord_sessions = (0..10)
+        .map(|i| {
+            json!({
+                "id":format!("s-{i}"), "title":format!("worker-{i}"), "profile":"personal",
+                "activeAt":1, "changedAt":1, "model":"copilot/small"
+            })
+        })
+        .collect();
+    let (_server, address) = dash(&fixture);
+    let read = || get_json(address, "/api/sessions?fresh=1");
+    // Each session's settings, then its context a few at a time.
+    for _ in 0..4 {
+        read();
+    }
+    let opened = || {
+        let s = fixture.fake.lock().unwrap();
+        (s.model_reads, s.usage_reads, s.documents.clone())
+    };
+    let before = opened();
+    assert_eq!((before.0, before.1), (10, 10));
+    for _ in 0..12 {
+        read();
+    }
+    assert_eq!(opened(), before);
+    // A `/model` typed in the idle session moves `changedAt` alone.
+    {
+        let mut s = fixture.fake.lock().unwrap();
+        s.chord_sessions[7]["changedAt"] = json!(2);
+        s.chord_sessions[7]["model"] = json!("copilot/big");
+    }
+    assert_eq!(session(&read(), "worker-7")["model"], "copilot/big");
+    assert_eq!((opened().0, opened().1), (11, 11));
+}
+
+#[test]
 fn ordinary_sweeps_never_eventually_open_every_cold_worker() {
     let fixture = Fixture::new(Fake::default(), "");
     fixture.fake.lock().unwrap().chord_sessions = (0..513)
