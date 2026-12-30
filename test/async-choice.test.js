@@ -620,6 +620,20 @@ test("an answer Cacophony did not take is given again until it has, and that is 
   assert.deepEqual([1, 2, 3, 4, 5, 6, 400].map((tries) => settleRetryDelay(tries) / 1000), [5, 15, 45, 135, 300, 300, 300]);
 });
 
+test("a caco that was deleted under a running Pi is the PATH's instead (cacophony bd-a18aa9)", async () => {
+  const { execCaco } = await import("../extensions/lib/cacophony-exec.js");
+  const run = (command, fails) => new Promise((resolve) => {
+    const tried = [];
+    const execFile = (name, args, _options, callback) => { tried.push([name, ...args]); callback(fails[name] ?? null, "{}", ""); };
+    execCaco(execFile, command, ["decision", "list"], {}, (error) => resolve([tried.map(([name]) => name), error?.message]));
+  });
+  const gone = Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" });
+  assert.deepEqual(await run("/nix/store/old/bin/caco", {}), [["/nix/store/old/bin/caco"], undefined]);
+  assert.deepEqual(await run("/nix/store/old/bin/caco", { "/nix/store/old/bin/caco": gone }), [["/nix/store/old/bin/caco", "caco"], undefined]);
+  assert.deepEqual(await run("caco", { caco: gone }), [["caco"], "spawn ENOENT"], "tried once");
+  assert.deepEqual(await run("/x/caco", { "/x/caco": new Error("down") }), [["/x/caco"], "down"], "a caco that answers is not replaced");
+});
+
 test("an answer in words may begin with a dash; one Cacophony has already is done at once", async () => {
   const h = settleHarness();
   const first = await h.ask("ac-1");

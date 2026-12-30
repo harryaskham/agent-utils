@@ -242,7 +242,7 @@ function execEnvWith(vars) {
 test("the Cacophony mirror takes the session's identity and caco, never the worker's", async () => {
   const { sessionIdentity, execFileVia } = await import("../extensions/lib/durable-choice.js");
   assert.deepEqual(await sessionIdentity(execEnvWith({ CACO_AGENT_ID: "a1", CACO_PROJECT: "p" }), {}), { agentId: "a1", project: "p" });
-  assert.deepEqual(await sessionIdentity(execEnvWith({ CACO_AGENT_ID: "a1", CACO_PROJECT: "p", CACO_BIN: "/x/caco" }), {}), { agentId: "a1", project: "p", bin: "/x/caco" });
+  assert.deepEqual(await sessionIdentity(execEnvWith({ CACO_AGENT_ID: "a1", CACO_PROJECT: "p", CACO_BIN: "/x/caco" }), {}), { agentId: "a1", project: "p" }, "no path is kept with a question");
   assert.equal(await sessionIdentity(execEnvWith({ CACO_AGENT_ID: "a1" }), {}), undefined, "no project: no mirror");
   assert.equal(await sessionIdentity(execEnvWith({ CACO_AGENT_ID: "a1", CACO_PROJECT: "p", DISABLE_PI_CACO: "1" }), {}), undefined);
   assert.equal(await sessionIdentity(execEnvWith({ CACO_AGENT_ID: "a1", CACO_PROJECT: "p", PI_INCOGNITO: "true" }), {}), undefined);
@@ -365,7 +365,7 @@ test("an answer reaches the agent while Cacophony is down, and Cacophony once it
   await assert.rejects(first.ended);
   assert.deepEqual([session.memos.get("cacophonyDecision"), session.memos.get("cacophonyIdentity")], ["decision-1", { agentId: "a1", project: "p" }]);
   assert.equal(session.store.tasks.length, 0, "a question that is still open is left alone");
-  const second = session.wait({ env: async () => ({ async exec(command, options) { assert.notEqual(command[0], "sh"); return caco.env().exec(command, options); } }) });
+  const second = session.wait({ env: async () => ({ async exec(command, options) { assert.ok(command.length > 3, "caco, not who the session is"); return caco.env().exec(command, options); } }) });
   await session.tick();
 
   caco.answers.push("down", "hangs");
@@ -385,6 +385,59 @@ test("an answer reaches the agent while Cacophony is down, and Cacophony once it
   assert.deepEqual(await session.settle(left.checkpoint), { status: "terminal", outcome: { status: "completed", result: { settled: true } } });
   assert.deepEqual(caco.decisions.get("decision-1").resolution, { selected_index: 1 });
   assert.deepEqual(session.lines, ["async_choice 12: Cacophony decision-1 is not settled (trying again until it is): caco-daemon is not running"]);
+});
+
+test("a question that was open while its caco was replaced and deleted ends in Cacophony too (cacophony bd-a18aa9)", async (t) => {
+  const { chmod, mkdir, mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(join(tmpdir(), "caco-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  /** A caco at `name` that notes which it is and what it was asked; its path. */
+  const install = async (name) => {
+    await mkdir(join(dir, name), { recursive: true });
+    const path = join(dir, name, "caco");
+    await writeFile(path, `#!/bin/sh
+echo "${name} $2" >> "${dir}/calls"
+case "$2" in
+  file) echo '{"ok":true,"data":{"decision_id":"decision-1","inserted":true}}' ;;
+  resolve) echo '{"ok":true,"data":{"resolved":true}}' ;;
+  *) echo '{"ok":true,"data":{"decisions":[]}}' ;;
+esac
+`);
+    await chmod(path, 0o755);
+    return path;
+  };
+  const calls = async () => (await readFile(join(dir, "calls"), "utf8")).trim().split("\n");
+  const until = async (done) => { for (let i = 0; i < 400 && !(await done()); i++) await new Promise((resolve) => setTimeout(resolve, 10)); };
+  const vars = { CACO_AGENT_ID: "a1", CACO_PROJECT: "p", CACO_BIN: await install("old") };
+  const env = async () => execEnvWith(vars);
+
+  const session = await askedInCacophony(fakeCaco());
+  const first = session.wait({ env });
+  await until(() => session.memos.has("cacophonyDecision"));
+  assert.deepEqual([session.memos.get("cacophonyDecision"), session.memos.get("cacophonyIdentity")], ["decision-1", { agentId: "a1", project: "p" }]);
+  first.runtime.stop();
+  await assert.rejects(first.ended);
+
+  // The update: another caco, and the old one deleted.
+  await rm(join(dir, "old"), { recursive: true });
+  vars.CACO_BIN = await install("new");
+  const second = session.wait({ env });
+  await session.answer({ status: "answered", answer: "yes" });
+  await second.ended;
+  const left = session.store.tasks.find((task) => task.name === DECISION_TASK);
+  // As one stored before this change, with the path it was asked by.
+  left.input.identity.bin = join(dir, "old", "caco");
+  assert.deepEqual(await session.settle(undefined, { env }), { status: "terminal", outcome: { status: "completed", result: { settled: true } } });
+  assert.equal((await calls()).at(-1), "new resolve");
+  assert.deepEqual(session.lines, []);
+
+  // A session whose CACO_BIN still names the deleted one has the PATH's.
+  const stale = { ...vars, CACO_BIN: join(dir, "old", "caco"), PATH: `${join(dir, "path")}:${process.env.PATH}` };
+  await install("path");
+  assert.equal((await session.settle(undefined, { env: async () => execEnvWith(stale) })).status, "terminal");
+  assert.equal((await calls()).at(-1), "path resolve");
 });
 
 test("a question stopped with its session is withdrawn in Cacophony; one Cacophony answered needs nothing more", async () => {

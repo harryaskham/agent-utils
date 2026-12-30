@@ -287,22 +287,35 @@ export function execFileVia(execEnv, context) {
   };
 }
 
+/** Runs caco with its arguments: the one CACO_BIN names, or the PATH's where it names none or one that is gone. */
+const RUN_CACO = 'bin="${CACO_BIN:-caco}"; command -v "$bin" >/dev/null 2>&1 || bin=caco; exec "$bin" "$@"';
+
 /**
- * The session's Cacophony identity as its tools see it (and the caco its environment names, if
- * any); undefined without one, or with Cacophony off for the session.
+ * `execFile` for the session's caco (never the worker's, which may name another), found afresh by
+ * each call. A question can stay open for longer than its caco: an update brings another, and the
+ * Nix store path of the old one is deleted. So no path is kept with a question (cacophony bd-a18aa9).
  */
-export async function sessionIdentity(execEnv, context) {
-  const script = 'printf "%s\\n%s\\n%s\\n%s\\n%s" "${CACO_AGENT_ID:-${CACOPHONY_AGENT_ID:-}}" "${CACO_PROJECT:-${CACOPHONY_PROJECT:-}}" "${DISABLE_PI_CACO:-}" "${PI_INCOGNITO:-}" "${CACO_BIN:-}"';
-  const output = await new Promise((resolve) => execFileVia(execEnv, context)("sh", ["-c", script], { timeout: 10_000 }, (error, stdout) => resolve(error ? "" : stdout)));
-  const [agentId = "", project = "", disabled = "", incognito = "", bin = ""] = String(output).split("\n");
-  if (!agentId.trim() || !project.trim() || /^(1|true|yes|on)$/i.test(disabled.trim()) || /^(1|true|yes|on)$/i.test(incognito.trim())) return undefined;
-  return { agentId: agentId.trim(), project: project.trim(), ...(bin.trim() ? { bin: bin.trim() } : {}) };
+export function cacoVia(execEnv, context) {
+  const run = execFileVia(execEnv, context);
+  return (_command, args, options, callback) => run("sh", ["-c", RUN_CACO, "caco", ...args], options, callback);
 }
 
-/** The bridge's environment: the session's identity and caco, and only the choice settings of the worker's. */
+/**
+ * The session's Cacophony identity as its tools see it; undefined without one, or with Cacophony
+ * off for the session.
+ */
+export async function sessionIdentity(execEnv, context) {
+  const script = 'printf "%s\\n%s\\n%s\\n%s" "${CACO_AGENT_ID:-${CACOPHONY_AGENT_ID:-}}" "${CACO_PROJECT:-${CACOPHONY_PROJECT:-}}" "${DISABLE_PI_CACO:-}" "${PI_INCOGNITO:-}"';
+  const output = await new Promise((resolve) => execFileVia(execEnv, context)("sh", ["-c", script], { timeout: 10_000 }, (error, stdout) => resolve(error ? "" : stdout)));
+  const [agentId = "", project = "", disabled = "", incognito = ""] = String(output).split("\n");
+  if (!agentId.trim() || !project.trim() || /^(1|true|yes|on)$/i.test(disabled.trim()) || /^(1|true|yes|on)$/i.test(incognito.trim())) return undefined;
+  return { agentId: agentId.trim(), project: project.trim() };
+}
+
+/** The bridge's environment: the session's identity, and only the choice settings of the worker's. */
 function bridgeEnv(identity) {
   const tuning = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^PI_(ASYNC_)?CHOICE_/.test(name)));
-  return { ...tuning, CACO_AGENT_ID: identity.agentId, CACO_PROJECT: identity.project, ...(identity.bin ? { CACO_BIN: identity.bin } : {}) };
+  return { ...tuning, CACO_AGENT_ID: identity.agentId, CACO_PROJECT: identity.project };
 }
 
 /**
@@ -318,8 +331,7 @@ async function mirrorToCacophony(runtime, task, context, log) {
   const identity = before ?? (await sessionIdentity(execEnv, context));
   if (identity === undefined) return undefined;
   if (before === undefined) await runtime.memo?.("cacophonyIdentity", identity, context)?.catch?.(() => undefined);
-  // The session's caco (its PATH, or its CACO_BIN): never the worker's, which may name another.
-  const bridge = createCacophonyDecisionBridge({ env: bridgeEnv(identity), execFileImpl: execFileVia(execEnv, context) });
+  const bridge = createCacophonyDecisionBridge({ env: bridgeEnv(identity), execFileImpl: cacoVia(execEnv, context) });
   const choices = task.input.choices.map((choice, index) => ({ index, label: choice.label, headline: choice.shown, ...(choice.summary ? { summary: choice.summary } : {}) }));
   let endedThere = false;
   // A Cacophony answer settles the question; the task goes on as with any answer.
@@ -424,7 +436,7 @@ export function createDecisionTask({ log = toDaemonLog } = {}) {
             if (execEnv === undefined) throw new Error("the session has no environment to run caco in");
             // A question from before its asker was kept is ended by its decision's id alone.
             const asker = identity ?? (await sessionIdentity(execEnv, context)) ?? {};
-            outcome = await settleDecision(cacoCall(execFileVia(execEnv, context), asker.bin), asker, ended);
+            outcome = await settleDecision(cacoCall(cacoVia(execEnv, context)), asker, ended);
           } catch (error) {
             outcome = { done: false, reason: error?.message || String(error) };
           }
@@ -462,7 +474,7 @@ async function mirrorChoice(api, choices, question, context) {
   if (execEnv === undefined) return undefined;
   const identity = await sessionIdentity(execEnv, context);
   if (identity === undefined) return undefined;
-  const bridge = createCacophonyChoiceBridge({ env: bridgeEnv(identity), execFileImpl: execFileVia(execEnv, context) });
+  const bridge = createCacophonyChoiceBridge({ env: bridgeEnv(identity), execFileImpl: cacoVia(execEnv, context) });
   return bridge.start({
     question,
     choices: choices.map((choice, index) => ({ index, label: choice.label, headline: choice.shown, ...(choice.summary ? { summary: choice.summary } : {}) })),

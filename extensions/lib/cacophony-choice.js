@@ -3,6 +3,7 @@
 
 import { execFile } from "node:child_process";
 
+import { execCaco } from "./cacophony-exec.js";
 import { getCacophonyRuntimeIdentity, isPiCacoDisabled } from "./cacophony-runtime.js";
 
 const TRUE_RE = /^(1|true|yes|on|enabled)$/i;
@@ -34,7 +35,7 @@ export function resolveCacophonyChoiceConfig(env = process.env, persisted = {}, 
 
 function execJson(execFileImpl, command, args) {
   return new Promise((resolve, reject) => {
-    execFileImpl(command, args, { encoding: "utf8", timeout: 30_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    execCaco(execFileImpl, command, args, { encoding: "utf8", timeout: 30_000, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       if (error) {
         reject(new Error(String(stderr || stdout || error.message).trim()));
         return;
