@@ -382,6 +382,15 @@ pub async fn fleet_loops(targets: Vec<(Host, NodeEndpoints)>) -> FleetLoops {
     assemble(nodes)
 }
 
+/// Read these agents (`HOST/SESSION`) again at the next sweep.
+pub(crate) fn forget(caches: &mut Caches, agents: &std::collections::HashSet<String>) {
+    for (host, id) in agents.iter().filter_map(|agent| agent.split_once('/')) {
+        if let Some(cache) = caches.get_mut(host) {
+            cache.invalidate(id);
+        }
+    }
+}
+
 /// Dash sweeps retain both known schedules and confirmed empty documents.
 pub(crate) async fn watched(
     targets: &[(Host, NodeEndpoints)],

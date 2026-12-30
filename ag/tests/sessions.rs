@@ -1624,6 +1624,40 @@ fn the_dash_serves_the_sessions_live_and_changes_them_only_for_its_own_page() {
     panic!("the stopped loop is still listed");
 }
 
+/// Nothing in a session's row says that its paused goal was resumed: the dash, which told it
+/// so, reads it again all the same.
+#[test]
+fn a_goal_resumed_from_the_dash_is_shown_as_resumed() {
+    let fixture = Fixture::new(Fake::default(), "");
+    fixture.fake.lock().unwrap().loops_docs = vec![(
+        "chord-b".into(),
+        json!({"next": 2, "loops": {
+            "1": {"taskId": "1", "kind": "goal", "prompt": "all tests pass", "nudges": 20,
+                  "maxNudges": 20, "startedAt": 5, "paused": "its nudge limit"},
+        }}),
+    )];
+    let (_server, address) = dash(&fixture);
+    let paused = |expected: Value| {
+        for _ in 0..50 {
+            let state = get_json(address, "/api/state");
+            let goal = &state["loops"]["nodes"][0]["sessions"][0]["loops"][0];
+            if goal["kind"] == "goal" && goal["paused"] == expected {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    };
+    assert!(paused(json!("its nudge limit")));
+    let origin = format!("Origin: http://{address}");
+    let mine = ["x-ag-dash: 1", origin.as_str()];
+    let resume = json!({"agent": "vega/chord-b", "number": 1, "action": "resume"});
+    let (status, done) = post_json(address, "/api/loops/send", &mine, &resume);
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["receipts"][0]["ok"], true, "{done}");
+    assert!(paused(Value::Null), "still shown as paused");
+}
+
 #[test]
 fn the_dash_reads_out_what_an_agent_last_said() {
     let fixture = stopping();

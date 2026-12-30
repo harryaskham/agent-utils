@@ -432,6 +432,8 @@ struct Dash {
     doctor_busy: AtomicBool,
     loops_busy: AtomicBool,
     loop_caches: tokio::sync::Mutex<crate::loops::Caches>,
+    /// Agents (`HOST/SESSION`) told to stop or resume a loop: read again whatever their row says.
+    loops_told: Mutex<HashSet<String>>,
     images_busy: Arc<AtomicBool>,
     audio_busy: Arc<AtomicBool>,
     canvases_busy: AtomicBool,
@@ -708,6 +710,10 @@ fn refresh_doctor(dash: &Shared) {
     });
 }
 
+fn told_loops(dash: &Dash) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    dash.loops_told.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The fleet's pi-daemon loops (the same read as `ag loops`), at most every
 /// [`LOOPS_EVERY_MS`] unless `force`d.
 fn refresh_loops(dash: &Shared, force: bool) {
@@ -723,8 +729,11 @@ fn refresh_loops(dash: &Shared, force: bool) {
     tokio::spawn(async move {
         let phones = dash.phones.loops.swap(false, Ordering::AcqRel);
         let (ask, rest) = asked(&dash.targets, phones);
-        let mut fleet =
-            crate::loops::watched(&ask, &mut *dash.loop_caches.lock().await, force).await;
+        let mut caches = dash.loop_caches.lock().await;
+        let told = std::mem::take(&mut *told_loops(&dash));
+        crate::loops::forget(&mut caches, &told);
+        let mut fleet = crate::loops::watched(&ask, &mut caches, force).await;
+        drop(caches);
         // The catalogues just listed say what each session is called now:
         // speech is shown under that name, not the one it was recorded with.
         for node in &mut fleet.nodes {
@@ -744,7 +753,8 @@ fn refresh_loops(dash: &Shared, force: bool) {
             snapshot.loops_refreshing = false;
         }
         dash.loops_busy.store(false, Ordering::Release);
-        if dash.phones.loops.load(Ordering::Acquire) {
+        let told = !told_loops(&dash).is_empty();
+        if told || dash.phones.loops.load(Ordering::Acquire) {
             refresh_loops(&dash, true);
         }
     });
@@ -1883,6 +1893,10 @@ async fn loops_send(
             receipt.error.as_deref().unwrap_or("refused")
         }
     );
+    if dash.on_phone(std::iter::once(&receipt.agent)) {
+        dash.phones.loops.store(true, Ordering::Release);
+    }
+    told_loops(&dash).insert(receipt.agent.clone());
     refresh_loops(&dash, true);
     let failed = usize::from(!receipt.ok);
     no_store(
@@ -3190,6 +3204,7 @@ pub async fn run(
         doctor_busy: AtomicBool::new(false),
         loops_busy: AtomicBool::new(false),
         loop_caches: Default::default(),
+        loops_told: Default::default(),
         images_busy: Arc::new(AtomicBool::new(false)),
         audio_busy: Arc::new(AtomicBool::new(false)),
         canvases_busy: AtomicBool::new(false),
