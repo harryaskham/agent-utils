@@ -20,7 +20,7 @@
 //! `/call bt`, `/call hangup`), submitted over `/chord` as any client does.
 use crate::{
     Error, Result,
-    chord::{Chord, Details},
+    chord::{Chord, Details, Pace},
     config::{Config, Host, SwitchboardConfig},
     defaults::{self, DefaultInput, DefaultReceipt, DefaultRow, FollowInput, Sinks},
     paratenic::{self, Endpoint},
@@ -2440,9 +2440,11 @@ async fn read_link(
     rows.retain(|row| row["isArchived"] != true);
     link.reads += 1;
     let all_speech = link.reads % SPEECH_EVERY == 1 || rows.len() > 16;
-    let selected = link
-        .voices
-        .plan(&rows, if watched { 16 } else { usize::MAX }, |row, old| {
+    let selected = link.voices.plan(
+        &rows,
+        if watched { 16 } else { usize::MAX },
+        Pace::SHOWN,
+        |row, old| {
             let id = row["id"].as_str().unwrap();
             link.dirty.contains(id)
                 || old.is_some_and(Option::is_some)
@@ -2450,7 +2452,8 @@ async fn read_link(
                     && session_labels(id, &[row["title"].as_str(), row["name"].as_str()])
                         .iter()
                         .any(|name| live_labels.contains(name.as_str())))
-        });
+        },
+    );
     let voices = chord
         .batch(
             selected

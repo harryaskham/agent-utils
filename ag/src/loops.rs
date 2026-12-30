@@ -11,7 +11,7 @@
 //! A monthly schedule or a paused goal can outlive any activity window.
 use crate::{
     Error, Result,
-    chord::{Chord, Details},
+    chord::{Chord, Details, Pace},
     config::Host,
     paratenic::{self, Endpoint, NodeEndpoints},
     switchboard::{Receipt, agent_key},
@@ -221,7 +221,7 @@ async fn read_node(
     endpoint: &Endpoint,
     now: u64,
     cache: &mut Cache,
-    watched: bool,
+    pace: Option<Pace>,
 ) -> Result<NodeRead> {
     let mut chord = Chord::connect(endpoint).await?;
     let result = async {
@@ -238,9 +238,15 @@ async fn read_node(
         // The catalogue is also the source of historical TTS titles.
         // Preserve those names without opening archived sessions.
         rows.retain(|r| r["isArchived"] != true || r["liveWork"] == true);
-        let selected = cache.plan(&rows, if watched { 96 } else { usize::MAX }, |_, items| {
-            items.is_some_and(|v| !v.is_empty())
-        });
+        // A live loop, schedule or goal keeps its session's store open itself:
+        // reading it at each round opens nothing, and misses nothing its own
+        // timer or a command does to it.
+        let selected = cache.plan(
+            &rows,
+            if pace.is_some() { 96 } else { usize::MAX },
+            pace.unwrap_or(Pace::ASKED),
+            |_, items| items.is_some_and(|v| v.iter().any(|item| item.paused.is_none())),
+        );
         let requests = selected
             .iter()
             .map(|row| {
@@ -315,14 +321,14 @@ async fn read_node(
 
 /// One node's pi-daemon loops; failures are the node's state, never an error.
 pub async fn node_loops(host: &Host, endpoint: Option<&Endpoint>, now: u64) -> NodeLoops {
-    node_cached(host, endpoint, now, &mut Cache::default(), false).await
+    node_cached(host, endpoint, now, &mut Cache::default(), None).await
 }
 async fn node_cached(
     host: &Host,
     endpoint: Option<&Endpoint>,
     now: u64,
     cache: &mut Cache,
-    watched: bool,
+    pace: Option<Pace>,
 ) -> NodeLoops {
     let mut node = NodeLoops {
         host: host.name.clone(),
@@ -333,7 +339,7 @@ async fn node_cached(
         node.state = "none".into();
         return node;
     };
-    match tokio::time::timeout(NODE_TIMEOUT, read_node(endpoint, now, cache, watched)).await {
+    match tokio::time::timeout(NODE_TIMEOUT, read_node(endpoint, now, cache, pace)).await {
         Ok(Ok(found)) => {
             node.state = "ok".into();
             node.sessions = found.sessions;
@@ -377,12 +383,17 @@ pub async fn fleet_loops(targets: Vec<(Host, NodeEndpoints)>) -> FleetLoops {
 }
 
 /// Dash sweeps retain both known schedules and confirmed empty documents.
-pub(crate) async fn watched(targets: &[(Host, NodeEndpoints)], caches: &mut Caches) -> FleetLoops {
+pub(crate) async fn watched(
+    targets: &[(Host, NodeEndpoints)],
+    caches: &mut Caches,
+    asked: bool,
+) -> FleetLoops {
+    let pace = Some(Pace::standing(asked));
     let now = crate::doctor::now_ms();
     let reads = targets.iter().map(|(host, endpoints)| {
         let mut cache = caches.remove(&host.name).unwrap_or_default();
         async move {
-            let node = node_cached(host, endpoints.daemon.as_ref(), now, &mut cache, true).await;
+            let node = node_cached(host, endpoints.daemon.as_ref(), now, &mut cache, pace).await;
             (node, cache)
         }
     });

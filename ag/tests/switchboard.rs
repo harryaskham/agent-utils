@@ -237,6 +237,32 @@ fn watched_board_budgets_voice_and_speech_together() {
 }
 
 #[test]
+fn a_board_left_open_leaves_a_quiet_session_closed_until_its_row_says_it_changed() {
+    let fixture = Fixture::new(Fake::default());
+    {
+        let mut fake = fixture.fake.lock().unwrap();
+        fake.voice.clear();
+        fake.chord_sessions = (0..10)
+            .map(|i| json!({"id":format!("idle-{i}"),"title":format!("idle-{i}"),"activeAt":1,"changedAt":1}))
+            .collect();
+    }
+    let (_server, addr) = dash(&fixture, &[]);
+    let read = || get_json(addr, "/api/switchboard?fresh=1");
+    let opened = || fixture.fake.lock().unwrap().documents.clone();
+    read();
+    let before = opened();
+    assert_eq!(before["agent-utils.voice"], 10);
+    for _ in 0..12 {
+        read();
+    }
+    assert_eq!(opened(), before);
+    // A `/tts` typed in the idle session moves `changedAt` alone.
+    fixture.fake.lock().unwrap().chord_sessions[7]["changedAt"] = json!(2);
+    read();
+    assert_eq!(opened()["agent-utils.voice"], 11);
+}
+
+#[test]
 fn roster_keeps_every_agent_past_512_even_after_a_restart() {
     let fixture = Fixture::new(Fake::default());
     fixture

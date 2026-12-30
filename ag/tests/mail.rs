@@ -662,6 +662,47 @@ fn watched_mail_prioritizes_new_held_mail_even_on_a_cold_last_page() {
     assert!(fixture.fake.lock().unwrap().documents["pi-daemon.a2a"] <= 3 * 96);
 }
 #[test]
+fn an_open_page_reads_a_quiet_mailbox_once_on_a_node_of_any_size() {
+    let fixture = Fixture::new("");
+    let rows = {
+        let mut fake = fixture.fake.lock().unwrap();
+        for row in &mut fake.chord_sessions {
+            row["liveWork"] = json!(false);
+        }
+        let current = |row: &&Value| row["isArchived"] != true;
+        fake.chord_sessions.iter().filter(current).count()
+    };
+    let (_guard, addr) = spawn_dash(&fixture, &[]);
+    let read = || {
+        let (status, body) = http(addr, "GET", "/api/mail?fresh=1", &[], None);
+        assert_eq!(status, 200);
+        object(&body)
+    };
+    let reads = || fixture.fake.lock().unwrap().documents["pi-daemon.a2a"];
+    assert_eq!(read()["pending"], 2);
+    assert_eq!(reads(), rows);
+    // Held mail is no reason to open its session again: the row counts it.
+    for _ in 0..5 {
+        assert_eq!(read()["pending"], 2);
+    }
+    assert_eq!(reads(), rows);
+    // One more message: its session is read, and only that one.
+    {
+        let mut fake = fixture.fake.lock().unwrap();
+        let tasks = fake.mail_docs[0].1["tasks"].as_object_mut().unwrap();
+        let mut task = tasks
+            .values()
+            .find(|t| t["submission"].is_null() && t["ended"].is_null())
+            .unwrap()
+            .clone();
+        task["id"] = json!("task-later");
+        tasks.insert("task-later".into(), task);
+    }
+    assert_eq!(read()["pending"], 3);
+    assert_eq!(reads(), rows + 1);
+}
+
+#[test]
 fn dash_serves_mail_endpoints_sse_and_mutation_guards() {
     let fixture = Fixture::new("");
     let (_guard, addr) = spawn_dash(&fixture, &[]);

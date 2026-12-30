@@ -9,7 +9,7 @@
 //! it, so it never reaches an agent as a prompt.
 use crate::{
     Error, Result,
-    chord::{Chord, Details, MAX_BATCH},
+    chord::{Chord, Details, MAX_BATCH, Pace},
     config::Host,
     paratenic::{self, Endpoint},
     stopped::{self, Ending, Stopped},
@@ -1078,11 +1078,14 @@ enum Measurements<'a> {
 struct Usage {
     read: u64,
     active: u64,
+    changed: Option<u64>,
     model: Option<String>,
     context: Context,
 }
 
 struct Link {
+    /// When each session last changed, where its row says so (`changedAt`).
+    changed: HashMap<String, u64>,
     chord: Option<Chord>,
     /// Not tried again before this (after a failure).
     retry_ms: u64,
@@ -1166,6 +1169,7 @@ async fn read_link(
                 } else {
                     32
                 },
+                Pace::SHOWN,
                 |row, old| {
                     link.dirty.contains(row["id"].as_str().unwrap())
                         || old.is_some_and(|s| s.settings_pending)
@@ -1333,6 +1337,10 @@ async fn read_link(
             .cmp(&b.title.to_lowercase())
             .then_with(|| a.id.cmp(&b.id))
     });
+    link.changed = rows
+        .iter()
+        .filter_map(|row| Some((id(row), row["changedAt"].as_u64()?)))
+        .collect();
     let live: HashSet<&String> = sessions.iter().map(|s| &s.id).collect();
     link.usage.retain(|id, _| live.contains(id));
     link.dirty.retain(|id| live.contains(id));
@@ -1484,6 +1492,7 @@ async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements<'
             continue;
         }
         let cached = link.usage.get(&s.id);
+        let changed = link.changed.get(&s.id).copied();
         if let Some(u) =
             cached.filter(|u| !dirty && u.active == s.active_at_ms && u.model == s.model)
         {
@@ -1492,7 +1501,12 @@ async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements<'
                 ..u.context.clone()
             };
             s.context_pending = false;
-            if !s.working && (sessions_large || link.reads - u.read < USAGE_EVERY) {
+            // Measuring opens the session: only when its row says it changed.
+            let stands = match changed {
+                Some(_) => u.changed == changed,
+                None => sessions_large || link.reads - u.read < USAGE_EVERY,
+            };
+            if !s.working && stands {
                 continue;
             }
         }
@@ -1549,6 +1563,7 @@ async fn measure(link: &mut Link, sessions: &mut [Session], mode: Measurements<'
                 Usage {
                     read: link.reads,
                     active: s.active_at_ms,
+                    changed: link.changed.get(&s.id).copied(),
                     model: s.model.clone(),
                     context: context.clone(),
                 },
@@ -1724,6 +1739,7 @@ impl Fleet {
         let mut links = self.links.lock().await;
         for (host, _) in &self.targets {
             links.entry(host.name.clone()).or_insert_with(|| Link {
+                changed: HashMap::new(),
                 chord: None,
                 retry_ms: 0,
                 reads: 0,

@@ -30,6 +30,60 @@ const LARGE: usize = 128;
 /// Catalogue order is newest first. Older rows need a signal or a pick.
 const AUTO_DETAILS: usize = 256;
 
+/// How long what was read of a quiet session stands while its row stays as it
+/// was, where the row says every change (`changedAt`, pi-daemon bd-cc8a7d) or
+/// the view can do without the rest. A read opens the session's store, and
+/// pi-daemon closes one only once nothing has used it for five minutes: a page
+/// left open must leave quiet sessions alone, or none ever closes.
+const STANDS: Duration = Duration::from_secs(6 * 3600);
+
+/// When a view reads a session again though its row stayed as it was.
+#[derive(Clone, Copy)]
+pub(crate) struct Pace {
+    /// A quiet one whose row has no `changedAt`: a command typed in an idle
+    /// session moves neither its `activeAt` nor its `mailPending`.
+    untold: Duration,
+    working: Duration,
+    failed: Duration,
+    /// A node without `changedAt` and with at most this many sessions is read
+    /// whole each time.
+    whole: usize,
+}
+impl Pace {
+    /// A view that is read only while it is on show.
+    pub const SHOWN: Self = Self {
+        untold: Duration::from_secs(300),
+        working: Duration::ZERO,
+        failed: Duration::ZERO,
+        whole: 16,
+    };
+    /// A view that is read for as long as any page is open.
+    pub const STANDING: Self = Self {
+        untold: STANDS,
+        working: Duration::from_secs(60),
+        failed: Duration::from_secs(300),
+        whole: 0,
+    };
+    /// The same view when a person asked for it.
+    pub const ASKED: Self = Self {
+        untold: Duration::from_secs(300),
+        working: Duration::ZERO,
+        failed: Duration::ZERO,
+        whole: 0,
+    };
+    pub fn standing(asked: bool) -> Self {
+        if asked { Self::ASKED } else { Self::STANDING }
+    }
+}
+
+/// When the session last changed, as far as its row says.
+fn changed_at(row: &Value) -> u64 {
+    row["changedAt"]
+        .as_u64()
+        .or_else(|| row["activeAt"].as_u64())
+        .unwrap_or(0)
+}
+
 /// The catalogue is cheap. Each per-session read, even of an absent
 /// document, goes to a worker. Cache only parsed results, including misses.
 /// Each view owns its cache per node, never across endpoints or processes.
@@ -41,7 +95,7 @@ pub(crate) struct Details<T> {
 struct Detail<T> {
     round: u64,
     checked: std::time::Instant,
-    active: u64,
+    changed: u64,
     pending: u64,
     value: Option<T>,
 }
@@ -62,7 +116,7 @@ impl<T> Details<T> {
             Detail {
                 round: self.round,
                 checked: std::time::Instant::now(),
-                active: row["activeAt"].as_u64().unwrap_or(0),
+                changed: changed_at(row),
                 pending: row["mailPending"].as_u64().unwrap_or(0),
                 value,
             },
@@ -74,12 +128,23 @@ impl<T> Details<T> {
         &mut self,
         rows: &'a [Value],
         budget: usize,
+        pace: Pace,
+        priority: impl Fn(&Value, Option<&T>) -> bool,
+    ) -> Vec<&'a Value> {
+        self.plan_at(std::time::Instant::now(), rows, budget, pace, priority)
+    }
+    fn plan_at<'a>(
+        &mut self,
+        now: std::time::Instant,
+        rows: &'a [Value],
+        budget: usize,
+        pace: Pace,
         priority: impl Fn(&Value, Option<&T>) -> bool,
     ) -> Vec<&'a Value> {
         self.round += 1;
         let ids: HashSet<_> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
         self.entries.retain(|id, _| ids.contains(id.as_str()));
-        if rows.len() <= 16 || budget == usize::MAX {
+        if budget == usize::MAX {
             return rows.iter().collect();
         }
         let mut due: Vec<_> = rows
@@ -89,7 +154,8 @@ impl<T> Details<T> {
                 let old = self.entries.get(row["id"].as_str().unwrap());
                 let active = row["activeAt"].as_u64().unwrap_or(0);
                 let mail = row["mailPending"].as_u64().unwrap_or(0);
-                let changed = old.is_some_and(|o| o.active != active || o.pending != mail);
+                let changed =
+                    old.is_some_and(|o| o.changed != changed_at(row) || o.pending != mail);
                 let urgent = priority(row, old.and_then(|o| o.value.as_ref()));
                 if index >= AUTO_DETAILS && !urgent && !changed && row["liveWork"] != true {
                     return None;
@@ -97,11 +163,18 @@ impl<T> Details<T> {
                 // Do not reopen quiet workers on every watched tick. A
                 // changed activity stamp, pending mail, known automation,
                 // active work or our own edit bypasses the reuse interval.
+                let told = row["changedAt"].is_u64();
+                let stands = |read: bool| match (read, row["liveWork"] == true) {
+                    _ if !told && rows.len() <= pace.whole => Duration::ZERO,
+                    (false, _) => pace.failed,
+                    (_, true) => pace.working,
+                    _ if told => STANDS,
+                    _ => pace.untold,
+                };
                 if !urgent
                     && !changed
-                    && row["liveWork"] != true
                     && old.is_some_and(|d| {
-                        d.value.is_some() && d.checked.elapsed() < Duration::from_secs(300)
+                        now.saturating_duration_since(d.checked) < stands(d.value.is_some())
                     })
                 {
                     return None;
@@ -432,5 +505,112 @@ impl Chord {
 
     pub async fn close(mut self) {
         let _ = self.socket.close(None).await;
+    }
+}
+
+#[cfg(test)]
+mod quiet_rows {
+    use super::*;
+    use std::time::Instant;
+
+    /// Ten sessions, read once.
+    fn read(now: Instant) -> (Details<u32>, Vec<Value>) {
+        let rows: Vec<Value> = (0..10)
+            .map(|i| json!({"id": format!("s{i}"), "activeAt": 1}))
+            .collect();
+        let mut details = Details::default();
+        assert_eq!(due(&mut details, now, &rows, Pace::STANDING).len(), 10);
+        for row in &rows {
+            details.record(row, Some(0));
+        }
+        (details, rows)
+    }
+    fn due(details: &mut Details<u32>, now: Instant, rows: &[Value], pace: Pace) -> Vec<String> {
+        details
+            .plan_at(now, rows, 96, pace, |_, _| false)
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+    fn after(now: Instant, secs: u64) -> Instant {
+        now + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn a_standing_view_leaves_quiet_sessions_closed_for_hours() {
+        let now = Instant::now();
+        let (mut details, mut rows) = read(now);
+        // pi-daemon closes a store after 300 s: a page left open for hours, on
+        // a node of any size, must not read one again before then.
+        for secs in [10, 301, 3600, 5 * 3600] {
+            assert!(due(&mut details, after(now, secs), &rows, Pace::STANDING).is_empty());
+        }
+        assert_eq!(
+            due(
+                &mut details,
+                after(now, 6 * 3600 + 60),
+                &rows,
+                Pace::STANDING
+            )
+            .len(),
+            10
+        );
+        // The row says when there is something new.
+        rows[3]["activeAt"] = json!(2);
+        rows[7]["mailPending"] = json!(1);
+        assert_eq!(
+            due(&mut details, after(now, 10), &rows, Pace::STANDING),
+            ["s3", "s7"]
+        );
+    }
+
+    #[test]
+    fn working_and_unreadable_sessions_are_read_again_sooner() {
+        let now = Instant::now();
+        let (mut details, mut rows) = read(now);
+        rows[0]["liveWork"] = json!(true);
+        details.record(&rows[1], None);
+        for (secs, expected) in [(10, vec![]), (61, vec!["s0"]), (301, vec!["s0", "s1"])] {
+            assert_eq!(
+                due(&mut details, after(now, secs), &rows, Pace::STANDING),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_person_who_asks_sees_what_no_row_says() {
+        let now = Instant::now();
+        let (mut details, rows) = read(now);
+        assert!(due(&mut details, after(now, 200), &rows, Pace::ASKED).is_empty());
+        assert_eq!(
+            due(&mut details, after(now, 301), &rows, Pace::ASKED).len(),
+            10
+        );
+        // A view on show reads a small node whole while its rows do not say
+        // when a setting changed, and leaves it alone once they do.
+        assert_eq!(
+            due(&mut details, after(now, 1), &rows, Pace::SHOWN).len(),
+            10
+        );
+    }
+    #[test]
+    fn a_row_that_says_every_change_stands_for_hours_in_every_view() {
+        let now = Instant::now();
+        let (mut details, mut rows) = read(now);
+        for row in &mut rows {
+            row["changedAt"] = json!(1);
+            details.record(row, Some(0));
+        }
+        for pace in [Pace::SHOWN, Pace::STANDING, Pace::ASKED] {
+            assert!(due(&mut details, after(now, 5 * 3600), &rows, pace).is_empty());
+            assert_eq!(
+                due(&mut details, after(now, 7 * 3600), &rows, pace).len(),
+                10
+            );
+        }
+        // A command typed in an idle session.
+        rows[4]["changedAt"] = json!(2);
+        assert_eq!(due(&mut details, after(now, 1), &rows, Pace::SHOWN), ["s4"]);
     }
 }

@@ -675,7 +675,8 @@ fn refresh_loops(dash: &Shared, force: bool) {
     tokio::spawn(async move {
         let phones = dash.phones.loops.swap(false, Ordering::AcqRel);
         let (ask, rest) = asked(&dash.targets, phones);
-        let mut fleet = crate::loops::watched(&ask, &mut *dash.loop_caches.lock().await).await;
+        let mut fleet =
+            crate::loops::watched(&ask, &mut *dash.loop_caches.lock().await, force).await;
         // The catalogues just listed say what each session is called now:
         // speech is shown under that name, not the one it was recorded with.
         for node in &mut fleet.nodes {
@@ -980,9 +981,11 @@ async fn follow_sessions(dash: Shared) {
 }
 
 /// Read the fleet's A2A mailboxes now; publish them when what they say changed.
-async fn read_mail(dash: &Dash, state: &MailState, phones: bool) -> Arc<MailBoard> {
+/// With `asked`, a person did: what no session's row says is looked for too.
+async fn read_mail(dash: &Dash, state: &MailState, phones: bool, asked: bool) -> Arc<MailBoard> {
     let _reading = state.live.reading.lock().await;
-    let read = state.fleet.read(true, phones).await;
+    let pace = crate::chord::Pace::standing(asked);
+    let read = state.fleet.read(Some(pace), phones).await;
     lock(dash).mail = MailStatus {
         enabled: true,
         mailboxes: read.mailboxes.len(),
@@ -998,7 +1001,7 @@ async fn read_mail(dash: &Dash, state: &MailState, phones: bool) -> Arc<MailBoar
 
 /// Refresh mailboxes in the background (used on startup and the slow sweep so
 /// the Mail tab badge stays current without polling while nobody watches).
-fn refresh_mail(dash: &Shared) {
+fn refresh_mail(dash: &Shared, asked: bool) {
     if dash.mail.is_none() {
         return;
     }
@@ -1006,7 +1009,7 @@ fn refresh_mail(dash: &Shared) {
     tokio::spawn(async move {
         if let Some(state) = &dash.mail {
             let phones = dash.phones.mail.swap(false, Ordering::AcqRel);
-            let _ = read_mail(&dash, state, phones).await;
+            let _ = read_mail(&dash, state, phones, asked).await;
         }
     });
 }
@@ -1020,7 +1023,7 @@ async fn follow_mail(dash: Shared) {
         if watched {
             // The phones as the tab is opened, then at their turns.
             let phones = dash.phones.mail.swap(false, Ordering::AcqRel) || !before;
-            read_mail(&dash, state, phones).await;
+            read_mail(&dash, state, phones, false).await;
         }
         before = watched;
         tokio::select! {
@@ -1660,7 +1663,7 @@ async fn mail_get(
             state.live.wake.notify_one();
             board_json(json)
         }
-        None => no_store(Json(&*read_mail(&dash, state, true).await).into_response()),
+        None => no_store(Json(&*read_mail(&dash, state, true, true).await).into_response()),
     }
 }
 
@@ -1738,7 +1741,7 @@ async fn mail_act(
             }
         );
     }
-    let read = read_mail(&dash, state, true).await;
+    let read = read_mail(&dash, state, true, false).await;
     no_store(
         Json(serde_json::json!({
             "receipts": receipt.receipts,
@@ -2346,7 +2349,7 @@ async fn refresh(
     }
     if all || request.what.iter().any(|w| w == "mail") {
         phones.mail.store(true, Ordering::Release);
-        refresh_mail(&dash);
+        refresh_mail(&dash, true);
     }
     if request.what.iter().any(|w| w == "canvases") {
         refresh_canvases(&dash);
@@ -3236,7 +3239,7 @@ pub async fn run(
                     refresh_choices(&dash);
                     refresh_doctor(&dash);
                     refresh_loops(&dash, false);
-                    refresh_mail(&dash);
+                    refresh_mail(&dash, false);
                 }
                 if due.media {
                     refresh_media(&dash, true, true);
