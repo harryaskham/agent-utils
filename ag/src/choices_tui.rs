@@ -944,6 +944,12 @@ impl App {
                     .add_modifier(Modifier::UNDERLINED),
             ));
         }
+        if let Some(form) = &choice.form {
+            lines.push(Line::raw(""));
+            for text in wrap(&format!("form: {}", form.url), width) {
+                lines.push(Line::styled(text, Style::new().fg(Color::Blue)));
+            }
+        }
         if let Some(reason) = &choice.stale_reason {
             lines.push(Line::raw(""));
             lines.push(Line::styled(
@@ -1332,6 +1338,7 @@ mod tests {
             questions: vec![question(kind, true)],
             attachments: vec![],
             files: None,
+            form: None,
             actionable,
             stale_reason: (!actionable).then(|| "request chat is read-only or unavailable".into()),
         }

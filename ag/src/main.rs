@@ -1435,6 +1435,10 @@ fn print_choices(fleet: &ag::paratenic::FleetChoices, color: bool) -> Result<u8>
                         .collect()
                 };
                 out.push_str(&shown(&choice.attachments));
+                if let Some(form) = &choice.form {
+                    let line = format!("    form: {} {}", terminal_text(&form.name), form.url);
+                    out.push_str(&format!("{}\n", paint(color, "2", &line)));
+                }
                 for question in &choice.questions {
                     if choice.questions.len() > 1 {
                         out.push_str(&format!(
