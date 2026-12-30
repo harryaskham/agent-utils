@@ -67,7 +67,9 @@ export default function choiceClient(pi, { pollMs = CHOICES_POLL_MS, setTimer = 
   const draftKey = (view, id) => `${view.session}\u0000${id}`;
   const draftsOf = (view) => view.questions.filter((question) => drafts.has(draftKey(view, question.id)));
   const waiting = (view) => view.questions.filter((question) => question.blocking === false);
-  const show = (view) => view.ctx?.ui?.setWidget?.(WIDGET, choicesLine(waiting(view).length, view.ctx.ui?.theme, draftsOf(view).length));
+  // (One that is a widget above the editor already needs no line: pi-client says which those are.)
+  const hidden = (view) => waiting(view).filter((question) => view.ctx?.ui?.questionInView?.(question.id) !== true);
+  const show = (view) => view.ctx?.ui?.setWidget?.(WIDGET, choicesLine(hidden(view).length, view.ctx.ui?.theme, draftsOf(view).length));
   const stop = (view) => {
     clearTimer(view.timer);
     view.timer = undefined;
@@ -124,6 +126,8 @@ export default function choiceClient(pi, { pollMs = CHOICES_POLL_MS, setTimer = 
     const open = new Set(view.questions.map((question) => draftKey(view, question.id)));
     for (const key of [...drafts.keys()]) if (key.startsWith(`${session}\u0000`) && !open.has(key)) drafts.delete(key);
     show(view);
+    // (pi-client reads the questions too, and may put this one up a moment later.)
+    if (waiting(view).some((question) => question.widget !== undefined && view.ctx?.ui?.questionInView?.(question.id) === false)) setTimer(() => show(view), 500)?.unref?.();
     stop(view);
     if (waiting(view).length > 0) {
       view.timer = setTimer(() => void refresh(view), pollMs);

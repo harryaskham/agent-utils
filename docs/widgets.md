@@ -43,6 +43,23 @@ and every model we tried expected the Button to wait.
 **What a new version does to the state:** what it says anew is new, and the rest stays as people left it. An edit
 that would undo what somebody changed since is refused, and says to use `change_state`.
 
+## What stays in view
+
+A widget stands where the agent made it, and scrolls away with the chat. With the extension
+`extensions/durable/widgets.mjs` in a pi-daemon profile, `make` and `show` take two more things:
+
+- **`asks: "Say where and when you'd like to go"`**: the agent waits for the person to fill it in. It is a question,
+  so it is in every Inbox and count and gives a notification, and it stands above the message field until it is
+  sent. A press on its button answers it. If it has a primary button and others too, only the primary ones do. Words
+  answer it as well, from a watch for instance, and the agent gets them as
+  `{"widget": name, "event": "answered in words"}` after what was said. The agent goes on meanwhile, or ends its turn.
+- **`keep: true`**: it stays above the message field until the agent says `show` with `keep: false`, for a status, a
+  list or a game. It counts as nothing. `keep: false` also takes back what it asks.
+
+Both can hold: a board that is kept, and now and then asks. The page that runs in it goes on as it is answered. Asked
+again, the question before it closes. Clients read what is kept in the session's UI slot `widgets`, as
+[pi-daemon says](https://github.com/harryaskham/pi-daemon/blob/main/docs/protocol-reference.md#widgets-that-stay-in-view).
+
 ## Where it shows
 
 The server follows the MCP Apps standard (`ui://widgets/page`), so any client that does shows its pages.

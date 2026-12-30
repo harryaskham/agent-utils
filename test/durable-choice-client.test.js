@@ -80,6 +80,17 @@ test("the line counts the questions that wait without blocking", async () => {
   assert.deepEqual(orderQuestions([later, now]).map((question) => question.id), [3, 7]);
 });
 
+test("a question that is in view as a widget is not in the line, also where pi-client puts it up a moment later (pi-daemon bd-6a9d68)", async () => {
+  const h = harness({ questions: [later, { id: 9, question: "Where?", blocking: false, widget: { server: "widgets", name: "Trip" } }] });
+  let up = false;
+  h.ctx.ui.questionInView = (id) => up && id === 9;
+  await h.emit("session_start");
+  assert.deepEqual(h.widgets.at(-1), ["agent-utils-choices", ["◇ 2 questions for you · /choices"]]);
+  up = true;
+  h.timers[0]();
+  assert.deepEqual(h.widgets.at(-1), ["agent-utils-choices", ["◇ 1 question for you · /choices"]]);
+});
+
 test("/choices stays open: a blocking answer goes at once, others are drafts sent together", async () => {
   const other = { id: 8, question: "Pet's name?", choices: ["Rex", "Tom"], blocking: false };
   const lists = [];
