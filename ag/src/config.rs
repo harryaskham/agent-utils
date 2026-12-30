@@ -371,6 +371,10 @@ impl Host {
         }
     }
 }
+/// Whether the node called `name` is a phone or tablet ([`Host::mobile`]).
+pub(crate) fn mobile<E>(targets: &[(Host, E)], name: &str) -> bool {
+    targets.iter().any(|(h, _)| h.name == name && h.mobile())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]

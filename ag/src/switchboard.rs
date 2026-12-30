@@ -2685,9 +2685,10 @@ impl Board {
 
     /// Read every Pulse server and node, and assemble the board.
     pub async fn refresh(&self) -> Arc<Switchboard> {
-        self.read(false).await
+        self.read(false, true).await
     }
-    pub(crate) async fn read(&self, watched: bool) -> Arc<Switchboard> {
+    /// With `phones` false they are left alone, and shown as they were last read.
+    pub(crate) async fn read(&self, watched: bool, phones: bool) -> Arc<Switchboard> {
         let now_ms = crate::doctor::now_ms();
         let answers = self.answers.load(std::sync::atomic::Ordering::SeqCst);
         let sb = &self.config.switchboard;
@@ -2735,7 +2736,11 @@ impl Board {
         let reads = links.iter_mut().map(|(name, link)| {
             let endpoint = self.endpoint(name).cloned();
             let live_labels = &live_labels;
+            let rests = !phones && crate::config::mobile(&self.targets, name);
             async move {
+                if rests {
+                    return;
+                }
                 let Some(endpoint) = endpoint else {
                     link.last.state = "none".into();
                     return;

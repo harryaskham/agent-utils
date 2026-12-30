@@ -66,6 +66,9 @@ pub struct Fake {
     /// `session.usage` by session id.
     pub usage: Vec<(String, Value)>,
     pub usage_reads: usize,
+    /// How often the plain `sessions.list` was asked, and how long its answer takes.
+    pub lists: usize,
+    pub slow_list: std::time::Duration,
     pub model_reads: usize,
     pub documents: std::collections::HashMap<String, usize>,
     /// agent-utils' module state by `SESSION KEY` (`visual-thoughts`,
@@ -882,6 +885,13 @@ pub async fn serve_connection(stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
             // pi-daemon's /chord (`ag loops`, `ag mail`): the catalogue with
             // dynamic `mailPending` counted from `mail_docs`.
             "sessions.list" => {
+                let slow = {
+                    let mut s = state.lock().unwrap();
+                    let plain = params["withModel"] != true;
+                    s.lists += usize::from(plain);
+                    s.slow_list * u32::from(plain)
+                };
+                std::thread::sleep(slow);
                 let mut s = state.lock().unwrap();
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

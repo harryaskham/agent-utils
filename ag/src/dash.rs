@@ -67,8 +67,9 @@ const MAX_FILE: u64 = 64 * 1024 * 1024;
 const CHOICES_STALE_MS: u64 = 20_000;
 /// The switchboard is read this often while a browser watches it, and not otherwise.
 const SWITCHBOARD_EVERY: Duration = Duration::from_secs(3);
-/// A browser that asked for the board counts as watching for this long.
-const SWITCHBOARD_WATCH_MS: u64 = 20_000;
+/// How soon a view must be read for the phones to be asked, once somebody opened
+/// it or their turn came ([`Live::ask_phones`]).
+const PHONES_MS: u64 = 60_000;
 const MAX_SWITCHBOARD_WATCHERS: usize = 16;
 /// The sessions' settings are read this often while a browser watches them.
 const SESSIONS_EVERY: Duration = Duration::from_secs(10);
@@ -265,7 +266,6 @@ struct Phones {
     choices: AtomicBool,
     doctor: AtomicBool,
     loops: AtomicBool,
-    mail: AtomicBool,
     images: AtomicBool,
     audio: AtomicBool,
 }
@@ -276,13 +276,12 @@ impl Phones {
             choices: first(),
             doctor: first(),
             loops: first(),
-            mail: first(),
             images: first(),
             audio: first(),
         }
     }
     fn ask(&self, due: &Due) {
-        for flag in [&self.choices, &self.doctor, &self.loops, &self.mail] {
+        for flag in [&self.choices, &self.doctor, &self.loops] {
             flag.fetch_or(due.status, Ordering::AcqRel);
         }
         for flag in [&self.images, &self.audio] {
@@ -307,7 +306,10 @@ struct Live {
     published: Mutex<(String, Option<Arc<str>>)>,
     rev: tokio::sync::watch::Sender<u64>,
     watchers: AtomicUsize,
-    asked_ms: AtomicU64,
+    /// Somebody asked for the view without following it: one read is due.
+    asked: AtomicBool,
+    /// Until then the next read asks the phones too: always the first one.
+    phones_ms: AtomicU64,
     wake: tokio::sync::Notify,
     /// One read at a time: a command's read waits for the one in flight.
     reading: tokio::sync::Mutex<()>,
@@ -318,7 +320,8 @@ impl Live {
             published: Mutex::new((String::new(), None)),
             rev: tokio::sync::watch::channel(0).0,
             watchers: AtomicUsize::new(0),
-            asked_ms: AtomicU64::new(0),
+            asked: AtomicBool::new(false),
+            phones_ms: AtomicU64::new(u64::MAX),
             wake: tokio::sync::Notify::new(),
             reading: tokio::sync::Mutex::new(()),
         }
@@ -348,10 +351,39 @@ impl Live {
             .1
             .clone()
     }
-    /// A stream is open, or a browser asked a moment ago.
+    /// A read is due: a stream is open, or somebody asked since the last one.
     fn watched(&self) -> bool {
-        self.watchers.load(Ordering::Acquire) > 0
-            || now_ms().saturating_sub(self.asked_ms.load(Ordering::Acquire)) < SWITCHBOARD_WATCH_MS
+        self.asked.swap(false, Ordering::AcqRel) || self.watchers.load(Ordering::Acquire) > 0
+    }
+    /// One read, by the view's follower.
+    fn ask(&self) {
+        self.asked.store(true, Ordering::Release);
+        self.wake.notify_one();
+    }
+    /// The next read asks the phones too, if it comes soon: a person opened the
+    /// view or asked for it, or it is a quarter of the hour. A page that only
+    /// asks again and again never does.
+    fn ask_phones(&self) {
+        self.phones_ms
+            .store(now_ms() + PHONES_MS, Ordering::Release);
+    }
+    fn phones(&self) -> bool {
+        self.phones_ms.swap(0, Ordering::AcqRel) > now_ms()
+    }
+    /// The view as last read, and a newer read for whoever asks next. Before
+    /// the first there is only that one to wait for. It is the follower's, so
+    /// it goes on when whoever asked gives up: a client that waits less long
+    /// than the fleet takes would otherwise have every node asked again, each
+    /// time it tries, and never an answer (bd-ed5f09).
+    async fn last(&self) -> Option<Arc<str>> {
+        let mut rev = self.rev.subscribe();
+        self.ask();
+        loop {
+            if let Some(json) = self.latest() {
+                return Some(json);
+            }
+            rev.changed().await.ok()?;
+        }
     }
 }
 
@@ -400,6 +432,8 @@ struct Dash {
     doctor_busy: AtomicBool,
     loops_busy: AtomicBool,
     loop_caches: tokio::sync::Mutex<crate::loops::Caches>,
+    /// Agents (`HOST/SESSION`) told to stop or resume a loop: read again whatever their row says.
+    loops_told: Mutex<HashSet<String>>,
     images_busy: Arc<AtomicBool>,
     audio_busy: Arc<AtomicBool>,
     canvases_busy: AtomicBool,
@@ -534,6 +568,22 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 impl Dash {
+    /// It is the phones' turn: the views read them too, if they are read now.
+    fn ask_phones(&self, due: &Due) {
+        let views = [board_live(self), fleet_live(self), mail_live(self)];
+        for live in views.into_iter().flatten().filter(|_| due.status) {
+            live.ask_phones();
+        }
+    }
+    /// Somebody told an agent (`HOST/SESSION`) on a phone something: it is read again now.
+    fn on_phone<'a>(&self, mut agents: impl Iterator<Item = &'a String>) -> bool {
+        agents.any(|agent| {
+            let host = agent
+                .split_once('/')
+                .map_or(agent.as_str(), |(host, _)| host);
+            crate::config::mobile(&self.targets, host)
+        })
+    }
     fn host_ok(&self, headers: &HeaderMap) -> bool {
         let Some(allowed) = &self.hosts else {
             return true;
@@ -660,6 +710,10 @@ fn refresh_doctor(dash: &Shared) {
     });
 }
 
+fn told_loops(dash: &Dash) -> std::sync::MutexGuard<'_, HashSet<String>> {
+    dash.loops_told.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The fleet's pi-daemon loops (the same read as `ag loops`), at most every
 /// [`LOOPS_EVERY_MS`] unless `force`d.
 fn refresh_loops(dash: &Shared, force: bool) {
@@ -675,8 +729,11 @@ fn refresh_loops(dash: &Shared, force: bool) {
     tokio::spawn(async move {
         let phones = dash.phones.loops.swap(false, Ordering::AcqRel);
         let (ask, rest) = asked(&dash.targets, phones);
-        let mut fleet =
-            crate::loops::watched(&ask, &mut *dash.loop_caches.lock().await, force).await;
+        let mut caches = dash.loop_caches.lock().await;
+        let told = std::mem::take(&mut *told_loops(&dash));
+        crate::loops::forget(&mut caches, &told);
+        let mut fleet = crate::loops::watched(&ask, &mut caches, force).await;
+        drop(caches);
         // The catalogues just listed say what each session is called now:
         // speech is shown under that name, not the one it was recorded with.
         for node in &mut fleet.nodes {
@@ -696,7 +753,8 @@ fn refresh_loops(dash: &Shared, force: bool) {
             snapshot.loops_refreshing = false;
         }
         dash.loops_busy.store(false, Ordering::Release);
-        if dash.phones.loops.load(Ordering::Acquire) {
+        let told = !told_loops(&dash).is_empty();
+        if told || dash.phones.loops.load(Ordering::Acquire) {
             refresh_loops(&dash, true);
         }
     });
@@ -918,10 +976,25 @@ async fn follow_canvases(dash: Shared) {
     coalesce.abort();
 }
 
+/// `work` to its end, also when whoever waits for it gives up.
+async fn whole<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> T {
+    match tokio::spawn(work).await {
+        Ok(done) => done,
+        Err(error) => std::panic::resume_unwind(error.into_panic()),
+    }
+}
+
 /// Read the switchboard now; publish it to watchers when what it says changed.
-async fn read_switchboard(dash: &Dash, state: &BoardState) -> Arc<Switchboard> {
+/// `phones`: a person asked, so they are read too.
+async fn read_switchboard(dash: &Shared, phones: bool) -> Arc<Switchboard> {
+    let dash = dash.clone();
+    whole(async move { switchboard_now(&dash, phones).await }).await
+}
+async fn switchboard_now(dash: &Dash, phones: bool) -> Arc<Switchboard> {
+    let state = dash.board.as_ref().expect("the switchboard is on");
     let _reading = state.live.reading.lock().await;
-    let board = state.board.read(true).await;
+    let phones = state.live.phones() || phones;
+    let board = state.board.read(true, phones).await;
     lock(dash).switchboard = SwitchboardStatus {
         enabled: true,
         agents: board.agents.iter().filter(|a| !a.gone).count(),
@@ -939,7 +1012,7 @@ async fn follow_switchboard(dash: Shared) {
     loop {
         let watched = state.live.watched();
         if watched {
-            read_switchboard(&dash, state).await;
+            read_switchboard(&dash, false).await;
         }
         tokio::select! {
             _ = dash.shutdown.cancelled() => return,
@@ -950,10 +1023,16 @@ async fn follow_switchboard(dash: Shared) {
 }
 
 /// Read the sessions' settings now; publish them when what they say changed.
-async fn read_sessions(dash: &Dash, state: &FleetState) -> Arc<Sessions> {
+async fn read_sessions(dash: &Shared, phones: bool) -> Arc<Sessions> {
+    let dash = dash.clone();
+    whole(async move { sessions_now(&dash, phones).await }).await
+}
+async fn sessions_now(dash: &Dash, phones: bool) -> Arc<Sessions> {
+    let state = dash.fleet.as_ref().expect("the sessions view is on");
     let _reading = state.live.reading.lock().await;
+    let phones = state.live.phones() || phones;
     let focus = state.focus.lock().unwrap_or_else(|e| e.into_inner()).take();
-    let read = state.fleet.watched_focus(focus.as_deref()).await;
+    let read = state.fleet.watched_focus(focus.as_deref(), phones).await;
     lock(dash).sessions = SessionsStatus {
         enabled: true,
         sessions: read.sessions.len(),
@@ -970,7 +1049,7 @@ async fn follow_sessions(dash: Shared) {
     loop {
         let watched = state.live.watched();
         if watched {
-            read_sessions(&dash, state).await;
+            read_sessions(&dash, false).await;
         }
         tokio::select! {
             _ = dash.shutdown.cancelled() => return,
@@ -982,8 +1061,14 @@ async fn follow_sessions(dash: Shared) {
 
 /// Read the fleet's A2A mailboxes now; publish them when what they say changed.
 /// With `asked`, a person did: what no session's row says is looked for too.
-async fn read_mail(dash: &Dash, state: &MailState, phones: bool, asked: bool) -> Arc<MailBoard> {
+async fn read_mail(dash: &Shared, phones: bool, asked: bool) -> Arc<MailBoard> {
+    let dash = dash.clone();
+    whole(async move { mail_now(&dash, phones, asked).await }).await
+}
+async fn mail_now(dash: &Dash, phones: bool, asked: bool) -> Arc<MailBoard> {
+    let state = dash.mail.as_ref().expect("the mail view is on");
     let _reading = state.live.reading.lock().await;
+    let phones = state.live.phones() || phones;
     let pace = crate::chord::Pace::standing(asked);
     let read = state.fleet.read(Some(pace), phones).await;
     lock(dash).mail = MailStatus {
@@ -1007,25 +1092,18 @@ fn refresh_mail(dash: &Shared, asked: bool) {
     }
     let dash = dash.clone();
     tokio::spawn(async move {
-        if let Some(state) = &dash.mail {
-            let phones = dash.phones.mail.swap(false, Ordering::AcqRel);
-            let _ = read_mail(&dash, state, phones, asked).await;
-        }
+        read_mail(&dash, false, asked).await;
     });
 }
 
 /// Keep the fleet's mailboxes current while a browser watches the Mail tab.
 async fn follow_mail(dash: Shared) {
     let Some(state) = &dash.mail else { return };
-    let mut before = false;
     loop {
         let watched = state.live.watched();
         if watched {
-            // The phones as the tab is opened, then at their turns.
-            let phones = dash.phones.mail.swap(false, Ordering::AcqRel) || !before;
-            read_mail(&dash, state, phones, false).await;
+            read_mail(&dash, false, false).await;
         }
-        before = watched;
         tokio::select! {
             _ = dash.shutdown.cancelled() => return,
             _ = state.live.wake.notified() => {}
@@ -1081,13 +1159,21 @@ async fn switchboard_get(
     let Some(state) = &dash.board else {
         return no_switchboard();
     };
-    state.live.asked_ms.store(now_ms(), Ordering::Release);
-    match state.live.latest().filter(|_| !query.contains_key("fresh")) {
-        Some(json) => {
-            state.live.wake.notify_one();
-            board_json(json)
-        }
-        None => no_store(Json(&*read_switchboard(&dash, state).await).into_response()),
+    if query.contains_key("fresh") {
+        return no_store(Json(&*read_switchboard(&dash, true).await).into_response());
+    }
+    last_read(&dash, &state.live).await
+}
+
+/// A view as last read, or as it is first read ([`Live::last`]).
+async fn last_read(dash: &Dash, live: &Live) -> Response {
+    let json = tokio::select! {
+        json = live.last() => json,
+        _ = dash.shutdown.cancelled() => None,
+    };
+    match json {
+        Some(json) => board_json(json),
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 
@@ -1153,6 +1239,10 @@ fn live_events(
             .into_response();
     }
     let watching = Watching(dash.clone(), pick);
+    // A person opened it; a keyboard follows it all day.
+    if !brief {
+        live.ask_phones();
+    }
     live.wake.notify_one();
     let rev = live.rev.subscribe();
     let stream = futures_util::stream::unfold(
@@ -1277,7 +1367,8 @@ async fn switchboard_send(
         state.live.wake.notify_one();
         return no_store(Json(&receipt).into_response());
     }
-    let board = read_switchboard(&dash, state).await;
+    let phones = dash.on_phone(receipt.receipts.iter().map(|r| &r.agent));
+    let board = read_switchboard(&dash, phones).await;
     switchboard_done(Some(&receipt), &board)
 }
 
@@ -1303,7 +1394,8 @@ async fn switchboard_follow(
         receipt.sent,
         receipt.failed
     );
-    let board = read_switchboard(&dash, state).await;
+    let phones = dash.on_phone(receipt.receipts.iter().map(|r| &r.agent));
+    let board = read_switchboard(&dash, phones).await;
     switchboard_done(Some(&receipt), &board)
 }
 
@@ -1334,7 +1426,7 @@ async fn switchboard_default(
             }
         );
     }
-    let board = read_switchboard(&dash, state).await;
+    let board = read_switchboard(&dash, false).await;
     no_store(Json(serde_json::json!({"default": receipt, "board": board})).into_response())
 }
 
@@ -1369,7 +1461,8 @@ async fn switchboard_set(
             }
         );
     }
-    let board = read_switchboard(&dash, state).await;
+    let phones = dash.on_phone(receipt.receipts.iter().map(|r| &r.agent));
+    let board = read_switchboard(&dash, phones).await;
     switchboard_done(Some(&receipt), &board)
 }
 
@@ -1400,7 +1493,8 @@ async fn switchboard_probe(
         receipt.sent + receipt.failed,
         receipt.failed
     );
-    let board = read_switchboard(&dash, state).await;
+    let phones = dash.on_phone(receipt.receipts.iter().map(|r| &r.agent));
+    let board = read_switchboard(&dash, phones).await;
     switchboard_done(Some(&receipt), &board)
 }
 
@@ -1413,7 +1507,7 @@ async fn switchboard_repin(State(dash): State<Shared>, headers: HeaderMap) -> Re
         return no_switchboard();
     };
     state.board.repin();
-    let board = read_switchboard(&dash, state).await;
+    let board = read_switchboard(&dash, false).await;
     switchboard_done(None, &board)
 }
 
@@ -1462,14 +1556,10 @@ async fn sessions_get(
         }
         return StatusCode::NO_CONTENT.into_response();
     }
-    state.live.asked_ms.store(now_ms(), Ordering::Release);
-    match state.live.latest().filter(|_| !query.contains_key("fresh")) {
-        Some(json) => {
-            state.live.wake.notify_one();
-            board_json(json)
-        }
-        None => no_store(Json(&*read_sessions(&dash, state).await).into_response()),
+    if query.contains_key("fresh") {
+        return no_store(Json(&*read_sessions(&dash, true).await).into_response());
     }
+    last_read(&dash, &state.live).await
 }
 
 /// The sessions' settings, again whenever what they say changes.
@@ -1508,7 +1598,7 @@ async fn sessions_match(
             .fleet
             .matching(&rule, crate::sessions::RULE_READS)
             .await;
-        read_sessions(&dash, state).await;
+        read_sessions(&dash, true).await;
     }
     let (keys, untold) = state.fleet.picked(&rule);
     no_store(Json(serde_json::json!({ "keys": keys, "untold": untold })).into_response())
@@ -1568,7 +1658,8 @@ async fn sessions_set(
             }
         );
     }
-    let read = read_sessions(&dash, state).await;
+    let phones = dash.on_phone(receipt.receipts.iter().map(|r| &r.agent));
+    let read = read_sessions(&dash, phones).await;
     no_store(
         Json(serde_json::json!({
             "receipts": receipt.receipts,
@@ -1614,7 +1705,8 @@ async fn sessions_act(
             }
         );
     }
-    let read = read_sessions(&dash, state).await;
+    let phones = dash.on_phone(receipt.receipts.iter().map(|r| &r.agent));
+    let read = read_sessions(&dash, phones).await;
     no_store(
         Json(serde_json::json!({
             "receipts": receipt.receipts,
@@ -1657,14 +1749,10 @@ async fn mail_get(
     let Some(state) = &dash.mail else {
         return no_mail();
     };
-    state.live.asked_ms.store(now_ms(), Ordering::Release);
-    match state.live.latest().filter(|_| !query.contains_key("fresh")) {
-        Some(json) => {
-            state.live.wake.notify_one();
-            board_json(json)
-        }
-        None => no_store(Json(&*read_mail(&dash, state, true, true).await).into_response()),
+    if query.contains_key("fresh") {
+        return no_store(Json(&*read_mail(&dash, true, true).await).into_response());
     }
+    last_read(&dash, &state.live).await
 }
 
 /// The fleet's A2A mailboxes, again whenever what they say changes.
@@ -1741,7 +1829,7 @@ async fn mail_act(
             }
         );
     }
-    let read = read_mail(&dash, state, true, false).await;
+    let read = read_mail(&dash, true, false).await;
     no_store(
         Json(serde_json::json!({
             "receipts": receipt.receipts,
@@ -1805,6 +1893,10 @@ async fn loops_send(
             receipt.error.as_deref().unwrap_or("refused")
         }
     );
+    if dash.on_phone(std::iter::once(&receipt.agent)) {
+        dash.phones.loops.store(true, Ordering::Release);
+    }
+    told_loops(&dash).insert(receipt.agent.clone());
     refresh_loops(&dash, true);
     let failed = usize::from(!receipt.ok);
     no_store(
@@ -2348,7 +2440,9 @@ async fn refresh(
         refresh_loops(&dash, true);
     }
     if all || request.what.iter().any(|w| w == "mail") {
-        phones.mail.store(true, Ordering::Release);
+        if let Some(state) = &dash.mail {
+            state.live.ask_phones();
+        }
         refresh_mail(&dash, true);
     }
     if request.what.iter().any(|w| w == "canvases") {
@@ -3110,6 +3204,7 @@ pub async fn run(
         doctor_busy: AtomicBool::new(false),
         loops_busy: AtomicBool::new(false),
         loop_caches: Default::default(),
+        loops_told: Default::default(),
         images_busy: Arc::new(AtomicBool::new(false)),
         audio_busy: Arc::new(AtomicBool::new(false)),
         canvases_busy: AtomicBool::new(false),
@@ -3231,6 +3326,7 @@ pub async fn run(
                 if go {
                     due = std::mem::take(&mut phones);
                     dash.phones.ask(&due);
+                    dash.ask_phones(&due);
                 } else if !dash.looked.recently(now_ms()) {
                     continue;
                 }
