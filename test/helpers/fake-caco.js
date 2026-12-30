@@ -40,12 +40,15 @@ export function fakeCaco({ answers = [] } = {}) {
     /** As a session's execution environment, whose own identity is `identity`. */
     env: ({ agentId = "a1", project = "p" } = {}) => ({
       async exec([command, ...args], options) {
-        if (command === "sh") {
-          options.onOutput(`${agentId}\n${project}\n\n\n`, undefined, { stream: "stdout" });
+        // Who the session is, or its caco with the arguments after the script and its name.
+        const [, , name, ...given] = args;
+        if (command !== "sh" || (name !== undefined && name !== "caco")) throw new Error(`unexpected command ${command}`);
+        if (name === undefined) {
+          options.onOutput(`${agentId}\n${project}\n\n`, undefined, { stream: "stdout" });
           return { ok: true, value: { exitCode: 0 } };
         }
-        calls.push(args);
-        const { stdout, error } = reply(args);
+        calls.push(given);
+        const { stdout, error } = reply(given);
         if (error !== undefined) return { ok: false, error: { message: error } };
         options.onOutput(JSON.stringify(stdout), undefined, { stream: "stdout" });
         return { ok: true, value: { exitCode: 0 } };
