@@ -262,6 +262,95 @@ fn a_board_left_open_leaves_a_quiet_session_closed_until_its_row_says_it_changed
     assert_eq!(opened()["agent-utils.voice"], 11);
 }
 
+/// bd-ed5f09: whatever view is asked for, however often, a phone is read when a person
+/// opens it, asks or tells one of its agents something, and at the quarters of the hour.
+#[test]
+fn a_view_asked_for_again_and_again_lets_a_phone_rest() {
+    let fixture = Fixture::new(Fake::default());
+    let mut config = ag::config::manager()
+        .load(Some(&fixture.config))
+        .unwrap()
+        .config;
+    config.hosts[0].username = Some("nix-on-droid".into());
+    ag::config::manager()
+        .save(&fixture.config, &config)
+        .unwrap();
+    // At a quarter the phone is read, as it should be: not during this test.
+    let quarter = Duration::from_millis(900_000 - now_ms() % 900_000);
+    if quarter < Duration::from_secs(60) {
+        std::thread::sleep(quarter + Duration::from_secs(1));
+    }
+    let (_server, addr) = dash(&fixture, &[]);
+    let asked = || fixture.fake.lock().unwrap().lists;
+    let settled = || {
+        std::thread::sleep(Duration::from_millis(1_500));
+        asked()
+    };
+    for (view, rows) in [
+        ("/api/switchboard", "agents"),
+        ("/api/sessions", "sessions"),
+        ("/api/mail", "nodes"),
+    ] {
+        let shown = || get_json(addr, view)[rows].as_array().unwrap().len();
+        let all = shown();
+        assert!(all > 0, "{view}: the first read has the phone");
+        let before = settled();
+        for _ in 0..5 {
+            assert_eq!(shown(), all, "{view}: shown as last read");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert_eq!(settled(), before, "{view}: the phone sleeps on");
+        // Somebody opens the view, and leaves it open.
+        let stream = format!("{view}/events");
+        let mut open = TcpStream::connect(addr).unwrap();
+        write!(open, "GET {stream} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        assert_eq!(settled(), before + 1, "{view}: opening it reads the phone");
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(asked(), before + 1, "{view}: once");
+        drop(open);
+        get_json(addr, &format!("{view}?fresh=1"));
+        assert_eq!(asked(), before + 2, "{view}: so does asking for it");
+    }
+    // Something said to an agent on it.
+    let before = settled();
+    let headers = ["x-ag-dash: 1", &format!("Origin: http://{addr}")];
+    let send = json!({"agents": ["alpha/chord-b"], "command": "tts", "args": "on"});
+    let (status, body) = http(addr, "POST", "/api/switchboard/send", &headers, Some(&send));
+    assert_eq!(status, 200, "{body}");
+    assert!(asked() > before);
+}
+
+/// bd-ed5f09: a client that waited six seconds for a read of ten asked every node again each
+/// time it tried, and never had an answer.
+#[test]
+fn a_read_goes_on_when_whoever_asked_gives_up() {
+    let fixture = Fixture::new(Fake {
+        slow_list: Duration::from_millis(1_500),
+        ..Fake::default()
+    });
+    let (_server, addr) = dash(&fixture, &["--no-mail"]);
+    // The first round of loops.
+    std::thread::sleep(Duration::from_secs(3));
+    let before = fixture.fake.lock().unwrap().lists;
+    for view in ["/api/switchboard", "/api/sessions"] {
+        let mut client = TcpStream::connect(addr).unwrap();
+        write!(client, "GET {view} HTTP/1.1\r\nHost: {addr}\r\n\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        drop(client);
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(fixture.fake.lock().unwrap().lists, before + 2);
+    for (view, rows) in [
+        ("/api/switchboard", "agents"),
+        ("/api/sessions", "sessions"),
+    ] {
+        let asked = std::time::Instant::now();
+        let read = get_json(addr, view);
+        assert!(asked.elapsed() < Duration::from_secs(1), "{view}");
+        assert_eq!(read[rows].as_array().unwrap().len(), 5, "{view}");
+    }
+}
+
 #[test]
 fn roster_keeps_every_agent_past_512_even_after_a_restart() {
     let fixture = Fixture::new(Fake::default());

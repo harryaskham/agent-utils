@@ -1607,11 +1607,14 @@ impl Fleet {
     }
 
     pub async fn watched(&self) -> Arc<Sessions> {
-        self.watched_focus(None).await
+        self.watched_focus(None, true).await
     }
 
-    pub(crate) async fn watched_focus(&self, focus: Option<&str>) -> Arc<Sessions> {
-        self.read_focused(Measurements::Watched, focus).await
+    /// With `phones` false they are left alone, and shown as they were last
+    /// read; not the one whose session has the focus.
+    pub(crate) async fn watched_focus(&self, focus: Option<&str>, phones: bool) -> Arc<Sessions> {
+        self.read_focused(Measurements::Watched, focus, phones)
+            .await
     }
 
     pub(crate) async fn targets_for_change(&self) -> Arc<Sessions> {
@@ -1730,10 +1733,15 @@ impl Fleet {
     }
 
     async fn read(&self, mode: Measurements<'_>) -> Arc<Sessions> {
-        self.read_focused(mode, None).await
+        self.read_focused(mode, None, true).await
     }
 
-    async fn read_focused(&self, mode: Measurements<'_>, focus: Option<&str>) -> Arc<Sessions> {
+    async fn read_focused(
+        &self,
+        mode: Measurements<'_>,
+        focus: Option<&str>,
+        phones: bool,
+    ) -> Arc<Sessions> {
         let now_ms = crate::doctor::now_ms();
         let window_ms = self.window_minutes.saturating_mul(60_000);
         let mut links = self.links.lock().await;
@@ -1757,14 +1765,21 @@ impl Fleet {
                 },
             });
         }
-        if let Some((host, id)) = focus.and_then(|k| k.split_once('/')) {
+        let focus = focus.and_then(|k| k.split_once('/'));
+        if let Some((host, id)) = focus {
             if let Some(link) = links.get_mut(host) {
                 link.dirty.insert(id.into());
             }
         }
         let reads = links.iter_mut().map(|(name, link)| {
             let endpoint = self.endpoint(name).cloned();
+            let rests = !phones
+                && focus.is_none_or(|(host, _)| host != name)
+                && crate::config::mobile(&self.targets, name);
             async move {
+                if rests {
+                    return;
+                }
                 if let Measurements::Selected(keys) | Measurements::Measured(keys) = mode {
                     if !keys
                         .iter()
