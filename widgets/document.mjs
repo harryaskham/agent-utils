@@ -28,5 +28,9 @@ export function partsHtml(widget, renderer) {
   // (Not written out: the page has this in a script of its own, which a comment's start would not let end.)
   const inScript = (text) => text.replaceAll("<\/script", "<\\/script").replaceAll(`<${"!--"}`, "\\x3c!--");
   const { name, components } = widget;
-  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>${style}</style><main></main><script>${inScript(renderer)}<\/script><script>drawParts(${JSON.stringify({ name, components }).replaceAll("<", "\\u003c")})<\/script>`;
+  // A2UI's renderer writes an icon as its name, which this font draws as the icon. Without it, it stays a word.
+  const icons = components.some(({ component }) => component === "Icon")
+    ? '<link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons&display=block">'
+    : "";
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">${icons}<style>${style}</style><main></main><script>${inScript(renderer)}<\/script><script>drawParts(${JSON.stringify({ name, components }).replaceAll("<", "\\u003c")})<\/script>`;
 }

@@ -459,4 +459,6 @@ test("native parts: the agent sees them as they look", { skip: NATIVE.skip || (b
   assert.match(words.text, /^390 × [23]\d\d\.\nNo errors\.$/);
   assert.equal(picture.mimeType, "image/jpeg");
   assert.equal(partsHtml({ name: "</script>", components: [] }, "a</script><!--b").split("</script>").length, 3, "nothing of it ends a script");
+  const loads = (component) => partsHtml({ name: "w", components: [{ id: "root", component }] }, "").includes("family=Material+Icons");
+  assert.deepEqual([loads("Icon"), loads("Text")], [true, false], "an icon has the font it is drawn with, and nothing else loads it");
 });
