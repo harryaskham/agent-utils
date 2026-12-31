@@ -10,7 +10,7 @@ id=com.harryaskham.ag.preview
 clear() {
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$app" >/dev/null 2>&1 || true
   /usr/bin/defaults delete $id >/dev/null 2>&1 || true; /usr/bin/defaults delete com.harryaskham.ag.capture >/dev/null 2>&1 || true
-  rm -rf "$HOME/Library/Caches/$id" "$HOME/Library/HTTPStorages/$id"
+  rm -rf "$HOME/Library/Caches/$id" "$HOME/Library/HTTPStorages/$id" "$HOME/Library/Preferences/$id.plist" "$HOME/Library/Preferences/com.harryaskham.ag.capture.plist"
 }
 trap clear EXIT
 clear
