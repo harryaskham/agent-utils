@@ -16,6 +16,8 @@ public struct Speech: Sendable, Equatable, Identifiable {
     public var key: String? { session.isEmpty ? nil : "\(host)/\(session)" }
     /// When it was asked for: its own time where it gives one.
     public let atMs: Int
+    /// Its words without the agent's own name before them, which is there to be heard and is beside them here.
+    public var shown: String { !agent.isEmpty && text.hasPrefix(agent + ": ") ? String(text.dropFirst(agent.count + 2)) : text }
 
     init?(_ o: JSON) {
         guard let r = o.obj("record") else { return nil }

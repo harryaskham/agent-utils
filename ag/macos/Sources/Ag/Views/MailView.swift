@@ -66,7 +66,7 @@ struct MailView: View {
 
     private func subtitle(_ board: MailBoard?) -> String {
         guard let b = board else { return "" }
-        var out = ["\(b.pending) held"]
+        var out = [dash.asOf(.mail), "\(b.pending) held"].compactMap { $0 }
         if b.idleMailboxes > 0 { out.append("\(b.idleMailboxes) idle") }
         if !b.unreachable.isEmpty { out.append(b.unreachable.joined(separator: ", ") + " not read") }
         return out.joined(separator: " · ")

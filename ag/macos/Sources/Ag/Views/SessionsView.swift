@@ -86,7 +86,7 @@ struct SessionsView: View {
     private func subtitle(_ all: Sessions?, _ shown: Int) -> String {
         guard let all else { return "" }
         let offline = all.nodes.filter { $0.state == "offline" }.count
-        return [shown == all.sessions.count ? "\(shown)" : "\(shown) of \(all.sessions.count)", "\(all.working) working", offline > 0 ? "\(offline) offline" : nil,
+        return [dash.asOf(.sessions), shown == all.sessions.count ? "\(shown)" : "\(shown) of \(all.sessions.count)", "\(all.working) working", offline > 0 ? "\(offline) offline" : nil,
                 (ruled?.untold ?? 0) > 0 ? "\(ruled!.untold) not read yet" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 

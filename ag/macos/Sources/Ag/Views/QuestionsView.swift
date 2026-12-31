@@ -211,11 +211,11 @@ struct OptionButton: View {
 struct Prose: View {
     let text: String
     init(_ text: String) { self.text = text }
-    private var shown: AttributedString {
+    static func read(_ text: String) -> AttributedString {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible))) ?? AttributedString(text)
     }
     var body: some View {
-        Text(shown).textSelection(.enabled).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+        Text(Prose.read(text)).textSelection(.enabled).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             .environment(\.openURL, OpenURLAction { $0.openIfTrusted(); return .handled })
     }
 }

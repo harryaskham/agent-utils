@@ -25,7 +25,7 @@ struct SwitchboardView: View {
         }
         .navigationTitle("Switchboard")
         .navigationSubtitle(board.map { b in
-            ([Words.count(b.live.count, "agent"), "\(b.routed) routed", b.calls > 0 ? "\(b.calls) on a call" : nil].compactMap { $0 } + b.troubles.prefix(1)).joined(separator: " · ") } ?? "")
+            ([dash.asOf(.board), Words.count(b.live.count, "agent"), "\(b.routed) routed", b.calls > 0 ? "\(b.calls) on a call" : nil].compactMap { $0 } + b.troubles.prefix(1)).joined(separator: " · ") } ?? "")
         .searchable(text: $query, placement: .toolbar, prompt: "Agent, node or #slot")
         .toolbar {
             ToolbarItem {
@@ -77,9 +77,7 @@ struct BoardField: View {
     @Environment(Dash.self) private var dash
     @Environment(Prefs.self) private var prefs
     @State private var size = CGSize.zero
-    @State private var scroll = 0.0
-    @State private var sinkScroll = 0.0
-    @State private var micScroll = 0.0
+    @State private var scrolls = Scrolls()
     @State private var cable: Cable?
     /// The port whose routes stand out.
     @State private var pointed: BoardGeometry.End?
@@ -88,23 +86,31 @@ struct BoardField: View {
 
     struct Cable: Equatable { var from: BoardGeometry.End; var at: CGPoint; var over: BoardGeometry.End? }
 
-    private var geometry: BoardGeometry {
+    /// How far each list is scrolled. Apart from the view, so that a scroll draws the wires again and not every row.
+    @Observable final class Scrolls {
+        var agents = 0.0
+        var sinks = 0.0
+        var mics = 0.0
+        func on(_ g: BoardGeometry) -> BoardGeometry { var g = g; g.scroll = agents; g.sinkScroll = sinks; g.micScroll = mics; return g }
+    }
+
+    /// Where everything is with nothing scrolled.
+    private var still: BoardGeometry {
         var g = BoardGeometry()
         g.width = size.width; g.height = size.height; g.agents = agents.map(\.key); g.sinks = sinks.map(\.id); g.mics = mics.map(\.id)
-        g.scroll = scroll; g.sinkScroll = sinkScroll; g.micScroll = micScroll
         return g
     }
 
     var body: some View {
-        let g = geometry
+        let g = still
         ZStack(alignment: .topLeading) {
-            Wires(board: board, agents: agents, geometry: g, picked: model.routed, pointed: pointed, cable: cable)
+            Wires(board: board, agents: agents, still: g, scrolls: scrolls, picked: model.routed, pointed: pointed, cable: cable)
             HStack(spacing: 0) {
-                column("Microphones", mics, mic: true, g, $micScroll).frame(width: g.side)
+                column("Microphones", mics, mic: true, g) { scrolls.mics = $0 }.frame(width: g.side)
                 Spacer(minLength: 0).frame(width: g.gap)
                 rows.frame(maxWidth: .infinity)
                 Spacer(minLength: 0).frame(width: g.gap)
-                column("Sinks", sinks, mic: false, g, $sinkScroll).frame(width: g.side)
+                column("Sinks", sinks, mic: false, g) { scrolls.sinks = $0 }.frame(width: g.side)
             }
         }
         .coordinateSpace(.named("board"))
@@ -138,7 +144,7 @@ struct BoardField: View {
                 .padding(.bottom, 60)
             }
             .scrollIndicators(.never)
-            .onScrollGeometryChange(for: Double.self) { $0.contentOffset.y + $0.contentInsets.top } action: { scroll = $1 }
+            .onScrollGeometryChange(for: Double.self) { $0.contentOffset.y + $0.contentInsets.top } action: { scrolls.agents = $1 }
             .padding(.top, BoardGeometry.top)
             .onAppear { if let k = model.routed.first { reader.scrollTo(k, anchor: .center) } }
             .onChange(of: anchor) { if let anchor { reader.scrollTo(anchor) } }
@@ -176,7 +182,7 @@ struct BoardField: View {
 
     // MARK: ports
 
-    private func column(_ title: String, _ ports: [SoundPort], mic: Bool, _ g: BoardGeometry, _ scroll: Binding<Double>) -> some View {
+    private func column(_ title: String, _ ports: [SoundPort], mic: Bool, _ g: BoardGeometry, _ scrolled: @escaping (Double) -> Void) -> some View {
         ScrollView {
             VStack(spacing: BoardGeometry.portGap) {
                 ForEach(ports) { p in
@@ -202,7 +208,7 @@ struct BoardField: View {
         }
         .scrollIndicators(.never)
         .scrollBounceBehavior(.basedOnSize)
-        .onScrollGeometryChange(for: Double.self) { $0.contentOffset.y + $0.contentInsets.top } action: { scroll.wrappedValue = $1 }
+        .onScrollGeometryChange(for: Double.self) { $0.contentOffset.y + $0.contentInsets.top } action: { scrolled($1) }
         .padding(.top, BoardGeometry.top)
         .overlay(alignment: .topLeading) { Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 10).padding(.leading, 4) }
     }
@@ -224,9 +230,9 @@ struct BoardField: View {
 
     private func drag(_ from: BoardGeometry.End) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .named("board"))
-            .onChanged { d in cable = Cable(from: from, at: d.location, over: geometry.drop(from, x: d.location.x, y: d.location.y)) }
+            .onChanged { d in cable = Cable(from: from, at: d.location, over: scrolls.on(still).drop(from, x: d.location.x, y: d.location.y)) }
             .onEnded { d in
-                let to = geometry.drop(from, x: d.location.x, y: d.location.y)
+                let to = scrolls.on(still).drop(from, x: d.location.x, y: d.location.y)
                 cable = nil
                 if let to { run(BoardGeometry.commands(board, from, to, with: model.routed, kind: prefs.voiceKind, exclusive: prefs.oneAtATime)) }
             }
@@ -237,33 +243,36 @@ struct BoardField: View {
 private struct Wires: View {
     let board: Board
     let agents: [Agent]
-    let geometry: BoardGeometry
+    let still: BoardGeometry
+    let scrolls: BoardField.Scrolls
     let picked: Set<String>
     let pointed: BoardGeometry.End?
     let cable: BoardField.Cable?
 
     var body: some View {
+        let g = scrolls.on(still)
         Canvas { ctx, size in
             func wire(_ a: (x: Double, y: Double)?, _ b: (x: Double, y: Double)?, _ color: Color, live: Bool, assumed: Bool, strong: Bool, faint: Bool) {
                 guard let a, let b, max(a.y, b.y) > 0, min(a.y, b.y) < size.height else { return }
                 ctx.stroke(Wires.path(a, b), with: .color(color.opacity(faint ? 0.09 : strong ? 0.95 : live ? 0.8 : 0.34)),
                            style: .init(lineWidth: strong || live ? 2.2 : 1.4, lineCap: .round, dash: assumed ? [5, 5] : []))
             }
-            let some = !picked.isEmpty || pointed != nil
-            for a in agents where !a.gone {
+            // Of a long board only the rows in view have their wires drawn, and those picked.
+            let shown = g.shown, some = !picked.isEmpty || pointed != nil
+            for (i, a) in agents.enumerated() where !a.gone && (shown.contains(i) || picked.contains(a.key)) {
                 for c in VoiceChannel.allCases {
                     let ch = a.channel(c)
                     guard ch.on, let port = ch.port else { continue }
                     let end = BoardGeometry.End.port(port, mic: false), strong = picked.contains(a.key) || pointed == end
-                    wire(geometry.mouth(.jack(a.key, c)), geometry.anchor(end), c.color, live: ch.live && !ch.muted, assumed: ch.assumed, strong: strong, faint: some && !strong)
+                    wire(g.mouth(.jack(a.key, c)), g.anchor(end), c.color, live: ch.live && !ch.muted, assumed: ch.assumed, strong: strong, faint: some && !strong)
                 }
                 if let call = a.call, let source = call.source {
                     let end = BoardGeometry.End.port(source, mic: true), strong = picked.contains(a.key) || pointed == end
-                    wire(geometry.mouth(.mic(a.key)), geometry.anchor(end), .voice, live: !call.muted, assumed: false, strong: strong, faint: some && !strong)
+                    wire(g.mouth(.mic(a.key)), g.anchor(end), .voice, live: !call.muted, assumed: false, strong: strong, faint: some && !strong)
                 }
             }
-            if let cable, let from = geometry.anchor(cable.from) {
-                let to = cable.over.flatMap(geometry.anchor) ?? (cable.at.x, cable.at.y)
+            if let cable, let from = g.anchor(cable.from) {
+                let to = cable.over.flatMap(g.anchor) ?? (cable.at.x, cable.at.y)
                 ctx.stroke(Wires.path(from, to), with: .color(cable.color), style: .init(lineWidth: 3, lineCap: .round))
                 ctx.fill(Path(ellipseIn: CGRect(x: to.0 - 5, y: to.1 - 5, width: 10, height: 10)), with: .color(cable.color))
             }

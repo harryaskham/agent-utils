@@ -121,6 +121,11 @@ struct StateTests {
 }
 
 struct FeedTests {
+    @Test func aNameSaidAloudIsNotShownTwice() {
+        var f = SpeechFeed()
+        func say(_ id: String, _ text: String) -> Speech? { f.feed(json(#"{"id":"\#(id)","received_ms":5,"node":{"host":"beta"},"record":{"kind":"tts","agent":"notes","session":"s9","text":"\#(text)"}}"#)) }
+        #expect(say("x:1", "notes: Done.")?.shown == "Done." && say("x:2", "notes are done")?.shown == "notes are done")
+    }
     @Test func speechIsKeptOnceAndInOrder() throws {
         var f = SpeechFeed()
         f.snapshot(try fixture("tts"))

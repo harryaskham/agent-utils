@@ -83,7 +83,7 @@ private struct SpeechLine: View {
                         NodeName(line.host)
                     }
                 }
-                Text(line.text + (line.truncated ? "…" : "")).foregroundStyle(line.kind == "narrate" ? .secondary : .primary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text(Prose.read(line.shown + (line.truncated ? "…" : ""))).foregroundStyle(line.kind == "narrate" ? .secondary : .primary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             .padding(.leading, 12)
             .overlay(alignment: .leading) { Rectangle().fill(color).frame(width: 2.5) }

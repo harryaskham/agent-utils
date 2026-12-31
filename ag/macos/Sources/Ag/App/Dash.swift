@@ -42,6 +42,9 @@ final class Dash {
     private(set) var images: Gallery?
     private(set) var audio: Gallery?
     private(set) var canvases: Canvases?
+    /// When a view's nodes were last read, where that is a while ago: the dash reads them only while somebody looks,
+    /// and gives what it had last time until it has read them again.
+    private(set) var old: [Feed: Int] = [:]
 
     /// What was filled in for each question, kept while the app runs.
     var drafts: [String: Draft] = [:]
@@ -63,6 +66,9 @@ final class Dash {
     /// Someone can see this Mac's screen. While nobody can, nothing is followed.
     @ObservationIgnored var awake = true { didSet { if awake != oldValue { Feed.allCases.forEach(settle) } } }
 
+    /// “As of 16h ago”, while that is so.
+    func asOf(_ feed: Feed) -> String? { old[feed].map { "as of \(Words.ago($0, Date().ms)) ago" } }
+
     var questions: [Choice] { open.filter { settled[$0.id] == nil } }
 
     // MARK: which dash
@@ -77,7 +83,7 @@ final class Dash {
         trouble = nil; reached = false; failing = []
         summary = Summary(); open = []; fleet = FleetState(); fleetRead = false; features = FleetState()
         board = nil; sessions = nil; mail = nil; speech = SpeechFeed(); speechRead = false; answers = nil
-        images = nil; audio = nil; canvases = nil; drafts = [:]; settled = [:]
+        images = nil; audio = nil; canvases = nil; old = [:]; drafts = [:]; settled = [:]
         Feed.allCases.forEach(settle)
     }
 
@@ -168,13 +174,13 @@ final class Dash {
         case (.pulse, "summary"): set(\.summary, try await parsed(event.data, Summary.parse))
         case (.pulse, "choices"): take(questions: try await parsed(event.data, Choice.open))
         case (.board, "board"):
-            let b = try await parsed(event.data, Board.parse)
-            if held { waiting = b } else { set(\.board, b) }
+            take(try await parsed(event.data, Board.parse))
         case (.sessions, "sessions"):
             let s = try await parsed(event.data, Sessions.parse)
-            set(\.sessions, s)
-            onSessions?(s)
-        case (.mail, "mail"): set(\.mail, try await parsed(event.data, MailBoard.parse))
+            take(s)
+            // Nobody is told now of what stopped while nobody looked.
+            if old[.sessions] == nil { onSessions?(s) }
+        case (.mail, "mail"): take(try await parsed(event.data, MailBoard.parse))
         case (.answers, "answers"): set(\.answers, try await parsed(event.data) { AnswersView($0) })
         case (.speech, "snapshot"):
             let had = speech
@@ -271,19 +277,27 @@ final class Dash {
         for c in commands {
             guard let r = await act({ Outcome.parse(try await $0.post("/api/switchboard/send", c.json), "board") }) else { return }
             failed += r.receipts.filter { !$0.ok }
-            if let after = r.after { take(board: after) }
+            if let after = r.after { take(Board.parse(after)) }
         }
         let undo = back.isEmpty ? nil : { @MainActor [weak self] in _ = Task { await self?.send(back, undone: true) } }
         if failed.isEmpty { say((undone ? "Put back: " : "") + Plan.describe(before, commands), undo: undo) }
         else { say("\(failed.count) refused", detail: SendReceipt.refused(failed, name: { before.agent($0)?.title }), bad: true, undo: undo) }
     }
 
-    func take(board o: JSON) { let b = Board.parse(o); if held { waiting = b } else { set(\.board, b) } }
+    // When each was read differs every time and is kept apart, so that nothing is drawn again for that alone.
+    private func take(_ b: Board) { var b = b; read(.board, &b.observedMs); if held { waiting = b } else { set(\.board, b) } }
+    private func take(_ s: Sessions) { var s = s; read(.sessions, &s.observedMs); set(\.sessions, s) }
+    private func take(_ m: MailBoard) { var m = m; read(.mail, &m.observedMs); set(\.mail, m) }
+    private func read(_ feed: Feed, _ at: inout Int) {
+        let new = at > 0 && Date().ms - at > 120_000 ? at : nil
+        if old[feed] != new { old[feed] = new }
+        at = 0
+    }
 
     /// One of the switchboard's other changes, whose answer is the board after it.
     func change(_ path: String, _ body: JSON, _ done: String, undo: (@MainActor () -> Void)? = nil) async {
         guard let o = await act({ try await $0.post(path, body) }) else { return }
-        if let b = o.obj("board") { take(board: b) }
+        if let b = o.obj("board") { take(Board.parse(b)) }
         let failed = Outcome.parse(o, "board").receipts.filter { !$0.ok }
         if failed.isEmpty { say(done, undo: undo) } else { say("\(failed.count) refused", detail: SendReceipt.refused(failed, name: { self.board?.agent($0)?.title }), bad: true, undo: undo) }
     }
@@ -293,7 +307,7 @@ final class Dash {
     func sessions(_ what: String, _ keys: [String], _ body: JSON, to path: String = "/api/sessions/act") async -> Outcome? {
         let title = keys.first.flatMap { sessions?.session($0)?.title } ?? "it"
         guard let r = await act({ Outcome.parse(try await $0.post(path, body), "sessions") }) else { return nil }
-        if let after = r.after { set(\.sessions, Sessions.parse(after)) }
+        if let after = r.after { take(Sessions.parse(after)) }
         let s = SessionActs.summary(what, keys.count, title, r.receipts)
         let undo = r.undo.map { id in { @MainActor [weak self] in _ = Task { await self?.sessions("undo", keys, SessionActs.undo(id)) } } }
         say(s.text, detail: s.ok ? SessionActs.said(what, r.receipts) : SendReceipt.refused(r.receipts, name: { self.sessions?.session($0)?.title }), bad: !s.ok, undo: undo)
@@ -303,7 +317,7 @@ final class Dash {
     func mail(_ done: String, _ body: JSON) async {
         guard let r = await act({ Outcome.parse(try await $0.post("/api/mail/act", body), "mail") }) else { return }
         let names = Dictionary((mail?.mailboxes ?? []).map { ($0.key, $0.title) }, uniquingKeysWith: { a, _ in a })
-        if let after = r.after { set(\.mail, MailBoard.parse(after)) }
+        if let after = r.after { take(MailBoard.parse(after)) }
         if r.failed == 0 { say("\(done) \(Words.count(r.sent, "mailbox", "mailboxes"))") }
         else { say("\(done): \(r.sent) ok, \(r.failed) failed", detail: SendReceipt.refused(r.receipts, name: { names[$0] }, part: false), bad: true) }
     }

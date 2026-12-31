@@ -82,6 +82,9 @@ struct BoardTests {
         g.scroll = BoardGeometry.row
         #expect(g.drop(.port(sink, mic: false), x: row.x, y: row.y) == .agent("beta/s4"), "the list under the hand has moved")
         #expect(g.anchor(.jack("nobody", .tts)) == nil)
+        #expect(g.shown == 0..<all.count)
+        var long = g; long.agents = (0..<700).map { "alpha/n\($0)" }; long.scroll = BoardGeometry.row * 300
+        #expect(long.shown.contains(300) && long.shown.count < 20 && long.shown.lowerBound == 299)
 
         func plan(_ a: BoardGeometry.End, _ b: BoardGeometry.End, _ picked: Set<String> = []) -> [String]? {
             BoardGeometry.commands(board, a, b, with: picked, kind: "call", exclusive: true)?.map { "\($0.text) \($0.agents.joined(separator: ","))" }

@@ -513,7 +513,8 @@ public struct BoardGeometry: Sendable, Equatable {
 
     public static let row = 46.0, portHeight = 40.0, portGap = 6.0, top = 34.0, jack = 26.0
     public var width = 0.0, height = 0.0
-    public var agents: [String] = []
+    public var agents: [String] = [] { didSet { rowOf = Dictionary(agents.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a }) } }
+    private var rowOf: [String: Int] = [:]
     public var sinks: [String] = []
     public var mics: [String] = []
     public var scroll = 0.0, sinkScroll = 0.0, micScroll = 0.0
@@ -528,7 +529,7 @@ public struct BoardGeometry: Sendable, Equatable {
 
     /// Where a wire meets it; nil for what is not on the board.
     public func anchor(_ end: End) -> (x: Double, y: Double)? {
-        func rowY(_ key: String) -> Double? { agents.firstIndex(of: key).map { BoardGeometry.top + (Double($0) + 0.5) * BoardGeometry.row - scroll } }
+        func rowY(_ key: String) -> Double? { rowOf[key].map { BoardGeometry.top + (Double($0) + 0.5) * BoardGeometry.row - scroll } }
         switch end {
         case .agent(let key): return rowY(key).map { ((agentsX.lowerBound + agentsX.upperBound) / 2, $0) }
         case .mic(let key): return rowY(key).map { (agentsX.lowerBound + BoardGeometry.jack / 2 + 4, $0) }
@@ -538,6 +539,13 @@ public struct BoardGeometry: Sendable, Equatable {
             return (mic ? side : width - side, portY(i, mic ? micScroll : sinkScroll) + BoardGeometry.portHeight / 2)
         case .off(let mic): return (mic ? side : width - side, portY((mic ? mics : sinks).count, mic ? micScroll : sinkScroll) + BoardGeometry.portHeight / 2)
         }
+    }
+
+    /// The rows that can be seen, and one more at each end.
+    public var shown: Range<Int> {
+        let first = Int((scroll / BoardGeometry.row).rounded(.down)) - 1, last = Int(((scroll + height - BoardGeometry.top) / BoardGeometry.row).rounded(.up)) + 1
+        let from = min(max(first, 0), agents.count)
+        return from..<min(max(last, from), agents.count)
     }
 
     /// Where a wire leaves an agent's row, so that none is drawn across the row itself.
