@@ -603,6 +603,10 @@ node --test ag/suplex/ag.test.mjs
 
 The tests run against a Suplex daemon of their own and a dash of their own making (a server that says what `ag dash` says of itself); where there is no Suplex (`SUPLEX_BIN`, `SUPLEX_SDK`) they are skipped and say so, and what needs none is still tested. In a node's config it is one of Suplex's plugins (`services.suplex.plugins.ag`), handed the SDK by a two-line shim, as yoneda's is.
 
+### On the Mac
+
+[`macos/`](macos/README.md) is ag as a native Mac app on this dashboard: a window, a menu bar item that answers questions in place, notifications, Shortcuts and a switchboard with cables to drag. `nix build .#ag-app` on Apple silicon.
+
 ### Streaming speech (ag 0.5)
 
 The **TTS** tab filters by node, speech kind and text/agent. Metadata sits above the message, matching the terminal feed. Scrolling up or **Pause** freezes the rendered history while collection continues; **Live · N new** returns to the tail. Tab switches preserve filters and scroll state. Hidden/background tabs disconnect their EventSource and resume from the last event ID on return. No audio is played, and no microphone or speech-provider settings are changed.
