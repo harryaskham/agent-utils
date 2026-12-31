@@ -73,6 +73,8 @@ public struct Session: Sendable, Equatable, Identifiable {
     public let cacophony: Standing?
     public let commands: [String]
     public let stopped: Stopped?
+    /// Its settings have not been read from its worker yet.
+    public let settingsUnread: Bool
     public var id: String { key }
 
     /// Whether its profile has a module command: `context`, `thoughts`, `caco-agent-register`, `caco-agent-deregister`.
@@ -84,7 +86,7 @@ public struct Session: Sendable, Equatable, Identifiable {
     /// It stopped short and was not left so.
     public var needs: Bool { stopped?.seen == false }
     /// The conversation in Culture.
-    public var culture: URL? { URL(string: "culture://session/\(host)/\(sessionID)") }
+    public var culture: URL? { Culture.link(host: host + "-pi-daemon", session: "ahp-session:/" + sessionID) }
 
     init(_ s: JSON) {
         key = s.str("key"); host = s.str("host"); sessionID = s.str("id"); title = s.strOrNil("title") ?? s.str("id")
@@ -94,7 +96,7 @@ public struct Session: Sendable, Equatable, Identifiable {
         context = SessionContext(tokens: c?.intOrNil("tokens"), window: c?.intOrNil("window"), compactAt: c?.intOrNil("compact_at"), limit: c?.intOrNil("limit"))
         thoughts = Thoughts(choice: t?.strOrNil("choice") ?? "auto", style: t?.strOrNil("style"), own: t?.strs("own") ?? [])
         cacophony = s.obj("cacophony").map { Standing(kind: $0.str("kind"), agent: $0.str("agent"), project: $0.str("project")) }
-        commands = s.strs("commands")
+        commands = s.strs("commands"); settingsUnread = s.bool("settings_pending")
         stopped = s.obj("stopped").map { Stopped(kind: $0.str("kind"), why: $0.str("why"), error: $0.strOrNil("error"), said: $0.str("said"),
                                                  sinceMs: $0.int("since_ms"), next: $0.str("next"), seen: $0.bool("seen")) }
     }
@@ -144,7 +146,7 @@ public struct Sessions: Sendable, Equatable {
 
     /// The sessions a filter leaves: by title, node, model, project or Cacophony agent.
     public func matching(_ query: String) -> [Session] {
-        sessions.filter { Text.matches(query, $0.title, $0.host, $0.model ?? "", $0.project, $0.cwd, $0.cacophony?.project ?? "", $0.cacophony?.agent ?? "") }
+        sessions.filter { Words.matches(query, $0.title, $0.host, $0.model ?? "", $0.project, $0.cwd, $0.cacophony?.project ?? "", $0.cacophony?.agent ?? "") }
     }
 
     /// Those of `rows` that stopped short and were not left so: failed runs, then those cut off, then those that asked;
@@ -169,7 +171,7 @@ public struct Sessions: Sendable, Equatable {
 
     /// A count of tokens in a few characters: `412k`, `1.2M`, `900`.
     public static func tokens(_ n: Int) -> String {
-        if n >= 1_000_000 { return (Text.decimal(Double(n) / 1e6).hasSuffix(".0") ? String(Int((Double(n) / 1e6).rounded())) : Text.decimal(Double(n) / 1e6)) + "M" }
+        if n >= 1_000_000 { return (Words.decimal(Double(n) / 1e6).hasSuffix(".0") ? String(Int((Double(n) / 1e6).rounded())) : Words.decimal(Double(n) / 1e6)) + "M" }
         return n >= 1_000 ? "\(Int((Double(n) / 1e3).rounded()))k" : "\(n)"
     }
 
@@ -328,23 +330,23 @@ public struct SendReceipt: Sendable, Equatable {
 }
 
 /// What came of a command: what each agent answered, and the view as read after it.
-public struct Result: Sendable {
+public struct Outcome: Sendable {
     public let receipts: [SendReceipt]
     public let sent: Int
     public let failed: Int
-    /// The change's id, where it can be taken back (`ag sessions undo ID`).
+    /// The change's id, where it can be taken back: `undo` with it.
     public let undo: String?
     public let after: JSON?
     /// `view` is what the dash calls what it read after: `board`, `sessions` or `mail`.
-    public static func parse(_ o: JSON, _ view: String) -> Result {
-        Result(receipts: SendReceipt.parse(o), sent: o.int("sent"), failed: o.int("failed"), undo: o.strOrNil("change"), after: o.obj(view))
+    public static func parse(_ o: JSON, _ view: String) -> Outcome {
+        Outcome(receipts: SendReceipt.parse(o), sent: o.int("sent"), failed: o.int("failed"), undo: o.strOrNil("undo"), after: o.obj(view))
     }
 }
 
 /// What is done to sessions that is not a setting: the bodies of `POST /api/sessions/act`.
 public enum SessionActs {
     static let done = ["set": "Changed", "message": "Sent to", "continue": "Continued", "leave": "Left", "stop": "Stopped",
-                       "jobs": "Stopped the jobs of", "archive": "Archived", "rename": "Renamed"]
+                       "jobs": "Stopped the jobs of", "archive": "Archived", "rename": "Renamed", "undo": "Put back"]
 
     /// A message for their agents; a working agent reads it at its next step (`steer`) or after its turn (`queue`).
     public static func message(_ keys: [String], _ text: String, steer: Bool) -> JSON {
@@ -355,6 +357,8 @@ public enum SessionActs {
     public static func act(_ keys: [String], _ action: String) -> JSON { ["sessions": .strings(keys), "action": .string(action)] }
     /// A title as it is sent: words, one space apart.
     public static func title(_ typed: String) -> String { typed.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    /// Puts a change back as it was before.
+    public static func undo(_ change: String) -> JSON { ["action": "undo", "text": .string(change)] }
     public static func rename(_ key: String, _ title: String) -> JSON { act([key], "rename").with(["title": .string(SessionActs.title(title))]) }
 
     /// What a change or an action came to, in a line: `Changed planner`, `Sent to 3 sessions`, or how many parts were
@@ -372,5 +376,14 @@ public enum SessionActs {
             for n in r.notices where n != "already so" && !out.contains(n) { out.append(n) }
         }
         return out
+    }
+}
+
+/// Links to a conversation in the Culture app, as its own routes are written.
+public enum Culture {
+    public static func link(host: String, session: String) -> URL? {
+        let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        guard let h = host.addingPercentEncoding(withAllowedCharacters: plain), let s = session.addingPercentEncoding(withAllowedCharacters: plain) else { return nil }
+        return URL(string: "culture://agent/\(h)/\(s)")
     }
 }

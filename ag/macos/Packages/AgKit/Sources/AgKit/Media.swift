@@ -31,7 +31,7 @@ public struct Media: Sendable, Equatable, Identifiable, Hashable {
     }
 
     init(_ m: JSON) {
-        host = m.str("host"); agent = m.str("agent"); mediaID = m.str("id"); timestamp = m.str("timestamp"); atMs = Text.millis(timestamp)
+        host = m.str("host"); agent = m.str("agent"); mediaID = m.str("id"); timestamp = m.str("timestamp"); atMs = Words.millis(timestamp)
         mime = m.str("mime_type"); bytes = m.int("bytes"); sha256 = m.str("sha256"); label = m.str("label"); title = m.str("title")
         description = m.str("description"); durationMs = m.intOrNil("duration_ms"); width = m.intOrNil("width"); height = m.intOrNil("height")
         src = m.str("src")
@@ -102,7 +102,7 @@ public struct Gallery: Sendable, Equatable {
     /// Items that match every word of `query` (title, label, agent, node, description), in order.
     public func matching(_ query: String, host: String? = nil, agent: String? = nil) -> [Media] {
         items.filter { m in (host == nil || m.host == host) && (agent == nil || m.agent == agent)
-            && Text.matches(query, m.title, m.label, m.agent, m.host, m.description) }
+            && Words.matches(query, m.title, m.label, m.agent, m.host, m.description) }
     }
 }
 
@@ -119,7 +119,7 @@ public struct Canvases: Sendable, Equatable {
         return c
     }
     public func matching(_ query: String, host: String? = nil) -> [CanvasEntry] {
-        entries.filter { (host == nil || $0.host == host) && Text.matches(query, $0.canvasID, $0.host, $0.text) }
+        entries.filter { (host == nil || $0.host == host) && Words.matches(query, $0.canvasID, $0.host, $0.text) }
     }
 }
 

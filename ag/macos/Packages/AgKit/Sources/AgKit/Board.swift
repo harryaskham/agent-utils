@@ -1,10 +1,10 @@
 import Foundation
 
 /// One of the switchboard's speech channels: `/tts` or `/narrate`.
-public enum SpeechChannel: String, Sendable, CaseIterable { case tts, narrate }
+public enum VoiceChannel: String, Sendable, CaseIterable { case tts, narrate }
 
 /// A Pulse sink or microphone the switchboard lists.
-public struct Port: Sendable, Equatable, Identifiable, Hashable {
+public struct SoundPort: Sendable, Equatable, Identifiable, Hashable {
     public let id: String
     public let name: String
     public let server: String
@@ -20,7 +20,7 @@ public struct Port: Sendable, Equatable, Identifiable, Hashable {
     /// The voice alias that names it (`bt`, `phone`), when one does.
     public var alias: String? { roles.first { $0.hasPrefix("call:") }.map { String($0.dropFirst(5)) } }
     /// A short name for a narrow rail: its own name without the usual prefixes.
-    public var short: String { Port.prefixes.reduce(name) { n, p in n.hasPrefix(p) && n.count > p.count ? String(n.dropFirst(p.count)) : n } }
+    public var short: String { SoundPort.prefixes.reduce(name) { n, p in n.hasPrefix(p) && n.count > p.count ? String(n.dropFirst(p.count)) : n } }
     /// What it is the default for (`tts`, `choices`), to say beside its name: not a voice alias, and not its name again.
     public var uses: [String] { roles.filter { !$0.hasPrefix("call:") && $0 != "default" && $0 != short } }
     /// A microphone's name as a person says it: its voice alias, else its short name.
@@ -74,11 +74,11 @@ public struct Sound: Sendable, Equatable {
     public var tts: [String: Setting] = [:]
     public var narrate: [String: Setting] = [:]
     public init(tts: [String: Setting] = [:], narrate: [String: Setting] = [:]) { self.tts = tts; self.narrate = narrate }
-    public subscript(channel: SpeechChannel, key: String) -> Setting? { channel == .narrate ? narrate[key] : tts[key] }
+    public subscript(channel: VoiceChannel, key: String) -> Setting? { channel == .narrate ? narrate[key] : tts[key] }
     public var isEmpty: Bool { tts.isEmpty && narrate.isEmpty }
 
     /// The settings of each command, in the order a person reads them.
-    public static let keys: [SpeechChannel: [String]] = [
+    public static let keys: [VoiceChannel: [String]] = [
         .tts: ["voice", "speed", "style", "prefix", "suffix", "choices", "priority", "rewrite"],
         .narrate: ["phases", "speed", "style", "prefix", "suffix", "reasoning_summaries"],
     ]
@@ -90,7 +90,7 @@ public struct Sound: Sendable, Equatable {
     public static let priorities = ["p0", "p1", "p2", "p3"]
 
     static func parse(_ o: JSON?) -> Sound {
-        func group(_ c: SpeechChannel) -> [String: Setting] {
+        func group(_ c: VoiceChannel) -> [String: Setting] {
             guard let g = o?.obj(c.rawValue) else { return [:] }
             var out: [String: Setting] = [:]
             for key in keys[c]! {
@@ -135,15 +135,15 @@ public struct Sound: Sendable, Equatable {
 /// A change to how some agents sound, as a person fills it in: only what is here changes. Text is kept as typed (an
 /// empty prefix or suffix means none), a choice as its value.
 public struct SoundEdit: Sendable, Equatable {
-    private var values: [SpeechChannel: [String: Setting]] = [:]
+    private var values: [VoiceChannel: [String: Setting]] = [:]
     public init() {}
-    public subscript(channel: SpeechChannel, key: String) -> Setting? {
+    public subscript(channel: VoiceChannel, key: String) -> Setting? {
         get { values[channel]?[key] }
         set { values[channel, default: [:]][key] = newValue }
     }
     public var isEmpty: Bool { values.values.allSatisfy(\.isEmpty) }
     /// Whether what is typed for a setting cannot be sent.
-    public func bad(_ channel: SpeechChannel, _ key: String) -> Bool {
+    public func bad(_ channel: VoiceChannel, _ key: String) -> Bool {
         if case .text(let s)? = self[channel, key], !s.isEmpty { !Sound.valid(key, s) } else { false }
     }
     /// Whether there is something to send and all of it can be.
@@ -151,7 +151,7 @@ public struct SoundEdit: Sendable, Equatable {
     /// The body of `POST /api/switchboard/set` for `agents`.
     public func json(_ agents: [String]) -> JSON {
         var o: [String: JSON] = ["agents": .strings(agents)]
-        for c in SpeechChannel.allCases {
+        for c in VoiceChannel.allCases {
             guard let keys = values[c], !keys.isEmpty else { continue }
             o[c.rawValue] = .object(Dictionary(uniqueKeysWithValues: keys.map { key, value in
                 if key == "speed", case .text(let s) = value, let n = Double(s) { return (key, JSON.number(n)) }
@@ -185,7 +185,7 @@ public struct Agent: Sendable, Equatable, Identifiable {
     public let ownSinks: [String: String]
     public let unread: Bool
     public var id: String { key }
-    public func channel(_ c: SpeechChannel) -> Channel { c == .narrate ? narrate : tts }
+    public func channel(_ c: VoiceChannel) -> Channel { c == .narrate ? narrate : tts }
 
     init(_ a: JSON) {
         key = a.str("key"); host = a.str("host"); session = a.str("session_id"); title = a.strOrNil("title") ?? a.str("session_id")
@@ -195,7 +195,7 @@ public struct Agent: Sendable, Equatable, Identifiable {
                                         alias: $0.strOrNil("alias"), source: $0.strOrNil("source"), sink: $0.strOrNil("sink"), error: $0.strOrNil("error"), live: $0.bool("live")) }
         voice = a.strOrNil("voice"); sound = Sound.parse(a.obj("speech"))
         var sinks: [String: String] = [:]
-        for c in SpeechChannel.allCases { if let s = a.obj("own_sinks")?.strOrNil(c.rawValue) { sinks[c.rawValue] = s } }
+        for c in VoiceChannel.allCases { if let s = a.obj("own_sinks")?.strOrNil(c.rawValue) { sinks[c.rawValue] = s } }
         ownSinks = sinks; unread = a.bool("settings_pending")
     }
 }
@@ -203,8 +203,8 @@ public struct Agent: Sendable, Equatable, Identifiable {
 /// The speech switchboard as the dash reads it: who speaks through which sink, who listens on which microphone.
 public struct Board: Sendable, Equatable {
     public var agents: [Agent] = []
-    public var sinks: [Port] = []
-    public var sources: [Port] = []
+    public var sinks: [SoundPort] = []
+    public var sources: [SoundPort] = []
     /// Pulse servers and nodes that could not be read, with why.
     public var troubles: [String] = []
     public var routed = 0, calls = 0, observedMs = 0
@@ -221,23 +221,23 @@ public struct Board: Sendable, Equatable {
     public var live: [Agent] { agents.filter { !$0.gone } }
     /// The agents whose routes are only assumed: what Probe asks.
     public var assumed: [Agent] { live.filter { $0.tts.assumed || $0.narrate.assumed } }
-    public func sink(_ id: String?) -> Port? { sinks.first { $0.id == id } }
-    public func source(_ id: String?) -> Port? { sources.first { $0.id == id } }
+    public func sink(_ id: String?) -> SoundPort? { sinks.first { $0.id == id } }
+    public func source(_ id: String?) -> SoundPort? { sources.first { $0.id == id } }
 
     /// The agents whose speech plays through `port` (a sink), or who listen on it (a microphone).
-    public func routed(to port: Port) -> [Agent] {
+    public func routed(to port: SoundPort) -> [Agent] {
         live.filter { a in (a.tts.on && a.tts.port == port.id) || (a.narrate.on && a.narrate.port == port.id) || a.call?.source == port.id }
     }
     /// What a session that set nothing does for a setting: the fleet's default, else what agent-utils does.
-    public func standard(_ channel: SpeechChannel, _ key: String) -> Setting? { defaults[channel, key] ?? Sound.builtin[channel, key] }
+    public func standard(_ channel: VoiceChannel, _ key: String) -> Setting? { defaults[channel, key] ?? Sound.builtin[channel, key] }
 
     /// What is an agent's own, in a few words: `Sonia · 1.2× · prefix · narrate both`. Its saved settings carry its
     /// node's defaults with them, so what equals the fleet's is not said.
     public func own(_ agent: Agent) -> [String] {
         guard !agent.sound.isEmpty else { return [] }
-        func own(_ c: SpeechChannel, _ key: String) -> Setting? { agent.sound[c, key].flatMap { $0 == standard(c, key) ? nil : $0 } }
-        func said(_ c: SpeechChannel, _ key: String) -> String? { own(c, key).flatMap { if case .text(let s) = $0, !s.isEmpty { s } else { nil } } }
-        func part(_ c: SpeechChannel) -> [String] {
+        func own(_ c: VoiceChannel, _ key: String) -> Setting? { agent.sound[c, key].flatMap { $0 == standard(c, key) ? nil : $0 } }
+        func said(_ c: VoiceChannel, _ key: String) -> String? { own(c, key).flatMap { if case .text(let s) = $0, !s.isEmpty { s } else { nil } } }
+        func part(_ c: VoiceChannel) -> [String] {
             var out: [String] = []
             if let v = said(c, "voice") { out.append(Sound.voiceLabel(v)) }
             if c == .narrate, let p = own(c, "phases") { out.append(p.said) }
@@ -256,7 +256,7 @@ public struct Board: Sendable, Equatable {
     }
 
     /// What the agents of `keys` have now for a setting: its text, `mixed`, or nothing where it cannot be told.
-    public func now(_ keys: some Sequence<String>, _ channel: SpeechChannel, _ key: String) -> String {
+    public func now(_ keys: some Sequence<String>, _ channel: VoiceChannel, _ key: String) -> String {
         let values = Set(keys.compactMap(agent).filter { !$0.gone }.map { $0.sound[channel, key] ?? (key == "voice" ? $0.voice.map { .text($0) } : standard(channel, key)) })
         return values.count > 1 ? "mixed" : values.first.flatMap { $0?.said } ?? ""
     }
@@ -264,16 +264,16 @@ public struct Board: Sendable, Equatable {
     /// The names already in use for a setting across the board (styles), for offering them again.
     public func seen(_ key: String) -> [String] {
         var out: [String] = []
-        for a in agents { for c in SpeechChannel.allCases { if case .text(let s)? = a.sound[c, key], !s.isEmpty, !out.contains(s) { out.append(s) } } }
+        for a in agents { for c in VoiceChannel.allCases { if case .text(let s)? = a.sound[c, key], !s.isEmpty, !out.contains(s) { out.append(s) } } }
         return out
     }
 
     /// The agents a filter leaves: by title, node or `#slot`.
-    public func matching(_ query: String) -> [Agent] { agents.filter { Text.matches(query, $0.title, $0.host, "#\($0.slot)", $0.cwd) } }
+    public func matching(_ query: String) -> [Agent] { agents.filter { Words.matches(query, $0.title, $0.host, "#\($0.slot)", $0.cwd) } }
 
     public static func parse(_ o: JSON) -> Board {
         var b = Board()
-        b.agents = o.objs("agents").map(Agent.init); b.sinks = o.objs("sinks").map(Port.init); b.sources = o.objs("sources").map(Port.init)
+        b.agents = o.objs("agents").map(Agent.init); b.sinks = o.objs("sinks").map(SoundPort.init); b.sources = o.objs("sources").map(SoundPort.init)
         b.troubles = o.objs("servers").filter { $0.str("state") == "unreachable" }.map { "\($0.str("server")): \($0.str("error", "unreachable"))" }
             + o.objs("nodes").filter { $0.str("state") == "error" }.map { "\($0.str("host")): \($0.str("error", "not read"))" }
         b.routed = o.int("routed"); b.calls = o.int("calls"); b.observedMs = o.int("observed_ms"); b.voices = o.strs("voices")
@@ -311,10 +311,10 @@ public enum Plan {
     private static func kept(_ commands: [Command]) -> [Command] { commands.filter { !$0.agents.isEmpty } }
 
     /// Speech of `keys` on `channels` to a sink; nil when the sink's name cannot be sent.
-    public static func route(_ board: Board, _ keys: [String], _ channels: [SpeechChannel], to sink: Port) -> [Command]? {
+    public static func route(_ board: Board, _ keys: [String], _ channels: [VoiceChannel], to sink: SoundPort) -> [Command]? {
         safe(sink.name) ? kept(channels.map { Command(agents: live(board, keys), command: $0.rawValue, args: "sink=\(sink.name)") }) : nil
     }
-    public static func turn(_ board: Board, _ keys: [String], _ channels: [SpeechChannel], on: Bool) -> [Command] {
+    public static func turn(_ board: Board, _ keys: [String], _ channels: [VoiceChannel], on: Bool) -> [Command] {
         kept(channels.map { Command(agents: live(board, keys), command: $0.rawValue, args: on ? "on" : "off") })
     }
     /// `/tts focus on`, `solo off` and the like.
@@ -335,7 +335,7 @@ public enum Plan {
 
     /// Voice input of `kind` (`call`, `stt`, `ptt`) from a microphone. One at a time (`exclusive`) takes the first agent
     /// only and hangs up whoever else was on that microphone; nil when its name cannot be sent.
-    public static func plugIn(_ board: Board, _ keys: [String], _ mic: Port, kind: String, exclusive: Bool) -> [Command]? {
+    public static func plugIn(_ board: Board, _ keys: [String], _ mic: SoundPort, kind: String, exclusive: Bool) -> [Command]? {
         guard mic.alias != nil || safe(mic.name) else { return nil }
         let agents = live(board, keys)
         return kept([Command(agents: exclusive ? Array(agents.prefix(1)) : agents, command: kind, args: mic.alias ?? "source=\(mic.name)", exclusive: exclusive, source: mic.id)])
@@ -352,7 +352,7 @@ public enum Plan {
         }
         for c in commands { for key in c.agents {
             guard let agent = board.agent(key) else { continue }
-            if let channel = SpeechChannel(rawValue: c.command) {
+            if let channel = VoiceChannel(rawValue: c.command) {
                 let was = agent.channel(channel), sink = c.args.hasPrefix("sink=")
                 let name = was.port.map { String($0.split(separator: "/").last ?? "") }
                 if sink, let name, safe(name) { group(c.command, "sink=\(name)", key) }
@@ -412,10 +412,10 @@ public enum Defaults {
     }
 
     /// `tts reasoning_summaries` → its group and key as an agent's settings have them.
-    private static func field(_ setting: String) -> (SpeechChannel, String) {
+    private static func field(_ setting: String) -> (VoiceChannel, String) {
         let parts = setting.split(separator: " ", maxSplits: 1).map(String.init)
         let key = parts.count > 1 ? parts[1] : ""
-        return (SpeechChannel(rawValue: parts.first ?? "") ?? .tts, key == "reasoning" ? "reasoning_summaries" : key)
+        return (VoiceChannel(rawValue: parts.first ?? "") ?? .tts, key == "reasoning" ? "reasoning_summaries" : key)
     }
 
     /// The choices a default has where it has only some; nil for one that is typed.
@@ -495,5 +495,93 @@ public enum Defaults {
         let had = Dictionary(grouping: differ(board, row), by: \.value).sorted { $0.key < $1.key }.map { ($0.key, $0.value.map(\.agent.key)) }
         return key == "sink" ? (had.map { Command(agents: $0.1, command: channel.rawValue, args: "sink=\($0.0)") }, [])
             : ([], had.map { JSON.object(["agents": .strings($0.1), channel.rawValue: values(row.setting, $0.0)]) })
+    }
+}
+
+/// Where everything on the switchboard is: microphones down the left, agents in the middle, sinks down the right, each
+/// list scrolled on its own. Plain arithmetic, so what a drop lands on is the same in a test and under a hand.
+public struct BoardGeometry: Sendable, Equatable {
+    /// The end of a cable: an agent's jack, a port, or the place that switches off.
+    public enum End: Sendable, Hashable {
+        case jack(String, VoiceChannel)
+        case mic(String)
+        case port(String, mic: Bool)
+        case off(mic: Bool)
+        case agent(String)
+        public var isMic: Bool { switch self { case .mic, .port(_, mic: true), .off(mic: true): true; default: false } }
+    }
+
+    public static let row = 46.0, portHeight = 40.0, portGap = 6.0, top = 34.0, jack = 26.0
+    public var width = 0.0, height = 0.0
+    public var agents: [String] = []
+    public var sinks: [String] = []
+    public var mics: [String] = []
+    public var scroll = 0.0, sinkScroll = 0.0, micScroll = 0.0
+    public init() {}
+
+    public var side: Double { min(max(width * 0.2, 130), 210) }
+    /// The room the wires have on each side of the agents.
+    public var gap: Double { min(max(width * 0.11, 44), 150) }
+    public var agentsX: ClosedRange<Double> { let l = side + gap; return l...max(l, width - side - gap) }
+
+    private func portY(_ i: Int, _ scroll: Double) -> Double { BoardGeometry.top + Double(i) * (BoardGeometry.portHeight + BoardGeometry.portGap) - scroll }
+
+    /// Where a wire meets it; nil for what is not on the board.
+    public func anchor(_ end: End) -> (x: Double, y: Double)? {
+        func rowY(_ key: String) -> Double? { agents.firstIndex(of: key).map { BoardGeometry.top + (Double($0) + 0.5) * BoardGeometry.row - scroll } }
+        switch end {
+        case .agent(let key): return rowY(key).map { ((agentsX.lowerBound + agentsX.upperBound) / 2, $0) }
+        case .mic(let key): return rowY(key).map { (agentsX.lowerBound + BoardGeometry.jack / 2 + 4, $0) }
+        case .jack(let key, let c): return rowY(key).map { (agentsX.upperBound - BoardGeometry.jack * (c == .narrate ? 0.5 : 1.5) - (c == .narrate ? 4 : 8), $0) }
+        case .port(let id, let mic):
+            guard let i = (mic ? mics : sinks).firstIndex(of: id) else { return nil }
+            return (mic ? side : width - side, portY(i, mic ? micScroll : sinkScroll) + BoardGeometry.portHeight / 2)
+        case .off(let mic): return (mic ? side : width - side, portY((mic ? mics : sinks).count, mic ? micScroll : sinkScroll) + BoardGeometry.portHeight / 2)
+        }
+    }
+
+    /// Where a wire leaves an agent's row, so that none is drawn across the row itself.
+    public func mouth(_ end: End) -> (x: Double, y: Double)? {
+        guard let at = anchor(end) else { return nil }
+        switch end {
+        case .jack(_, let c): return (agentsX.upperBound, at.y + (c == .tts ? -5 : 5))
+        case .mic: return (agentsX.lowerBound, at.y)
+        default: return at
+        }
+    }
+
+    /// What a cable from `from` would be plugged into at a point; nil where it would do nothing.
+    public func drop(_ from: End, x: Double, y: Double) -> End? {
+        guard x >= 0, x <= width, y >= 0, y <= height else { return nil }
+        switch from {
+        case .jack, .mic:
+            let mic = from.isMic
+            // Anywhere over that side's column counts, a little early too: the hand need not be exact.
+            guard mic ? x <= side + 24 : x >= width - side - 24 else { return nil }
+            let list = mic ? mics : sinks, at = y - BoardGeometry.top + (mic ? micScroll : sinkScroll)
+            let i = Int((at / (BoardGeometry.portHeight + BoardGeometry.portGap)).rounded(.down))
+            return i < 0 || i > list.count ? nil : i == list.count ? .off(mic: mic) : .port(list[i], mic: mic)
+        case .port:
+            guard agentsX.contains(x), y >= BoardGeometry.top else { return nil }
+            let i = Int(((y - BoardGeometry.top + scroll) / BoardGeometry.row).rounded(.down))
+            return agents.indices.contains(i) ? .agent(agents[i]) : nil
+        default: return nil
+        }
+    }
+
+    /// The commands a dropped cable comes to; nil when a name can't be sent, empty when nobody is there. `with` are the
+    /// agents picked, which a cable to or from one of them takes along.
+    public static func commands(_ board: Board, _ from: End, _ to: End, with picked: Set<String>, kind: String, exclusive: Bool) -> [Command]? {
+        func along(_ key: String) -> [String] { picked.contains(key) ? [key] + board.agents.map(\.key).filter { picked.contains($0) && $0 != key } : [key] }
+        switch (from, to) {
+        case (.jack(let key, let c), .port(let id, mic: false)): return board.sink(id).flatMap { Plan.route(board, along(key), [c], to: $0) }
+        case (.jack(let key, let c), .off(mic: false)): return Plan.turn(board, along(key), [c], on: false)
+        case (.mic(let key), .port(let id, mic: true)): return board.source(id).flatMap { Plan.plugIn(board, along(key), $0, kind: kind, exclusive: exclusive) }
+        case (.mic(let key), .off(mic: true)): return Plan.hangUp(board, along(key))
+        // A sink dropped on an agent takes both its channels.
+        case (.port(let id, mic: false), .agent(let key)): return board.sink(id).flatMap { Plan.route(board, along(key), [.tts, .narrate], to: $0) }
+        case (.port(let id, mic: true), .agent(let key)): return board.source(id).flatMap { Plan.plugIn(board, along(key), $0, kind: kind, exclusive: exclusive) }
+        default: return []
+        }
     }
 }

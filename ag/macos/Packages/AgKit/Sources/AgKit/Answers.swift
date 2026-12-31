@@ -51,7 +51,7 @@ public struct AnswersView: Sendable, Equatable {
         picks = o.objs("picks").prefix(30).map { p in
             let to = p.obj("to"), after = p.objs("after").first
             let gap = after.map { a in
-                let g = a.int("gap_ms") < 0 ? "while it spoke" : "\(Text.decimal(Double(a.int("gap_ms")) / 1000)) s after it stopped"
+                let g = a.int("gap_ms") < 0 ? "while it spoke" : "\(Words.decimal(Double(a.int("gap_ms")) / 1000)) s after it stopped"
                 return to?.str("session") == a.str("session") && to?.str("host") == a.str("host") ? g : "\(a.str("title")): \(g)"
             }
             return Pick(id: p.str("id"), atMs: p.int("at_ms"), words: p.int("words"), to: to?.str("title"), why: AnswersView.why[p.str("why")] ?? p.str("why"),

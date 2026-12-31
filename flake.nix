@@ -321,6 +321,9 @@
           pi-wasm = pi-wasm.packages.${system}.pi-wasm;
           durable-extensions = durableExtensions;
           pi-wasm-serve = pi-wasm.packages.${system}.pi-wasm-serve;
+        } // nixpkgs.lib.optionalAttrs (system == "aarch64-darwin") {
+          # ag.app (ag/macos), built with the host's Xcode; kept out of `default`, which is the command-line tools.
+          ag-app = ag.lib.macApp pkgs (ag.lib.revisionDate self);
         });
 
       # Consumer overlay for the remaining agent-utils binaries. Standalone
@@ -333,6 +336,8 @@
         pi-fleet = packages.pi-fleet-unchecked;
         widgets-mcp = packages.widgets-mcp-unchecked;
         ag = packages.ag-unchecked;
+        # Null but on Apple silicon.
+        ag-app = packages.ag-app or null;
         web-search-mcp = packages.web-search-mcp-unchecked;
         linear-extra-mcp = packages.linear-extra-mcp-unchecked;
         skill-server = packages.skill-server-unchecked;

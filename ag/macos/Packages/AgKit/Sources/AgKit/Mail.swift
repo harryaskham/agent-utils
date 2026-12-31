@@ -67,7 +67,7 @@ public struct Mailbox: Sendable, Equatable, Identifiable {
     /// What the mailbox has, in a line: `3 held · 4 read · oldest waiting 12m`.
     public func stats(_ now: Int) -> String {
         [pending > 0 ? "\(pending) held" : nil, read > 0 ? "\(read) read" : nil, canceled > 0 ? "\(canceled) canceled" : nil,
-         expired > 0 ? "\(expired) expired" : nil, oldestPendingAtMs.map { "oldest waiting \(Text.ago($0, now))" }].compactMap { $0 }.joined(separator: " · ")
+         expired > 0 ? "\(expired) expired" : nil, oldestPendingAtMs.map { "oldest waiting \(Words.ago($0, now))" }].compactMap { $0 }.joined(separator: " · ")
     }
 
     init(_ m: JSON) {

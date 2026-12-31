@@ -68,6 +68,32 @@ struct BoardTests {
         #expect(Plan.describe(board, Plan.turn(board, ["alpha/s2"], [.tts], on: false)) == "/tts off → notes")
     }
 
+    @Test func aCableLandsWhereItIsDropped() throws {
+        var g = BoardGeometry()
+        g.width = 1000; g.height = 600; g.agents = all; g.sinks = board.sinks.map(\.id); g.mics = board.sources.map(\.id)
+        let sink = board.sinks[1].id, mic = board.sources[0].id
+        for end in [BoardGeometry.End.port(sink, mic: false), .port(mic, mic: true), .off(mic: false), .off(mic: true)] {
+            let at = try #require(g.anchor(end)), from: BoardGeometry.End = end.isMic ? .mic("alpha/s2") : .jack("alpha/s2", .tts)
+            #expect(g.drop(from, x: at.x, y: at.y) == end)
+        }
+        let row = try #require(g.anchor(.agent("beta/s3")))
+        #expect(g.drop(.port(sink, mic: false), x: row.x, y: row.y) == .agent("beta/s3") && g.drop(.jack("alpha/s1", .tts), x: row.x, y: row.y) == nil)
+        #expect(g.drop(.jack("alpha/s1", .tts), x: 2000, y: 50) == nil && g.drop(.jack("alpha/s1", .tts), x: 990, y: 590) == nil)
+        g.scroll = BoardGeometry.row
+        #expect(g.drop(.port(sink, mic: false), x: row.x, y: row.y) == .agent("beta/s4"), "the list under the hand has moved")
+        #expect(g.anchor(.jack("nobody", .tts)) == nil)
+
+        func plan(_ a: BoardGeometry.End, _ b: BoardGeometry.End, _ picked: Set<String> = []) -> [String]? {
+            BoardGeometry.commands(board, a, b, with: picked, kind: "call", exclusive: true)?.map { "\($0.text) \($0.agents.joined(separator: ","))" }
+        }
+        #expect(plan(.jack("alpha/s2", .tts), .port(sink, mic: false)) == ["/tts sink=vsink_focus alpha/s2"])
+        #expect(plan(.jack("alpha/s2", .narrate), .off(mic: false), ["alpha/s1", "alpha/s2"]) == ["/narrate off alpha/s2,alpha/s1"])
+        #expect(plan(.port(sink, mic: false), .agent("alpha/s1")) == ["/tts sink=vsink_focus alpha/s1", "/narrate sink=vsink_focus alpha/s1"])
+        #expect(plan(.port(mic, mic: true), .agent("alpha/s2"), Set(all)) == ["/call bt alpha/s2"], "one at a time takes the agent it was dropped on")
+        #expect(plan(.mic("beta/s3"), .off(mic: true)) == ["/ptt off beta/s3"] && plan(.jack("alpha/s2", .tts), .port(board.sinks[2].id, mic: false)) == nil)
+        #expect(plan(.port(sink, mic: false), .agent("beta/s4")) == [])
+    }
+
     let sounding = Board.parse(json("""
     {"voices": ["en-GB-SoniaNeural", "en-US-Ava:DragonHDLatestNeural"], "speech_defaults": {"tts": {"speed": 1.5, "style": "auto"}, "narrate": {"speed": 2}},
       "agents": [
@@ -146,6 +172,7 @@ struct SessionsTests {
         #expect(!stopped.isEmpty && stopped[0].stopped?.kind == "failed" && stopped.allSatisfy { $0.stopped?.seen == false })
         let ideas = try #require(s.session("juno/chord-m1"))
         #expect(ideas.context.said == "455k of 500k" && abs(ideas.context.full - 0.91) < 0.001 && ideas.cacophony?.short == "a40e8d5b29c1" && ideas.modelShort == "claude-fable-5.2")
+        #expect(ideas.culture?.absoluteString == "culture://agent/juno%2Dpi%2Ddaemon/ahp%2Dsession%3A%2Fchord%2Dm1")
         #expect(s.matching("cache JUNO").map(\.title) == ["cache"])
         #expect(!s.offered([ideas]).isEmpty && s.levels([ideas], nil).last == "xhigh" && s.levels([ideas], "github-copilot/claude-opus-5.5").contains("max"))
     }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Short text for times, lengths and sizes, the same in every view and in every ag app.
-public enum Text {
+public enum Words {
     /// How long ago `ms` was at `now`: `now`, `42s`, `7m`, `3h`, `5d`. Empty for no time.
     public static func ago(_ ms: Int, _ now: Int) -> String {
         guard ms > 0 else { return "" }

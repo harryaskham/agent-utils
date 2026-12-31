@@ -15,6 +15,8 @@ public struct Endpoint: Sendable, Hashable {
     /// The cookie a dash in token mode reads; nil where it needs none.
     public var cookie: String? { token.map { "ag_dash_\(port)=\($0)" } }
     /// What to show: the host, and the port when it is not the dash's own.
+    /// Its machine's own name; an address made of numbers is given whole.
+    public var short: String { host.contains(where: \.isLetter) && !host.contains(":") ? host.split(separator: ".").first.map(String.init) ?? host : label }
     public var label: String { port == Endpoint.defaultPort ? host : "\(host):\(port)" }
     /// Whether an address is this dash's own: only such a one is given its token.
     public func owns(_ url: URL) -> Bool {

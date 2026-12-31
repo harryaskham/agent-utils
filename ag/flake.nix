@@ -7,13 +7,19 @@
     source = nixpkgs.lib.cleanSourceWith {
       src = ./.;
       filter = path: type:
-        # (suplex: the Suplex plugin is one JavaScript file run from the source, and is no part of ag)
-        !(builtins.elem (builtins.baseNameOf path) [ "target" "result" "suplex" ])
+        # (suplex: the Suplex plugin is one JavaScript file run from the source, and is no part of ag. macos: the Mac
+        # app, a package of its own.)
+        !(builtins.elem (builtins.baseNameOf path) [ "target" "result" "suplex" "macos" ])
         && nixpkgs.lib.cleanSourceFilter path type;
     };
   in {
     homeManagerModules.ag-dash = import ./nix/home-manager.nix { inherit self; };
     homeManagerModules.default = self.homeManagerModules.ag-dash;
+    # The Mac app (macos/) for a revision's date; null where a tree with changes has none. For the flake this one is an
+    # input of: an input by relative path does not know its repository's revision.
+    lib.macApp = pkgs: date: import ./nix/mac-app.nix { inherit pkgs date; };
+    lib.revisionDate = flake: if !(flake ? rev) then null else let part = a: b: builtins.substring a b flake.lastModifiedDate; in
+      "${part 0 4}-${part 4 2}-${part 6 2}T${part 8 2}:${part 10 2}:${part 12 2}Z";
     packages = each (system: let pkgs = nixpkgs.legacyPackages.${system}; in rec {
       ag = pkgs.rustPlatform.buildRustPackage {
         pname = "ag";
@@ -53,6 +59,8 @@
         };
       };
       default = ag;
+    } // nixpkgs.lib.optionalAttrs (system == "aarch64-darwin") {
+      ag-app = self.lib.macApp pkgs (self.lib.revisionDate self);
     });
     apps = each (system: rec {
       ag = { type = "app"; program = "${self.packages.${system}.ag}/bin/ag"; };

@@ -23,7 +23,7 @@ public struct Speech: Sendable, Equatable, Identifiable {
         host = o.obj("node")?.strOrNil("host") ?? r.str("host")
         kind = r.str("kind", "tts"); agent = r.str("agent"); session = r.str("session"); cwd = r.str("cwd")
         text = r.str("text"); truncated = r.bool("truncated"); timestamp = r.str("timestamp")
-        let said = Text.millis(timestamp)
+        let said = Words.millis(timestamp)
         atMs = said > 0 ? said : receivedMs
     }
 }
@@ -85,6 +85,6 @@ public struct SpeechFeed: Sendable, Equatable {
     }
 
     public func matching(_ query: String, host: String? = nil, kind: String? = nil) -> [Speech] {
-        lines.filter { (host == nil || $0.host == host) && (kind == nil || $0.kind == kind) && Text.matches(query, $0.text, $0.agent, $0.host, $0.cwd) }
+        lines.filter { (host == nil || $0.host == host) && (kind == nil || $0.kind == kind) && Words.matches(query, $0.text, $0.agent, $0.host, $0.cwd) }
     }
 }

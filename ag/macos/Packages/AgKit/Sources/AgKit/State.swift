@@ -15,7 +15,7 @@ public struct Attachment: Sendable, Equatable {
 }
 
 /// One option of a question an agent is waiting on.
-public struct Option: Sendable, Equatable, Identifiable {
+public struct AskOption: Sendable, Equatable, Identifiable {
     public let id: String
     public let label: String
     public let description: String?
@@ -31,13 +31,13 @@ public struct Question: Sendable, Equatable, Identifiable {
     public let message: String
     public let required: Bool
     public let freeform: Bool
-    public let options: [Option]
+    public let options: [AskOption]
     public var select: Bool { kind == "single-select" || kind == "multi-select" }
     public var number: Bool { kind == "number" || kind == "integer" }
 }
 
 /// A form an agent asks with: its page, and what it says as text (ag 0.25).
-public struct Form: Sendable, Equatable {
+public struct AskForm: Sendable, Equatable {
     public let name: String
     public let url: String
     public let words: String?
@@ -54,7 +54,7 @@ public struct Choice: Sendable, Equatable, Identifiable {
     public let title: String
     public let message: String?
     public let url: String?
-    public let form: Form?
+    public let form: AskForm?
     public let attachments: [Attachment]
     public let questions: [Question]
     public let actionable: Bool
@@ -79,12 +79,12 @@ public struct Choice: Sendable, Equatable, Identifiable {
         session = c.strOrNil("session") ?? a.str("session")
         requestID = c.str("request_id"); kind = c.str("kind"); revision = c.str("revision"); title = c.str("title")
         message = c.strOrNil("message"); url = c.strOrNil("url")
-        form = c.obj("form").flatMap { f in f.strOrNil("url").map { Form(name: f.str("name", "form"), url: $0, words: f.strOrNil("words")) } }
+        form = c.obj("form").flatMap { f in f.strOrNil("url").map { AskForm(name: f.str("name", "form"), url: $0, words: f.strOrNil("words")) } }
         attachments = Attachment.parse(c)
         questions = c.objs("questions").map { q in
             Question(id: q.str("id"), kind: q.str("kind"), title: q.strOrNil("title"), message: q.str("message"), required: q.bool("required"),
                      freeform: q.bool("allow_freeform"), options: q.objs("options").map {
-                         Option(id: $0.str("id"), label: $0.str("label"), description: $0.strOrNil("description"),
+                         AskOption(id: $0.str("id"), label: $0.str("label"), description: $0.strOrNil("description"),
                                 recommended: $0.bool("recommended"), attachments: Attachment.parse($0)) })
         }
         actionable = c.bool("actionable"); staleReason = c.strOrNil("stale_reason")
@@ -183,7 +183,7 @@ public struct Loop: Sendable, Equatable, Identifiable {
         if kind == "goal" { return "goal" + (nudges.map { " · \($0)/\(maxNudges.map(String.init) ?? "∞")" } ?? "") }
         if kind == "after" { return "once" }
         if let cron { return cron + (timeZone.map { " \($0)" } ?? "") }
-        if let intervalSecs { return Text.every(intervalSecs) + (steer ? " · steer" : "") }
+        if let intervalSecs { return Words.every(intervalSecs) + (steer ? " · steer" : "") }
         return kind
     }
     /// How a message names it, in the words the view counts by: `goal #4`, and `loop #2` for every other kind.

@@ -3,7 +3,9 @@ import Testing
 @testable import AgKit
 
 func fixture(_ name: String) throws -> JSON {
-    let url = try #require(Bundle.module.url(forResource: "Fixtures/\(name)", withExtension: "json"))
+    // On a Mac that didn't build these (scripts/test-mac.sh) the fixtures are where it says.
+    let there = ProcessInfo.processInfo.environment["AG_FIXTURES"].map { URL(fileURLWithPath: $0).appending(path: "\(name).json") }
+    let url = try #require(there ?? Bundle.module.url(forResource: "Fixtures/\(name)", withExtension: "json"))
     return try JSON.parse(Data(contentsOf: url))
 }
 func json(_ s: String) -> JSON { try! JSON.parse(s) }
@@ -30,6 +32,8 @@ struct EndpointTests {
         #expect(try #require(Endpoint(" http://alpha.example.ts.net:7795/ ")).label == "alpha.example.ts.net")
         #expect(try #require(Endpoint("https://ag.example")).origin == "https://ag.example:443")
         #expect(try #require(Endpoint("alpha:9000")).label == "alpha:9000")
+        #expect(try #require(Endpoint("alpha.example.ts.net")).short == "alpha")
+        #expect(try #require(Endpoint("127.0.0.1:7811")).short == "127.0.0.1:7811")
         #expect(try #require(Endpoint("http://[fd00::1]:7795")).origin == "http://[fd00::1]:7795")
         for bad in ["", "a b", "ftp://alpha", "http://"] { #expect(Endpoint(bad) == nil, "\(bad)") }
     }
@@ -52,21 +56,21 @@ struct EndpointTests {
 struct TextTests {
     @Test func timesAreShort() {
         let now = 1_000_000_000
-        #expect([2, 42, 420, 10_800, 432_000].map { Text.ago(now - $0 * 1000, now) } == ["now", "42s", "7m", "3h", "5d"])
-        #expect([0, 12, 245, 7_800, 300_000].map { Text.until(now + $0 * 1000, now) } == ["due", "12s", "4m 05s", "2h 10m", "3d"])
-        #expect([30, 90, 300, 10_800, 5_400].map(Text.every) == ["every 30s", "every 1m30s", "every 5m", "every 3h", "every 1h30m"])
-        #expect(Text.clock(221_000) == "3:41" && Text.clock(3_729_000) == "1:02:09" && Text.clock(7_400) == "0:07")
-        #expect(Text.size(900) == "900 B" && Text.size(58_390) == "57 KB" && Text.size(5_242_880) == "5.0 MB")
-        #expect(Text.millis("2026-12-01T10:00:00Z") == 1_796_119_200_000 && Text.millis("2026-12-01T10:00:00.250Z") == 1_796_119_200_250 && Text.millis("soon") == 0)
-        #expect(Text.line("  First line  \nsecond") == "First line" && Text.line("abcdef", 4) == "abc…")
-        #expect(Text.path("/home/someone/work") == "~/work" && Text.path("/srv/x") == "/srv/x")
+        #expect([2, 42, 420, 10_800, 432_000].map { Words.ago(now - $0 * 1000, now) } == ["now", "42s", "7m", "3h", "5d"])
+        #expect([0, 12, 245, 7_800, 300_000].map { Words.until(now + $0 * 1000, now) } == ["due", "12s", "4m 05s", "2h 10m", "3d"])
+        #expect([30, 90, 300, 10_800, 5_400].map(Words.every) == ["every 30s", "every 1m30s", "every 5m", "every 3h", "every 1h30m"])
+        #expect(Words.clock(221_000) == "3:41" && Words.clock(3_729_000) == "1:02:09" && Words.clock(7_400) == "0:07")
+        #expect(Words.size(900) == "900 B" && Words.size(58_390) == "57 KB" && Words.size(5_242_880) == "5.0 MB")
+        #expect(Words.millis("2026-12-01T10:00:00Z") == 1_796_119_200_000 && Words.millis("2026-12-01T10:00:00.250Z") == 1_796_119_200_250 && Words.millis("soon") == 0)
+        #expect(Words.line("  First line  \nsecond") == "First line" && Words.line("abcdef", 4) == "abc…")
+        #expect(Words.path("/home/someone/work") == "~/work" && Words.path("/srv/x") == "/srv/x")
     }
     @Test func daysAreNamed() {
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(identifier: "UTC")!
-        let now = Text.millis("2026-12-03T09:00:00Z")
-        #expect(["2026-12-03T01:00:00Z", "2026-12-02T23:00:00Z", "2026-12-01T12:00:00Z"].map { Text.day(Text.millis($0), now, utc) } == ["Today", "Yesterday", "Tue 1 Dec"])
-        #expect(Text.time(Text.millis("2026-12-01T07:05:00Z"), utc) == "07:05")
+        let now = Words.millis("2026-12-03T09:00:00Z")
+        #expect(["2026-12-03T01:00:00Z", "2026-12-02T23:00:00Z", "2026-12-01T12:00:00Z"].map { Words.day(Words.millis($0), now, utc) } == ["Today", "Yesterday", "Tue 1 Dec"])
+        #expect(Words.time(Words.millis("2026-12-01T07:05:00Z"), utc) == "07:05")
     }
 }
 
