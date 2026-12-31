@@ -3,6 +3,8 @@ import SwiftUI
 
 /// The menu bar's mark, and how many questions wait on you.
 struct MenuBarLabel: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     @Environment(Dash.self) private var dash
     @Environment(Prefs.self) private var prefs
     var body: some View {
@@ -11,6 +13,8 @@ struct MenuBarLabel: View {
             Image(nsImage: Mark.image(filled: n > 0, broken: dash.at == nil || dash.trouble != nil))
             if n > 0, prefs.menuBarCount { Text("\(n)").monospacedDigit() }
         }
+        // The window can be asked for (⌃⌥A, a link, a notification) before it was ever open.
+        .onAppear { model.opener = { openWindow(id: "main") } }
         .accessibilityLabel(n == 0 ? "ag: nothing waits on you" : "ag: \(Words.count(n, "question")) waiting")
     }
 }

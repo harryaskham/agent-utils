@@ -183,7 +183,7 @@ struct SessionInspector: View {
     private func common<V: Hashable>(_ of: (Session) -> V?) -> V? { Sessions.common(picked, of) ?? nil }
 
     var body: some View {
-        if picked.isEmpty { ContentUnavailableView("No Selection", systemImage: "person.2") }
+        if picked.isEmpty { ContentUnavailableView(model.composing || !model.words.isEmpty ? "Pick who to message" : "No Selection", systemImage: "person.2") }
         else {
             Form {
                 Section { heading }
