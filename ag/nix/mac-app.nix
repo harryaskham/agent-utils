@@ -37,7 +37,7 @@ let
     pname = "ag-app-build";
     inherit version src buildId meta;
     __noChroot = true;
-    nativeBuildInputs = [ pkgs.xcodegen pkgs.python3 ];
+    nativeBuildInputs = [ pkgs.xcodegen ];
     dontConfigure = true;
     dontFixup = true;
     buildPhase = ''
