@@ -104,7 +104,7 @@ struct QuestionDetail: View {
                 OptionButton(option: o, number: i + 1, multi: q.kind == "multi-select", on: draft.wrappedValue.picked[q.id]?.contains(o.id) == true) {
                     if instant { Task { await dash.answer(choice, Draft.option(choice, o.id)) } } else { pick(q, o) }
                 }
-                .modifier(NumberKey(number: instant ? i + 1 : nil))
+                .modifier(NumberKey(number: instant && typing == nil ? i + 1 : nil))
             }
             if q.freeform {
                 HStack(spacing: 8) {
@@ -162,7 +162,8 @@ struct QuestionDetail: View {
     }
 }
 
-/// ⌘ and a number would go to a view; a number alone picks an option while nothing is being typed.
+/// ⌘ and a number would go to a view; a number alone picks an option, but only while no
+/// field has the keys: a figure typed in an answer must never send another one.
 private struct NumberKey: ViewModifier {
     let number: Int?
     func body(content: Content) -> some View {

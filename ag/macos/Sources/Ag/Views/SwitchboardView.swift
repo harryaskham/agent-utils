@@ -114,7 +114,7 @@ struct BoardField: View {
         .focusable().focusEffectDisabled().focused($focused)
         .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { step($0.key == .upArrow ? -1 : 1, extend: $0.modifiers.contains(.shift)); return .handled }
         .onKeyPress(.escape) { model.routed = []; return .handled }
-        .onKeyPress("a", phases: .down) { p in guard p.modifiers.contains(.command) else { return .ignored }; model.routed = Set(agents.filter { !$0.gone }.map(\.key)); return .handled }
+        .onCommand(#selector(NSResponder.selectAll(_:))) { model.routed = Set(agents.filter { !$0.gone }.map(\.key)) }
         .onChange(of: cable == nil) { dash.held = cable != nil }
         .onChange(of: agents.map(\.key)) { _, keys in model.routed.formIntersection(keys) }
         .padding(.horizontal, 14)
